@@ -2,7 +2,7 @@
 
 This directory contains the smallest and fastest PP-OCRv6 combination currently provided by ESP-DL:
 
-- `pp_ocr_v6_det_s8.espdl`: 736 × 736 INT8 text detector.
+- `pp_ocr_v6_det_s8_320x256.espdl`: 320 × 256 INT8 text detector. It is ESP-DL's 736 × 736 `pp_ocr_v6_det_s8.espdl` with only the stored input height and width changed; the fully convolutional network uses the same weights and quantization exponents.
 - `pp_ocr_v6_rec_s8.espdl`: 48 × 320 INT8 short-text recognizer.
 - `pp_ocr_v6_charset.dat`: 6906 UTF-8 dictionary entries stored as fixed four-byte, zero-padded records for low-overhead CTC decoding in MicroPython.
 

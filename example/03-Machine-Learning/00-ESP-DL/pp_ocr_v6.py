@@ -10,7 +10,7 @@ import time
 from machine import Pin
 
 
-DET_MODEL = "/sdcard/pp_ocr_v6_det_s8.espdl"
+DET_MODEL = "/sdcard/pp_ocr_v6_det_s8_320x256.espdl"
 REC_MODEL = "/sdcard/pp_ocr_v6_rec_s8.espdl"
 CHARSET = "/sdcard/pp_ocr_v6_charset.dat"
 

@@ -1,0 +1,12 @@
+{
+    "name": "PP-OCRv6 Text Detection S8",
+    "architecture": "PP-OCRv6 DBNet",
+    "api": "espdl.Model",
+    "task": "ocr",
+    "input": "320x256",
+    "inputFormat": "RGB565",
+    "dataset": "Not specified by upstream",
+    "labels": [],
+    "sizeBytes": 663920,
+    "description": "Locates text regions for the PP-OCRv6 example. Pair with the PP-OCRv6 recognizer and charset."
+}
