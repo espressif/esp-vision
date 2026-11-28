@@ -64,6 +64,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Fixed
 
+- Increase ESP32-P4X Function EV VFS capacity to 16 so CSI camera registration can coexist with storage, console, ISP and codec VFS entries.
+
 - Require board PIE acceleration comparisons to use baseline and accelerated builds from the same source commit.
 
 - Correct the Chinese board PIE validation heading so Sphinx renders it without a title underline warning.
