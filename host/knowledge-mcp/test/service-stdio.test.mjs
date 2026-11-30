@@ -57,6 +57,9 @@ test("public factory serves the existing tools through an in-memory MCP client",
       "get_api", "get_capabilities", "get_concept", "get_example", "list_examples",
       "list_firmware_versions", "list_modules", "list_symbols", "search_docs", "server_info",
     ]);
+    for (const { name, annotations } of tools.tools) {
+      assert.deepEqual(annotations, { readOnlyHint: true, openWorldHint: false, destructiveHint: false }, name);
+    }
     const reply = await client.callTool({ name: "server_info", arguments: {} });
     const info = JSON.parse(reply.content[0].text);
     assert.equal(info.name, "esp-vision-mcp");

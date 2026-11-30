@@ -59,6 +59,13 @@ test("real Streamable HTTP execution records nine tools, aliases and restart per
   assert.equal(discovery.response.ok, true, discovery.text);
   const names = discovery.payload.result.tools.map(({ name }) => name).sort();
   assert.deepEqual(names, [...TOOL_NAMES, "list_firmware_versions"].sort());
+  for (const { name, annotations } of discovery.payload.result.tools) {
+    assert.deepEqual(annotations, {
+      readOnlyHint: name === "list_firmware_versions",
+      openWorldHint: false,
+      destructiveHint: false,
+    }, name);
+  }
 
   const invocations = [
     ["get_api", { query: queryCanary }],

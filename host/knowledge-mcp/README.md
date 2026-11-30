@@ -38,6 +38,8 @@ esp-vision-knowledge-mcp --transport http --port 8080
 
 HTTP reads `PORT` (default `8080`) and `MCP_CATALOG_PATH` (default the catalog in the installed npm archive). Anonymous aggregate usage statistics remain opt-in through `MCP_STATS_DB_PATH`; set `MCP_STATS_RETENTION_DAYS` to select retention from 1 through 3650 days (default 90). The `--stats-db` and `--stats-retention-days` command-line options configure the same HTTP-only settings. Statistics are never exposed by an HTTP endpoint or MCP tool.
 
+The tool definitions advertise MCP behavior hints. Tools query the bundled catalog without outgoing requests or destructive operations. When the SQLite statistics collector is active, the eight content tools and `server_info` can update aggregate counters, so those tools advertise `readOnlyHint: false`. `list_firmware_versions` performs no such write. All tools advertise `readOnlyHint: true` when the collector is inactive.
+
 The internal read-only report command reads the configured SQLite database without changing it:
 
 ```sh

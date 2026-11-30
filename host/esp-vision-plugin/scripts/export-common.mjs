@@ -55,7 +55,7 @@ export function deviceReference(reference, introduction) {
 }
 
 /** Shared source validation, runtime/license closure, provenance and archive writer. */
-export async function createExport({ sourceRoot, packageRoot, outputDirectory, rootName }) {
+export async function createExport({ sourceRoot, packageRoot, outputDirectory, rootName = '' }) {
   assert.ok(outputDirectory, 'Pass --output-dir outside the plugin source')
   const source = await realpath(resolve(sourceRoot))
   const destination = resolve(outputDirectory)
@@ -73,11 +73,12 @@ export async function createExport({ sourceRoot, packageRoot, outputDirectory, r
   const knowledge = JSON.parse(await readFile(resolve(source, 'mcp.json'), 'utf8')).mcpServers
   assert.deepEqual(Object.keys(knowledge), ['esp-vision-knowledge'])
   const knowledgeUrl = knowledge['esp-vision-knowledge'].url
+  const prefix = rootName ? `${rootName}/` : ''
   const files = new Map()
   function add(path, contents, mode = 0o644) {
     assert.ok(!isAbsolute(path) && !path.includes('\\') && !path.split('/').some(part => !part || part === '..' || part === '.'), `Unsafe plugin path: ${path}`)
     assert.ok(!files.has(path), `Duplicate plugin path: ${path}`)
-    files.set(path, { name: `${rootName}/${path}`, contents: Buffer.from(contents), mode })
+    files.set(path, { name: prefix + path, contents: Buffer.from(contents), mode })
   }
   for (const file of info.files.filter(file => /^(cli|assets)\//.test(file.path) || file.path.startsWith(`skills/${skillName}/scripts/`))) {
     add(file.path, await readFile(resolve(source, file.path)), file.mode & 0o111 ? 0o755 : 0o644)
@@ -94,7 +95,7 @@ export async function createExport({ sourceRoot, packageRoot, outputDirectory, r
     const entries = [...files.values()].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
     const archive = createZip(entries)
     const sha256 = digest(archive)
-    const inventory = entries.map(entry => ({ path: entry.name.slice(rootName.length + 1), bytes: entry.contents.length, sha256: digest(entry.contents) }))
+    const inventory = entries.map(entry => ({ path: entry.name.slice(prefix.length), bytes: entry.contents.length, sha256: digest(entry.contents) }))
     const receipt = receiptFactory?.({ sha256, inventory })
     const artifacts = new Map([[name, archive], [`${name}.sha256`, `${sha256}  ${name}\n`]])
     if (receipt) artifacts.set(`${name}.receipt.json`, json(receipt))
