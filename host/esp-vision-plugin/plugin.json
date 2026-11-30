@@ -21,6 +21,14 @@
     "com.openai": {
       "requires_local_executor": true,
       "interface": {
+        "displayName": "ESP-VISION",
+        "shortDescription": "Develop for ESP-VISION devices",
+        "longDescription": "Turn an idea into a vision application that runs on ESP32. ESP-VISION is Espressif's open-source, low-code framework for edge AI and computer vision. Describe what you want to build in natural language, find official APIs and examples matched to your firmware, and work with Codex to deploy a lightweight application to a supported board. Refine it using real camera images and device logs.\n\nThe Knowledge MCP provides versioned documentation. Local hardware workflows use the bundled Device CLI in Codex desktop and require Node.js 22 or newer and USB serial or TCP access to the device you select.",
+        "category": "Developer Tools",
+        "websiteURL": "https://vision.espressif.com/",
+        "supportURL": "https://github.com/espressif/esp-vision/issues",
+        "privacyPolicyURL": "https://www.espressif.com/en/content/privacy",
+        "termsOfServiceURL": "https://www.espressif.com/en/content/terms-use",
         "composerIcon": "./assets/esp-vision-logo.png",
         "logo": "./assets/esp-vision-logo.png"
       }
