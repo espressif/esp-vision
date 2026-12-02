@@ -16,6 +16,11 @@ Device Core uses independent npm versions. Unreleased entries describe the next 
 
 - Add opt-in `usj_burst` and `usj_reconnect` hardware checks with USB Serial/JTAG descriptor, firmware session owner and VM continuity validation.
 
+### Fixed
+
+- Keep Espressif native USB (`usbVendorId` `0x303a`) at `{ dataTerminalReady: true, requestToSend: false }`, while defaulting external USB-UART bridges (`CP210x`, `CH343`, FTDI, Prolific) to `{ dataTerminalReady: false, requestToSend: false }` so Web Serial cannot assert DTR and latch the auto-download circuit.
+- Skip Web Serial `close()`/`open()` UART retune on those external bridges by default. Browser drivers pulse RTS/DTR on reopen, which hard-resets ESP auto-download wiring and stalls at `115200` after four failed 2 Mbps / 1.5 Mbps / 921600 / 460800 attempts. Native USB and Node in-place `setBaudRate` still negotiate. Pass `allowReopenRetune: true` only when the wiring cannot reset the board.
+
 ## 0.8.1
 
 ### Added

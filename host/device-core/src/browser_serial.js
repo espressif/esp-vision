@@ -5,9 +5,22 @@ const failure = (code, message) => Object.assign(new Error(message), { code })
 const cancelled = signal => signal?.reason instanceof Error ? signal.reason
   : Object.assign(new Error('Serial operation cancelled'), { name: 'AbortError' })
 
+const ESPRESSIF_USB_VID = 0x303a
+const isExternalUartBridge = port => {
+  const vid = port?.getInfo?.()?.usbVendorId
+  return vid !== undefined && vid !== ESPRESSIF_USB_VID
+}
+const defaultSignals = port => isExternalUartBridge(port)
+  ? { dataTerminalReady: false, requestToSend: false }
+  : { dataTerminalReady: true, requestToSend: false }
+
 /** Passive Web Serial byte adapter. The UI supplies its already authorized port. */
-export function serialTransport({ port, signals = { dataTerminalReady: true, requestToSend: false }, bufferSize = 256 * 1024 } = {}) {
+export function serialTransport({ port, signals, allowReopenRetune, bufferSize = 256 * 1024 } = {}) {
   if (!port || typeof port.open !== 'function' || typeof port.close !== 'function') throw new TypeError('A browser SerialPort is required')
+  const resolvedSignals = signals ?? defaultSignals(port)
+  // Web Serial can only change baudRate via close() + open(), which pulses RTS/DTR
+  // at the OS driver level on external USB-UART bridges wired to ESP auto-reset.
+  const canRetune = allowReopenRetune ?? !isExternalUartBridge(port)
   if (!Number.isSafeInteger(bufferSize) || bufferSize <= 0 || bufferSize > 16 * 1024 * 1024) throw new RangeError('bufferSize must be between 1 byte and 16 MiB')
   let listener = null, reader = null, writer = null, reading = null
   let stopped = true, reopening = false, opened = false, opening = false, generation = 0, baudRate = 115200
@@ -68,7 +81,7 @@ export function serialTransport({ port, signals = { dataTerminalReady: true, req
       await port.open({ baudRate: speed, bufferSize })
       opened = true
       check(signal)
-      try { await port.setSignals?.(signals) } catch { /* Native USB interfaces may not expose modem control lines. */ }
+      try { await port.setSignals?.(resolvedSignals) } catch { /* Native USB interfaces may not expose modem control lines. */ }
       check(signal)
       baudRate = speed
       startStreams()
@@ -105,18 +118,20 @@ export function serialTransport({ port, signals = { dataTerminalReady: true, req
     writeBytes(bytes) {
       return ordered(async () => { check(); if (!writer) throw failure('SERIAL_CLOSED', 'Browser serial writer is unavailable'); await writer.write(bytes) })
     },
-    setBaudRate(speed, { signal } = {}) {
-      if (!Number.isSafeInteger(speed) || speed <= 0) return Promise.reject(new RangeError('baudRate must be a positive integer'))
-      return ordered(async () => {
-        check(signal)
-        if (opened && baudRate === speed) return
-        // Releasing both locks is required by Web Serial before close. Keep
-        // subscribers attached; this internal reopen is not a device removal.
-        reopening = true
-        try { await closePort(); await open(speed, signal) }
-        finally { reopening = false }
-      })
-    },
+    ...(canRetune ? {
+      setBaudRate(speed, { signal } = {}) {
+        if (!Number.isSafeInteger(speed) || speed <= 0) return Promise.reject(new RangeError('baudRate must be a positive integer'))
+        return ordered(async () => {
+          check(signal)
+          if (opened && baudRate === speed) return
+          // Releasing both locks is required by Web Serial before close. Keep
+          // subscribers attached; this internal reopen is not a device removal.
+          reopening = true
+          try { await closePort(); await open(speed, signal) }
+          finally { reopening = false }
+        })
+      },
+    } : {}),
     disconnect() {
       stopped = true
       port.removeEventListener?.('disconnect', disconnected)

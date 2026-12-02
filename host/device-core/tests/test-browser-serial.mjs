@@ -141,3 +141,20 @@ test('an aborted retune cannot complete later at a stale rate after baseline rec
   assert.equal(transport.getDiagnostics().baudRate, 115200)
   await transport.disconnect()
 })
+
+test('external USB-UART bridge ports keep DTR/RTS deasserted and skip close+open baud retune by default', async () => {
+  const port = new Port()
+  port.getInfo = () => ({ usbVendorId: 0x10c4, usbProductId: 0xea60 })
+  const transport = serialTransport({ port })
+  assert.equal(transport.setBaudRate, undefined)
+  transport.subscribe({})
+  await transport.connect()
+  assert.deepEqual(port.lines, [
+    { dataTerminalReady: false, requestToSend: false },
+  ])
+  await transport.disconnect()
+
+  const explicitRetune = serialTransport({ port, allowReopenRetune: true })
+  assert.equal(typeof explicitRetune.setBaudRate, 'function')
+})
+
