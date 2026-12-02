@@ -16,13 +16,14 @@
 #else
 #include "soc/rtc_cntl_reg.h"
 #endif
+#include "py/mpconfig.h"
 #include "soc/soc.h"
 #include "usb.h"
 
 #define USB_RESTART_FALLBACK_US (500 * 1000)
 #define USB_RESTART_DEFER_US (50 * 1000)
 
-#if CONFIG_IDF_TARGET_ESP32S3
+#if CONFIG_IDF_TARGET_ESP32S3 && MICROPY_HW_ENABLE_USBDEV
 #include "esp32s3/rom/usb/chip_usb_dw_wrapper.h"
 #include "esp32s3/rom/usb/usb_dc.h"
 #include "esp32s3/rom/usb/usb_persist.h"
@@ -109,7 +110,7 @@ void esp_vision_restart(bool download_mode)
     // shared shutdown handler at startup even when the CDC timer is disabled.
     (void)usb_auto_download_apply_mode();
     if (download_mode) {
-#if CONFIG_IDF_TARGET_ESP32S3
+#if CONFIG_IDF_TARGET_ESP32S3 && MICROPY_HW_ENABLE_USBDEV
         /* S3's USB ROM hand-off needs persistence before the reboot. */
         usb_usj_mode();
         int persist_ret = usb_dc_prepare_persist();

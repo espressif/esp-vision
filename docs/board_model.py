@@ -47,6 +47,7 @@ BOARD_IMAGES = {
         'https://raw.githubusercontent.com/espressif/esp-who/master/'
         'docs/_static/get-started/ESP32-S3-EYE-isometric.png'
     ),
+    'ESP32_S3_DEVKITC_UVC': '../../_static/ESP-VISION_logo.svg',
     'ESP32_P4X_VISION': '../../_static/boards/ESP32_P4X_VISION/ESP32-P4X-VISION.png',
     'EQUES_EQ5M': '../../_static/boards/EQUES_EQ5M/EQUES-EQ5M.jpg',
     'AtomS3R-M12': '../../_static/boards/AtomS3R-M12/AtomS3R-M12.png',
