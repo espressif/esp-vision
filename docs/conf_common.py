@@ -17,12 +17,13 @@ from esp_docs.conf_docs import *  # noqa: F403, F401
 # Keep a reference to ESP-Docs' own ``setup`` so our hook can chain to it
 # instead of shadowing it (the wildcard import above brings it into scope).
 _esp_docs_setup = globals().get('setup')
-extensions = list(extensions) + ['sphinxcontrib.mermaid']
+extensions = list(extensions) + ['sphinxcontrib.mermaid', 'breathe']
 
 # Make the documentation generators importable.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gen_api  # noqa: E402
 import gen_board_support  # noqa: E402
+import native_api  # noqa: E402
 from targets import TARGETS, unavailable_module_pages  # noqa: E402
 
 
@@ -30,6 +31,7 @@ def setup(app):
     # Regenerate derived API and board support fragments on every build.
     gen_api.generate(app)
     gen_board_support.generate(app)
+    app.connect('config-inited', native_api.configure)
     if _esp_docs_setup is not None:
         return _esp_docs_setup(app)
     return None

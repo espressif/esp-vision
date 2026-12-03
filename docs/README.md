@@ -40,6 +40,10 @@ python docs/gen_board_support.py
 
 To document a new symbol, add its signature and a `#:` comment block in the stub. If availability differs by chip, add the module or symbol condition to `targets.py`; do not duplicate the condition in generated RST. The conceptual background lives in the hand-written `concepts/` section.
 
+## Native component guide
+
+The [Native C Development Framework](en/native-framework/index.rst) is the last chapter of the bilingual guide. Install Doxygen on PATH before building. Doxygen and Breathe generate the Libs reference from its public headers and verify the documentation for its C declarations.
+
 ## Build
 
 The docs support the `esp32p4`, `esp32s3`, and `esp32s31` chips. The `-t` option accepts one or more chip identifiers and defaults to the build action, so do not append `build` after a multi-value `-t`.

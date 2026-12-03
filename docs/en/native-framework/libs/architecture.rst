@@ -1,0 +1,45 @@
+Native Libs boundaries and document status
+======================================================================
+
+:link_to_translation:`zh_CN:[中文]`
+
+Supported responsibility boundary
+----------------------------------------------------------------------
+
+``esp_vision_libs`` is the synchronous C ABI for image processing, model inference and vision tasks. Input/output storage belongs to the caller; contexts manage library-owned workspaces and model resources. Frame pools, leases, background workers, task affinity, camera/LCD/DMA coordination and language-object lifetime belong to the consumer or platform. Runtime is an optional consumer and is not required for direct C/C++ use.
+
+Project ISP controls, including gamma/AWB, remain in platform and must not introduce hardware dependencies into Libs. Python camera controls use the optional ``sensor.get_isp()/set_isp()`` and IPA interfaces, adapted by ``modules/py_sensor_isp.c`` to ``platform/camera_isp.h`` and board backends; supported controls depend on the camera/ISP. The image ISP names remain explicitly unavailable; retired software ISP bindings are not a fallback for camera controls.
+
+Source and implementation status
+----------------------------------------------------------------------
+
+The headers for shared types and context live directly under ``include/``. Their common implementation under ``src/`` provides the foundation for image, model and task operations. Each family owns its input validation and uses the common resource rules. Private backends own engine-specific types and adaptation. The standalone component can run alongside firmware that still uses the legacy imlib/ZXing and model paths. Firmware consumers migrate to the public ABI separately.
+
+Consumers can include ``esp_vision_libs.h`` or select individual operation headers. The shared point, rectangle, pixel format and image descriptors in ``esp_vision_libs_types.h`` travel between operations. The private imlib adapter maps these descriptors to native engine types for the duration of a synchronous call.
+
+Filled rectangles and masked clear write directly to caller-owned GRAY1, GRAY8 and RGB565_LE canvases, including padded or unaligned rows, with zero workspace and no changes to padding. Rectangle outlines also write directly to tightly packed, even-width RGB565_LE canvases with a four-byte aligned base. Other outline layouts use staging and preserve row padding. Histogram inputs, difference images and filter masks may also be borrowed for the synchronous call when their layout is compatible. Neighborhood filters retain workspace for the pixels they modify.
+
+The component package includes a C image example and a C++ model inference example under ``examples/``. The model example embeds an application-supplied ESPDet asset and filters caller-owned pixels, borrows the result for inference and draws detections in source coordinates using public APIs; it requires neither Python nor Runtime.
+
+Model metadata remains valid across synchronous inference until unload. Libs owns stable tensor dimensions, including when a backend temporarily reshapes its internal tensors during execution.
+
+ESP32-S3 uses the C word loop for image inversion by default. ``CONFIG_ESP_VISION_LIBS_S3_INVERT_PIE`` enables CP3 for eligible aligned buffers and pinned tasks. Binary AND, OR, XOR and their complements use the independent ``CONFIG_ESP_VISION_LIBS_S3_BITWISE_PIE`` option. Packed color conversion continues in C when row alignment prevents CP3 from running across the full image.
+
+ESP-DL on ESP32-P4
+----------------------------------------------------------------------
+
+With the pinned ESP-DL 3.3.13 backend, Libs normalizes PIE alignment before the first ESP-DL configuration setter in a model execution scope, and restores the caller's alignment and rounding fields on exit and before cooperative yields. The scope reads PIE state only when ESP-DL itself first calls a wrapped setter; CPU-only graphs that never call one do not acquire PIE through this scope. AUTO worker dispatches use their own scopes on the ESP-DL worker tasks; this also applies to other users of that shared worker implementation. These measures address the observed initial-state dependence of the tested convolution, not a general numerical-equivalence guarantee for all models or operators.
+
+On IDF ports without per-task PIE configuration preservation, an unrelated task that changes PIE state while an operation is executing can still affect that operation. Applications sharing PIE across tasks must coordinate their use according to the platform and ESP-DL constraints. This behavior does not change the caller's responsibility for task affinity.
+
+Current documentation and precedence
+----------------------------------------------------------------------
+
+See :doc:`usage` for the C API ownership contract and :doc:`reference` for declarations generated from the public headers.
+
+Threshold lists for binary, histogram/statistics and regression are not limited to 32 items; array sizes, backend sample-count bounds and context budgets still apply. Blobs retain a 32-item limit because each threshold occupies one bit of the public ``uint32_t threshold_code``. Order, duplicate contributions, empty predicates and per-item inversion are preserved.
+
+Superseded material
+----------------------------------------------------------------------
+
+Older descriptions that give every operation family a flat header, place frame pools/LCD workers/executors in Libs, or require a Runtime for direct C/C++ calls are superseded. Historical S0 frame/executor attachments and the earlier media architecture are not implementation requirements. Numerical image contracts may still be used as numerical references; they do not restore obsolete scheduling or ownership scope.

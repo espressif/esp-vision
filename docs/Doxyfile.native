@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+# SPDX-License-Identifier: Apache-2.0
+# Run from each component directory and write XML to the Sphinx build directory.
+PROJECT_NAME           = "ESP-VISION Native API"
+OUTPUT_DIRECTORY       = $(ESP_VISION_NATIVE_DOC_OUTPUT)
+INPUT                  = include
+RECURSIVE              = YES
+FILE_PATTERNS          = *.h
+EXTRACT_ALL            = YES
+EXTRACT_STATIC         = NO
+EXTRACT_PRIVATE        = NO
+# Read optional declarations independently of the build configuration.
+# This does not assert availability in a consuming binary.
+ENABLE_PREPROCESSING   = NO
+GENERATE_HTML          = NO
+GENERATE_LATEX         = NO
+GENERATE_XML           = YES
+FULL_PATH_NAMES        = NO
+STRIP_FROM_INC_PATH    = include
+JAVADOC_AUTOBRIEF      = NO
+SORT_MEMBER_DOCS       = NO
+AUTOLINK_SUPPORT       = NO
+WARN_IF_UNDOCUMENTED   = NO
+WARN_IF_DOC_ERROR      = YES
+WARN_AS_ERROR          = YES
+QUIET                  = YES
