@@ -18,6 +18,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Expose Libs workspace queries for in-place filter families, histograms and image decoding, and use them in the Python bindings. Document their return values in the native C API reference.
 
+- Add `ESP32_S3_DEVKITC_UVC` for ESP32-S3-DevKitC-1 N16R8 with USB Host UVC camera, ST7789 SPI LCD and UART EV-MUX.
+
 - Explain native model inference, classification, detection, pose, OCR, and tracking in the Libs component guide, with references to the original algorithms.
 
 - Explain native image processing, codecs, and classical vision in the Libs component guide.

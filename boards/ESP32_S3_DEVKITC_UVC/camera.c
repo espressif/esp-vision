@@ -12,7 +12,6 @@
 
 #include "esp_err.h"
 #include "esp_heap_caps.h"
-#include "esp_idf_version.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -82,6 +81,7 @@ typedef struct {
 
 static const char *TAG = "esp_vision_uvc_cam";
 
+static volatile bool s_usb_host_teardown;
 static esp_vision_uvc_bus_t s_uvc;
 static esp_vision_camera_context_t s_camera = {
     .width = ESP_VISION_CAMERA_OUTPUT_QVGA_WIDTH,
@@ -135,13 +135,11 @@ static void esp_vision_usb_host_lib_task(void *arg)
     const usb_host_config_t host_config = {
         .skip_phy_setup = false,
         .intr_flags = ESP_INTR_FLAG_LOWMED,
-#if (CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3) && (ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0))
         .fifo_settings_custom = {
             .nptx_fifo_lines = 56,
             .ptx_fifo_lines = 72,
             .rx_fifo_lines = 72,
         },
-#endif
     };
 
     esp_err_t ret = usb_host_install(&host_config);
@@ -154,9 +152,9 @@ static void esp_vision_usb_host_lib_task(void *arg)
 
     xTaskNotify(caller, (uint32_t)ESP_OK, eSetValueWithOverwrite);
 
-    for (;;) {
+    while (!s_usb_host_teardown) {
         uint32_t event_flags = 0;
-        ret = usb_host_lib_handle_events(portMAX_DELAY, &event_flags);
+        ret = usb_host_lib_handle_events(pdMS_TO_TICKS(50), &event_flags);
         if (ret != ESP_OK) {
             continue;
         }
@@ -164,6 +162,11 @@ static void esp_vision_usb_host_lib_task(void *arg)
             (void)usb_host_device_free_all();
         }
     }
+
+    (void)usb_host_device_free_all();
+    (void)usb_host_uninstall();
+    xTaskNotify(caller, 0, eSetValueWithOverwrite);
+    vTaskDelete(NULL);
 }
 
 static void esp_vision_uvc_driver_event_cb(const uvc_host_driver_event_data_t *event, void *user_ctx)
@@ -262,13 +265,13 @@ static esp_err_t esp_vision_uvc_ensure_host_installed(void)
         return ESP_ERR_NO_MEM;
     }
 
-    TaskHandle_t usb_task = NULL;
+    s_usb_host_teardown = false;
     if (xTaskCreatePinnedToCore(esp_vision_usb_host_lib_task,
                                 "ev_usb_host",
                                 4096,
                                 xTaskGetCurrentTaskHandle(),
                                 5,
-                                &usb_task,
+                                NULL,
                                 0) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
@@ -291,6 +294,8 @@ static esp_err_t esp_vision_uvc_ensure_host_installed(void)
     ret = uvc_host_install(&uvc_cfg);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "uvc_host_install failed: %s", esp_err_to_name(ret));
+        s_usb_host_teardown = true;
+        (void)xTaskNotifyWait(0, UINT32_MAX, &notify_val, pdMS_TO_TICKS(2000));
         return ret;
     }
 
