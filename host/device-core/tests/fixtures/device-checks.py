@@ -388,6 +388,109 @@ def image_copy_to_fb(opts):
         gc.collect()
 
 
+
+def python_image_contract(opts):
+    """Run known-answer checks of shared Libs through the public Python bindings."""
+    import image
+
+    gray = image.Image(7, 5, image.GRAYSCALE)
+    gray.draw_rectangle(0, 0, 7, 5, color=128, fill=True)
+    rgb = image.Image(7, 5, image.RGB565)
+    palette = image.Image(256, 1, image.RGB565)
+    palette.set_pixel(128, 0, color=0xf800)
+    assert gray.to_rgb565(out=rgb, color_palette=palette) is rgb, 'RGB565 out object'
+    expected = [0xf800] * 35
+    def packed(img):
+        return [img.get_pixel(x, y, rgbtuple=False) for y in range(img.height()) for x in range(img.width())]
+    assert packed(rgb) == expected, 'palette conversion pixels'
+    # The legacy RGB565 radius-one mean uses a truncated reciprocal of nine.
+    mean_red = ((31 * 9 * (65536 // 9)) >> 16) << 11
+    assert rgb.mean(1) is rgb and packed(rgb) == [mean_red] * 35, 'RGB565 mean is incompatible'
+    canvas = image.Image(7, 5, image.RGB565)
+    canvas.draw_image(gray, 0, 0, color_palette=palette)
+    assert packed(canvas) == expected, 'draw_image palette pixels'
+    gray.set_pixel(0, 0, color=33)
+    gray.set_pixel(1, 0, color=34)
+    gray.binary([(index, index) for index in range(1, 35)])
+    assert [gray.get_pixel(x, 0) for x in range(3)] == [255, 255, 0], 'long threshold list lost late entries'
+    bad = image.Image(6, 5, image.RGB565)
+    bad.draw_rectangle(0, 0, 6, 5, color=0x07e0, fill=True)
+    try:
+        gray.to_rgb565(out=bad)
+    except ValueError:
+        assert packed(bad) == [0x07e0] * 30, 'bad output changed on failure'
+    else:
+        raise AssertionError('wrong-size out accepted')
+    assert gray.to_rgb565(out=rgb) is rgb, 'valid conversion after rejection'
+
+    rect = image.Image(64, 64, image.GRAYSCALE)
+    rect.clear()
+    for y in range(12, 52):
+        for x in range(12, 52):
+            value = 128 if x == 12 or x == 51 else 255
+            if y == 12 or y == 51:
+                value = (value + 1) // 2
+            rect.set_pixel(x, y, color=value)
+    boxes = [result.rect() for result in rect.find_rects()]
+    assert any(10 <= x <= 14 and 10 <= y <= 14 and 37 <= w <= 43 and 37 <= h <= 43
+               for x, y, w, h in boxes), 'fixture rectangle missing'
+
+    tag = image.Image(80, 80, image.GRAYSCALE)
+    tag.draw_rectangle(0, 0, 80, 80, color=255, fill=True)
+    # Tag16h5 ID 0, same independent codeword as the native fixture.
+    for y in range(6):
+        for x in range(6):
+            white = 0 < x < 5 and 0 < y < 5 and ((0x231b >> (15 - ((y - 1) * 4 + x - 1))) & 1)
+            tag.draw_rectangle((x + 2) * 8, (y + 2) * 8, 8, 8, color=255 if white else 0, fill=True)
+    tags = tag.find_apriltags(families=image.TAG16H5, pose=False)
+    assert len(tags) == 1, 'expected one AprilTag without pose'
+    found = tags[0]
+    assert (found.id, found.family, found.hamming) == (0, image.TAG16H5, 0), 'incorrect tag identity'
+    assert 38 <= found.cx <= 42 and 38 <= found.cy <= 42, 'incorrect tag center'
+
+    # Known-answer QR pattern shared with the native fixture (version 1, mask 0).
+    modules = (
+        "111111100010101111111",
+        "100000100000101000001",
+        "101110101010001011101",
+        "101110100000101011101",
+        "101110100101101011101",
+        "100000100111001000001",
+        "111111101010101111111",
+        "000000001010000000000",
+        "111011111010111000100",
+        "001110010111001101111",
+        "010110110101000101101",
+        "000011001011110011000",
+        "100001110101001101100",
+        "000000001010010100111",
+        "111111101010111111100",
+        "100000101010010100011",
+        "101110101010101110011",
+        "101110100101010011010",
+        "101110101101001101101",
+        "100000101101110010011",
+        "111111101001001110001",
+    )
+    cards = image.Image(224, 112, image.GRAYSCALE)
+    cards.draw_rectangle(0, 0, 224, 112, color=255, fill=True)
+    counts = []
+    for count in range(3):
+        if count:
+            left = 14 + (count - 1) * 112
+            for y, row in enumerate(modules):
+                for x, value in enumerate(row):
+                    if value == '1':
+                        cards.draw_rectangle(left + x * 4, 14 + y * 4, 4, 4, color=0, fill=True)
+        results = cards.find_qrcodes()
+        assert len(results) == count, 'unexpected QR count'
+        assert all(code.payload() == 'ESP-VISION S2' for code in results), 'unexpected QR text'
+        assert sorted(code.x() // 112 for code in results) == list(range(count)), 'unexpected QR location'
+        counts.append(len(results))
+
+    return dict(qrCounts=counts, rectangles=boxes, tag=found.id)
+
+
 def image_transform_argument(opts):
     """Transform is not part of the ESP-VISION Image API."""
     import image
@@ -443,6 +546,51 @@ def sensor_snapshot_buffer(opts):
     finally:
         frame = None
         buffer = None
+        sensor.shutdown()
+        gc.collect()
+
+
+def python_s3_jpeg_snapshot(opts):
+    """Check fixed JPEG luma and caller buffers on the S3 JPEG camera path."""
+    import binascii, gc, image, sensor
+    reference = binascii.a2b_base64('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/wAALCAAIAAgBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP//Z')
+    jpeg = image.Image(8, 8, image.JPEG, buffer=reference)
+    gray = image.Image(8, 8, image.GRAYSCALE)
+    assert jpeg.to_grayscale(out=gray) is gray, 'JPEG gray out object'
+    assert all(gray.get_pixel(x, y) == 128 for y in range(8) for x in range(8)), 'JPEG luma differs'
+    rgb = image.Image(8, 8, image.RGB565)
+    assert jpeg.to_rgb565(out=rgb) is rgb, 'JPEG RGB565 out object'
+    assert all(rgb.get_pixel(x, y, rgbtuple=False) == 0x8410 for y in range(8) for x in range(8)), 'JPEG RGB565 differs'
+
+    report = {}
+    try:
+        for fmt, size, name in ((sensor.GRAYSCALE, 320 * 240, 'gray'), (sensor.RGB565, 320 * 240 * 2, 'rgb565')):
+            sensor.shutdown()
+            sensor.reset()
+            sensor.set_pixformat(fmt)
+            sensor.set_framesize(sensor.QVGA)
+            sensor.skip_frames(n=3)
+            backing = bytearray(size + 16)
+            guard = b'\xa5' * 16
+            backing[size:] = guard
+            short = bytearray(guard)
+            for _ in range(30):
+                try:
+                    sensor.snapshot(short)
+                except ValueError as exc:
+                    assert 'snapshot buffer too small' in str(exc), 'unexpected short-buffer error'
+                    assert short == guard, 'rejected capture changed buffer'
+                else:
+                    raise AssertionError('short snapshot buffer accepted')
+                frame = sensor.snapshot(backing)
+                assert (frame.width(), frame.height(), frame.format(), frame.size()) == (320, 240, fmt, size)
+                assert backing[size:] == guard, 'snapshot overflowed caller buffer'
+                frame = None
+            report[name] = 30
+            backing = None
+            gc.collect()
+        return report
+    finally:
         sensor.shutdown()
         gc.collect()
 
@@ -645,6 +793,72 @@ def espdl_inference(opts):
         finally:
             frame = None
             sensor.shutdown()
+
+
+def python_owner_reload(opts):
+    """Exercise borrowed frame lifetime across warm loads and after a reset."""
+    import espdl, gc, sensor, time
+    if opts.get('modelSha256'):
+        import binascii, hashlib
+        digest = hashlib.sha256()
+        chunk = bytearray(4096)
+        with open(opts['modelPath'], 'rb') as asset:
+            while True:
+                size = asset.readinto(chunk)
+                if not size:
+                    break
+                digest.update(memoryview(chunk)[:size])
+        actual = binascii.hexlify(digest.digest()).decode()
+        assert actual == opts['modelSha256'], 'resident model SHA-256 mismatch'
+    det = None
+    frame = None
+    reports = []
+    cycles = 1 if opts.get('afterReset') else 4
+    try:
+        sensor.shutdown()
+        sensor.reset()
+        sensor.set_pixformat(sensor.RGB565)
+        sensor.set_framesize(sensor.QVGA)
+        sensor.skip_frames(n=3)
+        backing = bytearray(320 * 240 * 2)
+        frame = sensor.snapshot(backing)
+        # Drop the user reference. The Image must keep its caller-owned backing
+        # alive across GC while the model borrows the view for each inference.
+        backing = None
+        gc.collect()
+        points = [(x, y) for y in range(0, 240, 53) for x in range(0, 320, 67)]
+        pixels = [frame.get_pixel(x, y, rgbtuple=False) for x, y in points]
+        reference = None
+        saw_reference = False
+        for cycle in range(cycles):
+            largest_before = memory({})['psramLargest']
+            start = time.ticks_ms()
+            det = espdl.ESPDet(opts['modelPath'], score=0.3, nms=0.7)
+            load_ms = time.ticks_diff(time.ticks_ms(), start)
+            for _ in range(30):
+                result = det.detect(frame)
+                assert isinstance(result, list), 'invalid detection result'
+                for item in result:
+                    assert len(item) == 6 and item[2] > 0 and item[3] > 0 and 0 <= item[4] <= 1, 'invalid detection fields'
+                if not saw_reference:
+                    reference = result
+                    saw_reference = True
+                assert result == reference, 'inference changed for retained frame'
+            det.deinit()
+            det = None
+            gc.collect()
+            assert [frame.get_pixel(x, y, rgbtuple=False) for x, y in points] == pixels, 'retained frame changed'
+            reports.append(dict(cycle=cycle, frames=30, loadMs=load_ms,
+                                psramBefore=largest_before, psramAfter=memory({})['psramLargest']))
+        return dict(frames=cycles * 30, warmReopens=cycles - 1, loads=reports)
+    finally:
+        try:
+            if det is not None:
+                det.deinit()
+        finally:
+            frame = None
+            sensor.shutdown()
+            gc.collect()
 
 
 def isp_frame_sample(frame):
@@ -936,9 +1150,9 @@ def run_check(name, opts):
                      display=display, display_stream=display_stream,
                      camera_display_lifecycle=camera_display_lifecycle,
                      image_copy_to_fb=image_copy_to_fb,
-                     image_transform_argument=image_transform_argument,
-                     sensor_snapshot_buffer=sensor_snapshot_buffer,
-                     memory_policy=memory_policy, espdl_inference=espdl_inference,
+                     image_transform_argument=image_transform_argument, python_image_contract=python_image_contract,
+                     sensor_snapshot_buffer=sensor_snapshot_buffer, python_s3_jpeg_snapshot=python_s3_jpeg_snapshot,
+                     memory_policy=memory_policy, espdl_inference=espdl_inference, python_owner_reload=python_owner_reload,
                      isp_ccm_frames=isp_ccm_frames, isp_lsc_display=isp_lsc_display)
     try:
         data = functions[name](opts)

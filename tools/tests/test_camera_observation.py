@@ -23,7 +23,7 @@ def function(source, signature):
 
 def framebuffer_source():
     return '\n'.join(line for line in (ROOT / 'platform/camera_framebuffer.c').read_text().splitlines()
-                     if not line.startswith(('#include', '#ifndef', '#define', '#endif')))
+                     if not line.startswith('#include'))
 
 
 PRELUDE = r'''
@@ -36,7 +36,7 @@ PRELUDE = r'''
 #include <string.h>
 typedef int esp_err_t;
 typedef void *TaskHandle_t;
-typedef struct { int32_t w,h; uint32_t pixfmt,size; uint8_t *_raw,*pixels; } image_t;
+#include "esp_vision_libs_types.h"
 #define ESP_OK 0
 #define ESP_ERR_INVALID_ARG 1
 #define ESP_ERR_NO_MEM 2
@@ -45,22 +45,28 @@ typedef struct { int32_t w,h; uint32_t pixfmt,size; uint8_t *_raw,*pixels; } ima
 #define ESP_ERR_NOT_SUPPORTED 5
 #define MALLOC_CAP_8BIT 2
 #define ESP_VISION_MEMORY_PREFER_SPIRAM 1
-#define PIXFORMAT_RGB565 2
-#define PIXFORMAT_GRAYSCALE 1
 #define ESP_VISION_JPEG_QUALITY_LOW 50
 static uintptr_t current_task=1;
 static TaskHandle_t xTaskGetCurrentTaskHandle(void) {return (TaskHandle_t)current_task;}
 static int allocations,frees,fail_all;
+#if !defined(CONFIG_IDF_TARGET_ESP32S3)
 static void *esp_vision_memory_malloc(size_t size, unsigned int caps) {
     assert(caps==MALLOC_CAP_8BIT); allocations++;
     return fail_all ? NULL : malloc(size);
 }
+#endif
+static void *esp_vision_memory_aligned_alloc(size_t alignment,size_t size,unsigned int caps) {
+    assert(alignment==16 && caps==MALLOC_CAP_8BIT); allocations++;
+    return fail_all ? NULL : aligned_alloc(alignment,(size+alignment-1)/alignment*alignment);
+}
+#if !defined(CONFIG_IDF_TARGET_ESP32S3)
 static void *esp_vision_memory_malloc_preferred(size_t size,unsigned int caps,int preference) {
     assert(preference==ESP_VISION_MEMORY_PREFER_SPIRAM);
     return esp_vision_memory_malloc(size,caps);
 }
+#endif
 static void heap_caps_free(void *p) {if(p) frees++; free(p);}
-static uint32_t width=4,height=4,pixfmt=PIXFORMAT_GRAYSCALE;
+static uint32_t width=4,height=4,pixfmt=ESP_VISION_LIBS_GRAY8;
 static size_t frame_size=16;
 static bool ready=true;
 static unsigned capture_calls;
@@ -71,10 +77,27 @@ static uint32_t esp_vision_camera_get_width(void) {return width;}
 static uint32_t esp_vision_camera_get_height(void) {return height;}
 static uint32_t esp_vision_camera_get_pixformat(void) {return pixfmt;}
 static size_t esp_vision_camera_frame_size(void) {return frame_size;}
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+bool esp_vision_camera_is_private_decode_target(const void *pixels);
+static unsigned private_calls, transactional_calls;
+#endif
 static int esp_vision_camera_capture_into(uint8_t *pixels,size_t size) {
     if(!ready) return ESP_ERR_INVALID_STATE;
     if(!pixels || size<frame_size) return ESP_ERR_INVALID_SIZE;
-    capture_calls++; memset(pixels,capture_value,frame_size); return capture_error;
+    capture_calls++;
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+    if (esp_vision_camera_is_private_decode_target(pixels)) {
+        ++private_calls;
+        assert((uintptr_t)pixels % 16 == 0);
+        memset(pixels, capture_value, capture_error ? frame_size / 2 : frame_size);
+    } else {
+        ++transactional_calls;
+        if (!capture_error) memset(pixels, capture_value, frame_size);
+    }
+#else
+    memset(pixels,capture_value,frame_size);
+#endif
+    return capture_error;
 }
 '''
 
@@ -89,6 +112,7 @@ class CameraObservationTests(unittest.TestCase):
             binary = Path(directory) / 'camera'
             path.write_text(source)
             result = subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror',
+                                     '-I', str(ROOT / 'components/esp_vision_libs/include'),
                                      str(path), '-o', str(binary)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             result = subprocess.run([str(binary)], capture_output=True, text=True)
@@ -109,10 +133,10 @@ static const char *esp_err_to_name(int err) {(void)err;return "test";}
 static int ev_control_send_error(const char *method,uint32_t seq,const char *code,const char *message) {
     assert(strcmp(method,"debug.capture_frame")==0 && seq==7);(void)message;error_code=code;return -1;
 }
-static int esp_vision_jpeg_encode(const image_t *img,int quality,uint8_t **jpeg,size_t *size) {
-    assert(img->pixels && img->pixels[0]==0xAA && img->pixels[15]==0xAA);
-    assert(img->w==4 && img->h==4 && img->pixfmt==PIXFORMAT_GRAYSCALE && img->size==16);
-    assert(quality==50);encodes++;*jpeg=img->pixels;*size=16;return encode_result;
+static int esp_vision_jpeg_encode(const esp_vision_libs_image_view_t *img,int quality,uint8_t **jpeg,size_t *size) {
+    assert(img->data && ((const uint8_t *)img->data)[0]==0xAA && ((const uint8_t *)img->data)[15]==0xAA);
+    assert(img->width==4 && img->height==4 && img->stride_bytes==4 && img->format==ESP_VISION_LIBS_GRAY8 && img->size_bytes==16);
+    assert(quality==50);encodes++;*jpeg=(uint8_t *)img->data;*size=16;return encode_result;
 }
 static int ev_control_send_binary_rsp(const char *method,const char *mime,const void *pixels,
                                       size_t size,uint32_t seq,int w,int h) {
@@ -128,7 +152,9 @@ int main(void) {
     assert(strcmp(error_code,"CAMERA_FRAME_NOT_READY")==0 && capture_calls==0 && encodes==0);
     uint8_t *app=NULL;
     assert(esp_vision_camera_get_snapshot_buffer(16,&app)==ESP_OK);
-    assert(esp_vision_camera_capture(app,16)==ESP_OK && capture_calls==1);
+    esp_vision_libs_image_view_t captured;
+    assert(esp_vision_camera_capture(app,16,&captured)==ESP_OK && capture_calls==1);
+    assert(captured.data==app && captured.size_bytes==16 && captured.stride_bytes==4);
     uint8_t *held=app; unsigned calls=capture_calls; int before=allocations;
     for(int i=0;i<4;i++) assert(ev_control_send_debug_capture_frame(7,"{}")==ESP_OK);
     assert(capture_calls==calls && allocations==before && held==app);
@@ -147,7 +173,7 @@ int main(void) {
     assert(ev_control_send_debug_capture_frame(7,"{}")==-1 && strcmp(error_code,"CAMERA_FRAME_NOT_READY")==0);
     // Allocation failure belongs to observation, never to the application's capture.
     uint8_t external[16]; fail_all=1;
-    assert(esp_vision_camera_capture(external,sizeof(external))==ESP_OK);
+    assert(esp_vision_camera_capture(external,sizeof(external),NULL)==ESP_OK);
     assert(ev_control_send_debug_capture_frame(7,"{}")==-1 && strcmp(error_code,"NO_MEM")==0);
     esp_vision_camera_release_snapshot_buffer();
     return 0;
@@ -158,43 +184,43 @@ int main(void) {
     def test_external_buffers_reuse_failure_latch_and_reset(self):
         main = r'''
 int main(void) {
-    image_t observed;
+    esp_vision_libs_image_view_t observed;
     uint8_t external[32];
     assert(esp_vision_camera_get_observed_frame(&observed)==ESP_ERR_INVALID_STATE);
     esp_vision_camera_framebuffer_init0();
     assert(allocations==0 && frees==0);
     assert(esp_vision_camera_get_observed_frame(NULL)==ESP_ERR_INVALID_ARG);
-    assert(esp_vision_camera_capture(external,16)==ESP_OK && capture_calls==1);
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK && capture_calls==1);
     assert(esp_vision_camera_get_observed_frame(&observed)==ESP_OK);
-    assert(observed.pixels!=external && observed._raw==NULL && allocations==1);
-    uint8_t *published=observed.pixels;
+    assert(observed.data!=external && observed.stride_bytes==4 && allocations==1);
+    const uint8_t *published=observed.data;
     memset(external,0xCC,sizeof(external));
-    assert(observed.pixels[0]==0xAA && observed.pixels[15]==0xAA);
+    assert(((const uint8_t *)observed.data)[0]==0xAA && ((const uint8_t *)observed.data)[15]==0xAA);
     // Same geometry has one allocation over arbitrarily many application frames.
-    for(int i=0;i<10;i++) assert(esp_vision_camera_capture(external,16)==ESP_OK);
+    for(int i=0;i<10;i++) assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
     assert(allocations==1 && frees==0);
-    assert(esp_vision_camera_get_observed_frame(&observed)==ESP_OK && observed.pixels==published);
+    assert(esp_vision_camera_get_observed_frame(&observed)==ESP_OK && observed.data==published);
     capture_error=7;
-    assert(esp_vision_camera_capture(external,16)==7);
+    assert(esp_vision_camera_capture(external,16,NULL)==7);
     assert(esp_vision_camera_get_observed_frame(&observed)==ESP_ERR_INVALID_STATE);
     capture_error=0;
     esp_vision_camera_invalidate_observed_frame();
     assert(frees==1);
     fail_all=1;
-    assert(esp_vision_camera_capture(external,16)==ESP_OK);
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
     assert(esp_vision_camera_get_observed_frame(&observed)==ESP_ERR_NO_MEM);
     int attempts=allocations;
     fail_all=0;
-    for(int i=0;i<10;i++) assert(esp_vision_camera_capture(external,16)==ESP_OK);
+    for(int i=0;i<10;i++) assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
     assert(allocations==attempts && esp_vision_camera_get_observed_frame(&observed)==ESP_ERR_NO_MEM);
     esp_vision_camera_invalidate_observed_frame();
-    assert(esp_vision_camera_capture(external,16)==ESP_OK);
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
     assert(esp_vision_camera_get_observed_frame(&observed)==ESP_OK);
-    width=8;height=2;pixfmt=PIXFORMAT_RGB565;frame_size=32;
+    width=8;height=2;pixfmt=ESP_VISION_LIBS_RGB565_LE;frame_size=32;
     esp_vision_camera_invalidate_observed_frame();
-    assert(esp_vision_camera_capture(external,sizeof(external))==ESP_OK);
+    assert(esp_vision_camera_capture(external,sizeof(external),NULL)==ESP_OK);
     assert(esp_vision_camera_get_observed_frame(&observed)==ESP_OK);
-    assert(observed.w==8 && observed.h==2 && observed.pixfmt==PIXFORMAT_RGB565 && observed.size==32);
+    assert(observed.width==8 && observed.height==2 && observed.stride_bytes==16 && observed.format==ESP_VISION_LIBS_RGB565_LE && observed.size_bytes==32);
     esp_vision_camera_framebuffer_init0(); // VM soft reset drops publication/storage.
     assert(esp_vision_camera_get_observed_frame(&observed)==ESP_ERR_INVALID_STATE);
     esp_vision_camera_release_snapshot_buffer(); // Idempotent cleanup.
@@ -207,10 +233,10 @@ int main(void) {
     def test_worker_tasks_cannot_capture_free_or_rebind_camera(self):
         main = r'''
 int main(void) {
-    uint8_t external[16],*snapshot=NULL; image_t observed;
+    uint8_t external[16],*snapshot=NULL; esp_vision_libs_image_view_t observed;
     esp_vision_camera_framebuffer_init0();
     assert(esp_vision_camera_get_snapshot_buffer(16,&snapshot)==ESP_OK);
-    assert(esp_vision_camera_capture(external,sizeof(external))==ESP_OK);
+    assert(esp_vision_camera_capture(external,sizeof(external),NULL)==ESP_OK);
     unsigned calls=capture_calls; int before=frees;
     current_task=2;
     assert(!esp_vision_camera_is_vm_task());
@@ -219,10 +245,10 @@ int main(void) {
     esp_vision_camera_invalidate_observed_frame();
     assert(frees==before);
     assert(esp_vision_camera_get_snapshot_buffer(16,&snapshot)==ESP_ERR_INVALID_STATE && snapshot==NULL);
-    assert(esp_vision_camera_capture(external,sizeof(external))==ESP_ERR_INVALID_STATE && capture_calls==calls);
+    assert(esp_vision_camera_capture(external,sizeof(external),NULL)==ESP_ERR_INVALID_STATE && capture_calls==calls);
     assert(esp_vision_camera_get_observed_frame(&observed)==ESP_ERR_INVALID_STATE);
     current_task=1;
-    assert(esp_vision_camera_get_observed_frame(&observed)==ESP_OK && observed.pixels[0]==0xAA);
+    assert(esp_vision_camera_get_observed_frame(&observed)==ESP_OK && ((const uint8_t *)observed.data)[0]==0xAA);
     ready=false;
     assert(esp_vision_camera_get_observed_frame(&observed)==ESP_ERR_INVALID_STATE);
     esp_vision_camera_release_snapshot_buffer();
@@ -235,19 +261,19 @@ int main(void) {
     def test_malformed_backend_metadata_cannot_publish_out_of_bounds(self):
         main = r'''
 int main(void) {
-    uint8_t external[16]; image_t observed;
+    uint8_t external[16]; esp_vision_libs_image_view_t observed;
     esp_vision_camera_framebuffer_init0();
     width=5; // frame_size no longer covers the metadata dimensions.
-    assert(esp_vision_camera_capture(external,16)==ESP_OK);
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
     assert(esp_vision_camera_get_observed_frame(&observed)==ESP_ERR_INVALID_SIZE && allocations==0);
     width=UINT32_MAX;
-    assert(esp_vision_camera_capture(external,16)==ESP_OK);
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
     assert(esp_vision_camera_get_observed_frame(&observed)==ESP_ERR_INVALID_SIZE && allocations==0);
     width=4;pixfmt=99;
-    assert(esp_vision_camera_capture(external,16)==ESP_OK);
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
     assert(esp_vision_camera_get_observed_frame(&observed)==ESP_ERR_INVALID_SIZE && allocations==0);
-    pixfmt=PIXFORMAT_GRAYSCALE;
-    assert(esp_vision_camera_capture(external,16)==ESP_OK);
+    pixfmt=ESP_VISION_LIBS_GRAY8;
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
     assert(esp_vision_camera_get_observed_frame(&observed)==ESP_OK && allocations==1);
     esp_vision_camera_release_snapshot_buffer();
     return 0;
@@ -255,19 +281,73 @@ int main(void) {
 '''
         self.compile_run(PRELUDE + framebuffer_source() + main)
 
+    def test_s3_decode_publishes_only_complete_frames_in_existing_storage(self):
+        prelude = '#define CONFIG_IDF_TARGET_ESP32S3 1\n' + PRELUDE
+        main = r'''
+int main(void) {
+    esp_vision_camera_framebuffer_init0();
+    uint8_t external[32];
+    memset(external, 0xCC, sizeof(external));
+    esp_vision_libs_image_view_t captured = {0}, observed;
+    capture_error = 7;
+    assert(esp_vision_camera_capture(external, sizeof(external), &captured) == 7);
+    assert(!captured.data && allocations == 1 && frees == 1 && private_calls == 1);
+    assert(esp_vision_camera_get_observed_frame(&observed) == ESP_ERR_INVALID_STATE);
+    for (size_t i = 0; i < sizeof(external); ++i) assert(external[i] == 0xCC);
+
+    uint8_t *snapshot = NULL;
+    assert(esp_vision_camera_get_snapshot_buffer(16, &snapshot) == ESP_OK);
+    capture_error = 0;
+    assert(esp_vision_camera_capture(snapshot, 16, &captured) == ESP_OK);
+    assert(captured.data == snapshot && snapshot[0] == 0xAA);
+    assert(esp_vision_camera_get_observed_frame(&observed) == ESP_OK);
+    const uint8_t *private = observed.data;
+    assert(private != snapshot && !esp_vision_camera_is_private_decode_target(private));
+    capture_value = 0xBB;
+    capture_error = 7;
+    assert(esp_vision_camera_capture(snapshot, 16, &captured) == 7);
+    assert(snapshot[0] == 0xAA && snapshot[15] == 0xAA && allocations == 3 && frees == 1);
+    assert(esp_vision_camera_get_observed_frame(&observed) == ESP_ERR_INVALID_STATE);
+    assert(!esp_vision_camera_is_private_decode_target(private));
+    assert(esp_vision_camera_capture_into(external, sizeof(external)) == 7);
+    for (size_t i = 0; i < sizeof(external); ++i) assert(external[i] == 0xCC);
+
+    capture_error = 0;
+    assert(esp_vision_camera_capture(external, sizeof(external), &captured) == ESP_OK);
+    assert(esp_vision_camera_get_observed_frame(&observed) == ESP_OK);
+    assert(captured.data == external && observed.data == private && allocations == 3);
+    assert(external[0] == 0xBB && external[15] == 0xBB && external[16] == 0xCC);
+
+    esp_vision_camera_invalidate_observed_frame();
+    fail_all = 1;
+    assert(esp_vision_camera_capture(external, sizeof(external), &captured) == ESP_OK);
+    assert(transactional_calls == 2 && private_calls == 4);
+    assert(esp_vision_camera_get_observed_frame(&observed) == ESP_ERR_NO_MEM);
+    fail_all = 0;
+    capture_error = 7;
+    assert(esp_vision_camera_capture(external, sizeof(external), &captured) == 7);
+    assert(transactional_calls == 3 && allocations == 4);
+    assert(esp_vision_camera_get_observed_frame(&observed) == ESP_ERR_NO_MEM);
+    assert(external[0] == 0xBB && external[15] == 0xBB);
+    esp_vision_camera_release_snapshot_buffer();
+    assert(frees == 3);
+    return 0;
+}
+'''
+        self.compile_run(prelude + framebuffer_source() + main)
+
     def test_s31_production_reconfiguration_and_deinit_invalidate_publication(self):
         backend = (ROOT / 'boards/ESP32_S31_KORVO/camera.c').read_text()
         signatures = ['void esp_vision_camera_deinit(void)', 'void esp_vision_camera_init0(void)',
-                      'esp_err_t esp_vision_camera_set_pixformat(uint32_t pixfmt)',
+                      'esp_err_t esp_vision_camera_set_pixformat(esp_vision_libs_pixel_format_t pixfmt)',
                       'esp_err_t esp_vision_camera_set_framesize(esp_vision_camera_framesize_t framesize)',
                       'esp_err_t esp_vision_camera_set_hmirror(bool enable)',
                       'esp_err_t esp_vision_camera_set_vflip(bool enable)']
         production = '\n'.join(function(backend, signature) for signature in signatures)
-        prelude = PRELUDE.replace('static uint32_t width=4,height=4,pixfmt=PIXFORMAT_GRAYSCALE;', r'''
-typedef uint32_t pixformat_t;
+        prelude = PRELUDE.replace('static uint32_t width=4,height=4,pixfmt=ESP_VISION_LIBS_GRAY8;', r'''
 typedef enum { SIZE_FIRST, SIZE_SECOND } esp_vision_camera_framesize_t;
 static struct { bool initialized,vflip,hmirror; int fd; uint32_t width,height,output_pixfmt; }
-    s_camera={.initialized=true,.width=4,.height=4,.output_pixfmt=PIXFORMAT_GRAYSCALE};
+    s_camera={.initialized=true,.width=4,.height=4,.output_pixfmt=ESP_VISION_LIBS_GRAY8};
 ''').replace('return width;', 'return s_camera.width;').replace('return height;', 'return s_camera.height;')
         prelude = prelude.replace('return pixfmt;', 'return s_camera.output_pixfmt;')
         # The production setter updates the actual backend state; failure can
@@ -275,7 +355,7 @@ static struct { bool initialized,vflip,hmirror; int fd; uint32_t width,height,ou
         helpers = r'''
 static int config_error;
 static void esp_vision_camera_set_defaults(void) {
-    s_camera.width=4;s_camera.height=4;s_camera.output_pixfmt=PIXFORMAT_GRAYSCALE;
+    s_camera.width=4;s_camera.height=4;s_camera.output_pixfmt=ESP_VISION_LIBS_GRAY8;
 }
 static void esp_vision_camera_cleanup(void) {ready=false;s_camera.initialized=false;}
 static int esp_vision_camera_reinit_ppa(void) {return config_error;}
@@ -290,30 +370,30 @@ static int esp_vision_camera_get_framesize_dimensions(esp_vision_camera_framesiz
 '''
         main = r'''
 int main(void) {
-    uint8_t external[16];image_t observed;
+    uint8_t external[16];esp_vision_libs_image_view_t observed;
     esp_vision_camera_framebuffer_init0();
-    assert(esp_vision_camera_capture(external,16)==ESP_OK && allocations==1);
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK && allocations==1);
     assert(esp_vision_camera_set_framesize(SIZE_FIRST)==ESP_OK);
     assert(esp_vision_camera_get_observed_frame(&observed)==ESP_OK && frees==0);
     config_error=8;
     assert(esp_vision_camera_set_framesize(SIZE_SECOND)==8);
     assert(esp_vision_camera_get_observed_frame(&observed)==ESP_ERR_INVALID_STATE && frees==1);
     config_error=0;
-    assert(esp_vision_camera_capture(external,16)==ESP_OK);
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
     assert(esp_vision_camera_set_hmirror(true)==ESP_OK);
     assert(esp_vision_camera_get_observed_frame(&observed)==ESP_ERR_INVALID_STATE);
-    assert(esp_vision_camera_capture(external,16)==ESP_OK);
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
     assert(esp_vision_camera_set_vflip(true)==ESP_OK);
     assert(esp_vision_camera_get_observed_frame(&observed)==ESP_ERR_INVALID_STATE);
-    assert(esp_vision_camera_capture(external,16)==ESP_OK);
-    assert(esp_vision_camera_set_pixformat(PIXFORMAT_RGB565)==ESP_OK);
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
+    assert(esp_vision_camera_set_pixformat(ESP_VISION_LIBS_RGB565_LE)==ESP_OK);
     assert(esp_vision_camera_get_observed_frame(&observed)==ESP_ERR_INVALID_STATE);
-    assert(esp_vision_camera_set_pixformat(PIXFORMAT_GRAYSCALE)==ESP_OK);
-    assert(esp_vision_camera_capture(external,16)==ESP_OK);
+    assert(esp_vision_camera_set_pixformat(ESP_VISION_LIBS_GRAY8)==ESP_OK);
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
     int before=frees;
     current_task=2;
     assert(esp_vision_camera_set_framesize(SIZE_FIRST)==ESP_ERR_INVALID_STATE);
-    assert(esp_vision_camera_set_pixformat(PIXFORMAT_RGB565)==ESP_ERR_INVALID_STATE);
+    assert(esp_vision_camera_set_pixformat(ESP_VISION_LIBS_RGB565_LE)==ESP_ERR_INVALID_STATE);
     assert(esp_vision_camera_set_hmirror(false)==ESP_ERR_INVALID_STATE);
     assert(esp_vision_camera_set_vflip(false)==ESP_ERR_INVALID_STATE);
     esp_vision_camera_deinit();esp_vision_camera_init0();
@@ -323,7 +403,7 @@ int main(void) {
     esp_vision_camera_deinit();
     assert(frees==before+1 && esp_vision_camera_get_observed_frame(&observed)==ESP_ERR_INVALID_STATE);
     ready=true;s_camera.initialized=true;
-    assert(esp_vision_camera_capture(external,16)==ESP_OK);
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
     esp_vision_camera_init0();
     assert(esp_vision_camera_get_observed_frame(&observed)==ESP_ERR_INVALID_STATE && frees==allocations);
     return 0;
@@ -362,7 +442,7 @@ static int esp_vision_video_isp_set_controller(bool enable,int *fd,bool *streami
                                                const char *isp,const char *camera,void *config,
                                                const esp_vision_camera_restart_ops_t *ops) {
     (void)config;assert(fd && streaming && initialized && isp && camera && ops);
-    image_t frame;assert(esp_vision_camera_get_observed_frame(&frame)==ESP_ERR_INVALID_STATE);
+    esp_vision_libs_image_view_t frame;assert(esp_vision_camera_get_observed_frame(&frame)==ESP_ERR_INVALID_STATE);
     ipa_changes++;ipa_enabled=enable;
     if(ipa_change_result)ops->cleanup();
     return ipa_change_result;
@@ -370,15 +450,15 @@ static int esp_vision_video_isp_set_controller(bool enable,int *fd,bool *streami
 static int esp_vision_video_isp_set(int fd,const char *path,esp_vision_isp_block_t block,
                                     const esp_vision_isp_config_t *config) {
     assert(fd==3 && path && block==0 && config);
-    image_t frame;assert(esp_vision_camera_get_observed_frame(&frame)==ESP_ERR_INVALID_STATE);
+    esp_vision_libs_image_view_t frame;assert(esp_vision_camera_get_observed_frame(&frame)==ESP_ERR_INVALID_STATE);
     isp_changes++;return isp_change_result;
 }
 '''
         main = r'''
 int main(void) {
-    uint8_t external[16];image_t frame;esp_vision_isp_config_t config={0};
+    uint8_t external[16];esp_vision_libs_image_view_t frame;esp_vision_isp_config_t config={0};
     esp_vision_camera_framebuffer_init0();
-    assert(esp_vision_camera_capture(external,16)==ESP_OK);
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
     // Identical IPA mode is a no-op, retaining the valid publication.
     assert(esp_vision_camera_set_ipa(false)==ESP_OK && ipa_changes==0 && frees==0);
     assert(esp_vision_camera_get_observed_frame(&frame)==ESP_OK);
@@ -391,7 +471,7 @@ int main(void) {
     assert(esp_vision_camera_get_observed_frame(&frame)==ESP_OK);
     assert(esp_vision_camera_set_ipa(true)==ESP_OK && ipa_changes==1 && frees==1);
     assert(esp_vision_camera_get_observed_frame(&frame)==ESP_ERR_INVALID_STATE);
-    assert(esp_vision_camera_capture(external,16)==ESP_OK);
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
     ipa_query_result=8;
     assert(esp_vision_camera_set_ipa(false)==8 && ipa_changes==1);
     assert(esp_vision_camera_get_observed_frame(&frame)==ESP_OK);
@@ -401,33 +481,33 @@ int main(void) {
     // Restart failure cannot expose its old frame after re-initialization.
     ready=true;ipa_change_result=0;
     assert(esp_vision_camera_get_observed_frame(&frame)==ESP_ERR_INVALID_STATE);
-    assert(esp_vision_camera_capture(external,16)==ESP_OK);
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
     esp_vision_camera_invalidate_observed_frame();fail_all=1;
-    assert(esp_vision_camera_capture(external,16)==ESP_OK);
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
     assert(esp_vision_camera_get_observed_frame(&frame)==ESP_ERR_NO_MEM);
     assert(esp_vision_camera_set_ipa(false)==ESP_OK);
     assert(esp_vision_camera_get_observed_frame(&frame)==ESP_ERR_NO_MEM);
     assert(esp_vision_camera_set_ipa(true)==ESP_OK);
     assert(esp_vision_camera_get_observed_frame(&frame)==ESP_ERR_INVALID_STATE);
     fail_all=0;
-    assert(esp_vision_camera_capture(external,16)==ESP_OK);
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
     // Active IPA rejects manual writes without touching observation or hardware.
     assert(esp_vision_camera_set_isp(0,&config)==ESP_ERR_INVALID_STATE && isp_changes==0);
     assert(esp_vision_camera_get_observed_frame(&frame)==ESP_OK);
     assert(esp_vision_camera_set_ipa(false)==ESP_OK);
-    assert(esp_vision_camera_capture(external,16)==ESP_OK);
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
     isp_change_result=10;
     assert(esp_vision_camera_set_isp(0,&config)==10 && isp_changes==1);
     assert(esp_vision_camera_get_observed_frame(&frame)==ESP_ERR_INVALID_STATE);
     // Any actual manual ISP write also releases an allocation failure latch.
     fail_all=1;
-    assert(esp_vision_camera_capture(external,16)==ESP_OK);
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
     assert(esp_vision_camera_get_observed_frame(&frame)==ESP_ERR_NO_MEM);
     isp_change_result=0;
     assert(esp_vision_camera_set_isp(0,&config)==ESP_OK && isp_changes==2);
     assert(esp_vision_camera_get_observed_frame(&frame)==ESP_ERR_INVALID_STATE);
     fail_all=0;
-    assert(esp_vision_camera_capture(external,16)==ESP_OK);
+    assert(esp_vision_camera_capture(external,16,NULL)==ESP_OK);
     assert(esp_vision_camera_get_observed_frame(&frame)==ESP_OK);
     esp_vision_camera_release_snapshot_buffer();
     assert(frees==allocations-2); // two deliberately failed observation allocations

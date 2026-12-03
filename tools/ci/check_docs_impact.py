@@ -12,8 +12,6 @@ import subprocess
 SOURCE_PATTERNS = (
     'example/**',
     'modules/**',
-    'components/imlib/**',
-    'components/zxing/**',
     'boards/**/*.cmake',
     'boards/**/*.h',
     'boards/**/manifest.py',

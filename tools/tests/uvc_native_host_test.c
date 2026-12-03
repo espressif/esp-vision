@@ -13,7 +13,6 @@
 
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
-#include "imlib.h"
 #include "jpeg.h"
 #include "shared/tinyusb/mp_usbd.h"
 #include "uvc.h"
@@ -197,20 +196,26 @@ int64_t esp_timer_get_time(void)
     return s_now;
 }
 
-esp_err_t esp_vision_jpeg_encode(const image_t *image, int quality,
-                                 uint8_t **data, size_t *size)
+esp_err_t esp_vision_jpeg_prepare(const esp_vision_image_source_t *source, int quality,
+                                  esp_vision_libs_bytes_view_t *jpeg)
 {
-    assert(!s_usb_locked && image != NULL && quality == 50);
+    assert(!s_usb_locked && source != NULL && quality == 50);
+    if (source->compressed) {
+        assert(source->encoded.codec == ESP_VISION_LIBS_CODEC_JPEG);
+        *jpeg = source->encoded.bytes;
+        return ESP_OK;
+    }
     ++s_encodes;
-    s_encoded_width = image->w;
+    s_encoded_width = source->raw.width;
     if (s_close_during_encode) {
         mp_usbd_lock();
         tud_video_stream_closed_cb(0, 0, false);
         mp_usbd_unlock();
         s_close_during_encode = false;
     }
-    *data = s_encoded;
-    *size = s_encoded_size;
+    *jpeg = (esp_vision_libs_bytes_view_t) {
+        .data = s_encoded, .size_bytes = s_encoded_size
+    };
     return ESP_OK;
 }
 
@@ -252,7 +257,7 @@ static void mode_notified(const esp_vision_uvc_mode_t *mode)
 
 static bool write_frame(bool detach)
 {
-    const image_t image = {.w = 160, .h = 120};
+    const esp_vision_image_source_t image = {.raw = {.width = 160, .height = 120}};
     bool accepted;
     assert(esp_vision_uvc_write(&image, detach, &accepted) == ESP_OK);
     return accepted;
@@ -288,6 +293,12 @@ static void test_display_and_lifetime(void)
     assert(!write_frame(true));
     assert(esp_vision_uvc_preview_epoch() == preview_epoch);
     bool accepted;
+    const esp_vision_image_source_t compressed = {
+        .compressed = true,
+        .encoded = {.codec = ESP_VISION_LIBS_CODEC_JPEG, .bytes = {.data = s_encoded, .size_bytes = sizeof(s_encoded)}},
+    };
+    assert(esp_vision_uvc_write(&compressed, true, &accepted) == ESP_ERR_INVALID_SIZE && !accepted);
+    assert(esp_vision_uvc_preview_epoch() == preview_epoch);
     s_waiting_to_publish = true;
     assert(esp_vision_uvc_publish(preview_epoch, s_encoded, 4, &accepted) == ESP_OK);
     assert(!accepted);
@@ -373,7 +384,7 @@ static void test_mode_and_publication_epoch(void)
     assert(write_frame(false)); // existing slot needs no allocation
     close_stream(true);
     s_streaming = true;
-    const image_t image = {.w = 320, .h = 240};
+    const esp_vision_image_source_t image = {.raw = {.width = 320, .height = 240}};
     s_encoded_size = sizeof(s_encoded);
     assert(esp_vision_uvc_write(&image, true, &accepted) == ESP_ERR_INVALID_SIZE && !accepted);
     assert(esp_vision_uvc_preview_epoch() != 0);

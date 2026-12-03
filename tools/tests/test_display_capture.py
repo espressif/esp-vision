@@ -33,11 +33,10 @@ typedef int esp_err_t;
 #define ESP_ERR_INVALID_ARG 1
 #define ESP_ERR_NOT_SUPPORTED 2
 #define ESP_ERR_INVALID_STATE 3
-#define PIXFORMAT_RGB565 4
 #define ESP_VISION_JPEG_QUALITY_LOW 60
 #define ESP_VISION_LCD_WIDTH PANEL_WIDTH
 #define ESP_VISION_LCD_HEIGHT 240
-typedef struct { int w, h, pixfmt; size_t size; uint8_t *data; } image_t;
+#include "esp_vision_libs_types.h"
 static struct { bool ready, frame_valid; uint16_t *framebuffer; int width, height; size_t framebuffer_size; } s_display;
 static uint16_t pixels[6] = {0xf800,0x07e0,0x001f,0xffff,0,0x1234};
 static uint8_t jpeg[] = {0xff,0xd8,0xff,0xd9};
@@ -51,9 +50,9 @@ static int ev_control_send_error(const char *method, uint32_t seq, const char *c
     assert(strcmp(method,"debug.capture_screen") == 0 && seq == 7);
     (void)message; error_code=code; return -1;
 }
-static int esp_vision_jpeg_encode(const image_t *frame, int q, uint8_t **out, size_t *length) {
-    assert(frame->w==3 && frame->h==2 && frame->size==sizeof(pixels));
-    assert(frame->pixfmt==PIXFORMAT_RGB565 && frame->data==(uint8_t *)pixels);
+static int esp_vision_jpeg_encode(const esp_vision_libs_image_view_t *frame, int q, uint8_t **out, size_t *length) {
+    assert(frame->width==3 && frame->height==2 && frame->size_bytes==sizeof(pixels));
+    assert(frame->format==ESP_VISION_LIBS_RGB565_LE && frame->stride_bytes==6 && frame->data==(uint8_t *)pixels);
     assert(memcmp(frame->data,pixels,sizeof(pixels))==0);
     quality=q; *out=jpeg; *length=sizeof(jpeg); return encode_result;
 }
@@ -66,7 +65,7 @@ static int ev_control_send_binary_rsp(const char *method, const char *mime, cons
 '''
         main = r'''
 int main(void) {
-    image_t frame;
+    esp_vision_libs_image_view_t frame;
     assert(esp_vision_display_get_frame(NULL)==ESP_ERR_INVALID_ARG);
     if (PANEL_WIDTH==0) {
         assert(esp_vision_display_get_frame(&frame)==ESP_ERR_NOT_SUPPORTED);
@@ -100,6 +99,7 @@ int main(void) {
             for panel_width in (0, 320):
                 binary = Path(directory) / f'lcd-{panel_width}'
                 subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror',
+                                '-I', str(ROOT / 'components/esp_vision_libs/include'),
                                 f'-DPANEL_WIDTH={panel_width}', str(source), '-o', str(binary)],
                                check=True, capture_output=True, text=True)
                 subprocess.run([str(binary)], check=True, capture_output=True)

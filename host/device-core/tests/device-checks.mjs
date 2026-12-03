@@ -11,6 +11,7 @@ import { loadFixture } from './fixture-loader.mjs'
 import { USJ_CHECKS, runUsjCheck } from './usj-checks.mjs'
 
 export const DEVICE_CHECKS = Object.freeze([...RELEASE_CHECKS, 'modules', 'ulab', 'identity', 'memory', 'camera', 'framesizes', 'pixformats', 'orientation', 'ipa_stats', 'snapshot_rate', 'preview', 'image_ops', 'ean13', 'display', 'display_stream', 'camera_display_lifecycle', 'image_copy_to_fb', 'image_transform_argument', 'sensor_snapshot_buffer', 'memory_policy', 'espdl_inference', 'isp_ccm_frames', 'isp_lsc_display'])
+export const TARGET_CHECKS = Object.freeze(['python_image_contract', 'python_owner_reload', 'python_s3_jpeg_snapshot'])
 // The npm package ships tests without models; repository checkouts use the bundled face detector.
 export const DEFAULT_ESPDL_SHA256 = '04eec2220adbf642a843c953817fb219a06c094aedb76c181ba2a958c65201dc'
 export const DEFAULT_ESPDL_MODEL = fileURLToPath(new URL('../../../models/espdet/pico/face/espdet_pico_224_224_face.espdl', import.meta.url))
@@ -52,7 +53,7 @@ export async function runDeviceChecks(device, options, { signal, nonce, report =
   const results = [], namespace = `_evhil_${nonce}`
   let loaded = false, namespaceStarted = false, loadError = null, inputLimit = EV_REPL_INPUT_MAX_BYTES
   const parameters = { frames: options.frames, framesize: options.framesize, pixformat: options.pixformat, displayHold: options.displayHold, screenCapture: Boolean(options.screenOutput) }
-  const timeoutFor = name => 1000 * (name === 'display' ? 30 + options.displayHold * 3 : name === 'camera_display_lifecycle' ? options.frameTimeout + 80 : name === 'memory_policy' ? options.frameTimeout + 60 : name === 'sensor_snapshot_buffer' ? options.frameTimeout + 40 : name === 'image_copy_to_fb' ? 30 : name === 'espdl_inference' ? options.frameTimeout + 60 + options.frames * 2 : name === 'ipa_stats' ? options.frameTimeout + 40 : options.frameTimeout + Math.max(30, options.frames * (name === 'display_stream' ? 2 : 1)))
+  const timeoutFor = name => 1000 * (name === 'python_owner_reload' ? options.frameTimeout + 180 : name === 'display' ? 30 + options.displayHold * 3 : name === 'camera_display_lifecycle' ? options.frameTimeout + 80 : name === 'memory_policy' ? options.frameTimeout + 60 : name === 'sensor_snapshot_buffer' ? options.frameTimeout + 40 : name === 'image_copy_to_fb' ? 30 : name === 'espdl_inference' ? options.frameTimeout + 60 + options.frames * 2 : name === 'ipa_stats' ? options.frameTimeout + 40 : options.frameTimeout + Math.max(30, options.frames * (name === 'display_stream' ? 2 : 1)))
   const execute = async (source, timeout = 10000, operationSignal = signal) => {
     // Larger python.execute() requests use temporary files in Device Core.
     // Keep fixtures in RAM by respecting the actual encoded REPL-line budget.
@@ -116,7 +117,9 @@ export async function runDeviceChecks(device, options, { signal, nonce, report =
   }
   const invoke = async (name, extra = {}) => {
     await load()
-    const selected = name === 'espdl_inference' ? { frames: parameters.frames, framesize: parameters.framesize, ...extra } : { ...parameters, ...extra }
+    let selected = { ...parameters, ...extra }
+    if (name === 'espdl_inference') selected = { frames: parameters.frames, framesize: parameters.framesize, ...extra }
+    if (TARGET_CHECKS.includes(name)) selected = extra
     const output = await execute(`${namespace}['run_check'](${JSON.stringify(name)},${JSON.stringify(JSON.stringify(selected))})`, timeoutFor(name))
     return parseCheckResult(output, name)
   }
@@ -126,7 +129,7 @@ export async function runDeviceChecks(device, options, { signal, nonce, report =
   }
   // ESPDet accepts VFS streams, including a read-only BytesIO-backed mount.
   // Keep inference acceptance independent of persistent storage provisioning.
-  const espdlInference = async () => {
+  const espdlInference = async (name, extra = {}) => {
     let model
     try { model = new Uint8Array(await readFile(options.model ?? DEFAULT_ESPDL_MODEL)) }
     catch (error) { throw failure('MODEL_UNAVAILABLE', `Cannot read ESP-DL model: ${error.code ?? 'read failed'}`) }
@@ -157,7 +160,7 @@ export async function runDeviceChecks(device, options, { signal, nonce, report =
       }
       await modelCall('mount', [sha256], { path, bytes: model.length, sha256 })
       const modelTransferMs = Date.now() - transferStarted
-      const data = requirePass(await invoke('espdl_inference', { modelPath: `${path}/model.espdl` }))
+      const data = requirePass(await invoke(name, { modelPath: `${path}/model.espdl`, ...extra }))
       return { ...data, modelBytes: model.length, modelSha256: sha256, modelStorage: 'ram-vfs', modelChunks: chunks, modelTransferMs, modelRetries: retries, modelRetryOffsets: retryOffsets }
     } finally {
       if (started) {
@@ -206,7 +209,39 @@ export async function runDeviceChecks(device, options, { signal, nonce, report =
             data.received = count
           } finally { unsubscribe() }
         } else if (name === 'espdl_inference') {
-          data = await espdlInference()
+          data = await espdlInference(name)
+        } else if (name === 'python_owner_reload') {
+          const { runtime: before } = await device.inspect({ fields: ['runtime'], signal })
+          const reopen = async extra => {
+            if (!options.modelDevicePath) return espdlInference(name, extra)
+            const result = requirePass(await invoke(name, { modelPath: options.modelDevicePath, modelSha256: options.modelSha256, ...extra }))
+            return { ...result, modelSha256: options.modelSha256, modelStorage: 'resident-verified' }
+          }
+          data = await reopen({})
+          const { runtime: after } = await device.inspect({ fields: ['runtime'], signal })
+          if (!before?.vmReady || !after?.vmReady || !Number.isSafeInteger(before.vmEpoch) || before.vmEpoch !== after.vmEpoch) {
+            throw failure('VM_EPOCH_CHANGED', 'VM did not remain ready across warm model reopens')
+          }
+          if (data.frames !== 120 || data.warmReopens !== 3 || data.loads?.length !== 4) {
+            throw failure('MODEL_RELOAD_INCOMPLETE', 'Expected 120 inference runs across four model loads')
+          }
+          data.vmEpoch = after.vmEpoch
+          const reset = await device.control({ action: 'reset', mode: 'soft', timeout: 20000, signal })
+          if (reset?.acknowledged !== true || reset.vmReady !== true ||
+              !Number.isSafeInteger(reset.vmEpoch) || reset.vmEpoch === after.vmEpoch) {
+            throw failure('VM_RESET_UNCONFIRMED', 'Soft reset did not establish a fresh ready VM epoch')
+          }
+          // A confirmed soft reset discarded the RAM globals and model mount.
+          loaded = false
+          namespaceStarted = false
+          const recovered = await reopen({ afterReset: true })
+          const { runtime: recoveredRuntime } = await device.inspect({ fields: ['runtime'], signal })
+          if (!recoveredRuntime?.vmReady || recoveredRuntime.vmEpoch !== reset.vmEpoch ||
+              recovered.frames !== 30 || recovered.warmReopens !== 0 || recovered.loads?.length !== 1 ||
+              recovered.modelSha256 !== data.modelSha256) {
+            throw failure('MODEL_RECOVERY_INCOMPLETE', 'Expected one complete model run in the acknowledged reset epoch')
+          }
+          data.recovery = { ...recovered, vmEpoch: reset.vmEpoch }
         } else {
           const response = await invoke(name)
           if (name === 'ipa_stats' && response.status === 'SKIP') {

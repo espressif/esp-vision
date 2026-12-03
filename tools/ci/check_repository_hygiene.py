@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
 # SPDX-License-Identifier: Apache-2.0
 
-"""Reject known private/work-in-progress paths in the Git index, even if ignored."""
+"""Check repository content and source boundaries in the Git index."""
 
 from pathlib import PurePosixPath
 import subprocess
@@ -47,9 +47,22 @@ def check_index():
     })
 
 
+def check_python_image_boundary():
+    # Check the index so local edits cannot hide a staged cross-layer include.
+    pattern = r'^[[:space:]]*#[[:space:]]*include(_next)?[[:space:]]*[<"]([^>"]*/)?(esp_vision_image(_compat)?|py_image_view)\.h[>"]'
+    result = subprocess.run([
+        'git', 'grep', '--cached', '-n', '-I', '-E', '-e', pattern, '--',
+        'components/esp_vision_libs', 'components/esp_vision_runtime', 'boards', 'platform',
+    ], text=True, capture_output=True)
+    if result.returncode != 1:
+        result.check_returncode()
+    return result.stdout.splitlines()
+
+
 def main():
     try:
         violations = check_index()
+        includes = check_python_image_boundary()
     except (OSError, subprocess.CalledProcessError) as error:
         print('Unable to inspect the Git index: {}'.format(error), file=sys.stderr)
         return 2
@@ -61,6 +74,11 @@ def main():
             'Keep working material outside the checkout (ESP_VISION_WORK_DIR). '
             'See AGENTS.md: Repository content boundary.', file=sys.stderr,
         )
+    if includes:
+        print('Boards, platform and native components must use Libs image contracts:', file=sys.stderr)
+        for include in includes:
+            print(include, file=sys.stderr)
+    if violations or includes:
         return 1
     print('Repository hygiene: no prohibited paths in the Git index.')
     return 0

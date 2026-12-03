@@ -7,11 +7,35 @@ import { checkHardware, parseArgs, serialTransport } from './hardware-check.mjs'
 import { EvMuxParser, makeEvMuxFrame } from '../src/evmux.js'
 import { EV_MUX_REQUIRED_FEATURES, EV_MUX_REQUIRED_CHANNELS, EV_MUX_DEFAULT_LIMITS } from '../src/device_session.js'
 
+test('extended timeout is limited to an explicitly selected two-transfer owner check', () => {
+  const base = ['--tcp', 'test']
+  assert.equal(parseArgs([...base, '--checks', 'identity,python_owner_reload']).timeout, 960000)
+  assert.equal(parseArgs([...base, '--checks', 'identity,python_owner_reload', '--timeout', '700000']).timeout, 700000)
+  assert.throws(() => parseArgs([...base, '--checks', 'identity', '--timeout', '700000']), { code: 'ARGUMENT' })
+})
+
 test('hardware CLI validates transport, timeout and never accepts credential URLs', () => {
   assert.equal(parseArgs(['--tcp', 'localhost']).port, 3232)
   assert.equal(parseArgs(['--serial', '/dev/test', '--role', 'usb']).role, 'usb')
   assert.equal(parseArgs(['--tcp', '[::1]:1234', '--write']).host, '::1')
   for (const args of [[], ['--tcp', 'a', '--serial', 'b'], ['--tcp', 'tcp://user:secret@host'], ['--tcp', 'a:65536'], ['--serial', 'a', '--timeout', 'NaN'], ['--tcp', 'a', '--role', 'usb']]) assert.throws(() => parseArgs(args))
+})
+
+test('specialized vision target checks can be selected explicitly', () => {
+  const checks = ['python_image_contract', 'python_owner_reload', 'python_s3_jpeg_snapshot']
+  const options = parseArgs(['--tcp', 'localhost', '--checks', checks.join(',')])
+  assert.deepEqual(options.checks, checks)
+  assert.ok(parseArgs(['--tcp', 'localhost', '--checks', 'all']).checks.every(name => !checks.includes(name)))
+})
+
+test('resident models require explicit checksum and warm reload selection', () => {
+  const base = ['--tcp', 'localhost', '--checks', 'python_owner_reload']
+  const valid = ['--model-device-path', '/models/test.espdl', '--model-sha256', 'a'.repeat(64)]
+  assert.equal(parseArgs([...base, ...valid]).modelDevicePath, '/models/test.espdl')
+  assert.throws(() => parseArgs([...base, ...valid.slice(0, 2)]), { code: 'ARGUMENT' })
+  assert.throws(() => parseArgs([...base, ...valid, '--model', 'local.espdl']), { code: 'ARGUMENT' })
+  assert.throws(() => parseArgs([...base, ...valid, '--model-device-path', '/models/../other.espdl']), { code: 'ARGUMENT' })
+  assert.throws(() => parseArgs([...base, ...valid, '--checks', 'espdl_inference']), { code: 'ARGUMENT' })
 })
 
 test('default hardware acceptance exercises real facade over a fake EV-MUX TCP peer', async () => {

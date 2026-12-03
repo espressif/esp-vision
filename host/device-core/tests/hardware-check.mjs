@@ -5,10 +5,10 @@ import { resolve } from 'node:path'
 import { tcpTransport, serialTransport } from '../src/node_transport.js'
 export { tcpTransport, serialTransport } from '../src/node_transport.js'
 import { createDevice } from '../src/index.js'
-import { DEVICE_CHECKS, runDeviceChecks, saveJpeg } from './device-checks.mjs'
+import { DEVICE_CHECKS, TARGET_CHECKS, runDeviceChecks, saveJpeg } from './device-checks.mjs'
 import { USJ_CHECKS } from './usj-checks.mjs'
 
-export const usage = 'Usage: npm run test:hardware -- (--tcp HOST[:PORT] | --serial PATH) [--role usj|usb|uart] [--expect-board BOARD] [--expect-firmware-version VERSION] [--write] [--capture] [--checks all|CSV] [--require-all] [--frames N] [--framesize QVGA] [--pixformat RGB565] [--quality 60] [--frame-timeout SECONDS] [--display-hold SECONDS] [--output CAMERA.jpg] [--screen-output LCD.jpg] [--model MODEL.espdl] [--model-sha256 HEX] [--timeout MILLISECONDS]'
+export const usage = 'Usage: npm run test:hardware -- (--tcp HOST[:PORT] | --serial PATH) [--role usj|usb|uart] [--expect-board BOARD] [--expect-firmware-version VERSION] [--write] [--capture] [--checks all|CSV] [--require-all] [--frames N] [--framesize QVGA] [--pixformat RGB565] [--quality 60] [--frame-timeout SECONDS] [--display-hold SECONDS] [--output CAMERA.jpg] [--screen-output LCD.jpg] [--model MODEL.espdl | --model-device-path /ABSOLUTE/PATH.espdl] [--model-sha256 HEX] [--timeout MILLISECONDS]'
 const fail = (code, message) => Object.assign(new Error(message), { code })
 
 export function parseArgs(args) {
@@ -18,7 +18,7 @@ export function parseArgs(args) {
     const option = args[index]
     if (option === '--help') return { help: true }
     if (['--write', '--capture', '--require-all'].includes(option)) { options[option === '--require-all' ? 'requireAll' : option.slice(2)] = true; continue }
-    if (!['--tcp', '--serial', '--role', '--python', '--timeout', '--checks', '--screen-output', '--output', '--frames', '--display-hold', '--framesize', '--pixformat', '--quality', '--frame-timeout', '--expect-board', '--expect-firmware-version', '--model', '--model-sha256'].includes(option)) throw fail('ARGUMENT', 'Unknown argument')
+    if (!['--tcp', '--serial', '--role', '--python', '--timeout', '--checks', '--screen-output', '--output', '--frames', '--display-hold', '--framesize', '--pixformat', '--quality', '--frame-timeout', '--expect-board', '--expect-firmware-version', '--model', '--model-device-path', '--model-sha256'].includes(option)) throw fail('ARGUMENT', 'Unknown argument')
     const value = args[++index]
     if (!value || value.startsWith('--')) throw fail('ARGUMENT', 'Missing argument value')
     const key = option.slice(2).replace(/-([a-z])/g, (_match, letter) => letter.toUpperCase())
@@ -28,10 +28,13 @@ export function parseArgs(args) {
   if (Boolean(options.tcp) === Boolean(options.serial)) throw fail('ARGUMENT', 'Select exactly one transport')
   if (options.checks) {
     options.checks = options.checks === 'all' ? [...DEVICE_CHECKS] : [...new Set(options.checks.split(',').map(name => name.trim()))]
-    if (options.checks.some(name => !DEVICE_CHECKS.includes(name) && !USJ_CHECKS.includes(name))) throw fail('ARGUMENT', 'Unknown device check')
+    if (options.checks.some(name => !DEVICE_CHECKS.includes(name) && !TARGET_CHECKS.includes(name) && !USJ_CHECKS.includes(name))) throw fail('ARGUMENT', 'Unknown device check')
   } else options.checks = []
   if (options.screenOutput && !options.checks.includes('display')) options.checks.push('display')
-  if (options.checks.length && !explicitTimeout) options.timeout = 600000
+  // RAM model provisioning on physical USJ has a per-chunk acknowledgement.
+  // The owner check provisions twice, once on each side of an explicit reset.
+  const maxTimeout = options.checks.includes('python_owner_reload') ? 960000 : 600000
+  if (options.checks.length && !explicitTimeout) options.timeout = maxTimeout
   for (const key of ['frames', 'quality', 'frameTimeout', 'displayHold']) options[key] = Number(options[key])
   if (!Number.isInteger(options.frames) || options.frames < 1 || options.frames > 1000) throw fail('ARGUMENT', 'Frames must be 1 to 1000')
   if (!Number.isInteger(options.quality) || options.quality < 1 || options.quality > 100) throw fail('ARGUMENT', 'Quality must be 1 to 100')
@@ -39,9 +42,15 @@ export function parseArgs(args) {
   if (!Number.isFinite(options.displayHold) || options.displayHold < 0 || options.displayHold > 60) throw fail('ARGUMENT', 'Display hold must be 0 to 60 seconds')
   if (![options.framesize, options.pixformat].every(value => /^[A-Z][A-Z0-9_]{0,30}$/.test(value))) throw fail('ARGUMENT', 'Sensor settings must be uppercase constant names')
   if (options.modelSha256 && !/^[a-f0-9]{64}$/.test(options.modelSha256)) throw fail('ARGUMENT', 'Model SHA-256 must be 64 lowercase hexadecimal characters')
+  if (options.modelDevicePath && (options.model || !options.modelSha256 || !options.checks.includes('python_owner_reload')
+      || !/^\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.espdl$/.test(options.modelDevicePath)
+      || options.modelDevicePath.split('/').some(part => part === '.' || part === '..')
+      || options.modelDevicePath.length > 128)) {
+    throw fail('ARGUMENT', 'A resident model requires python_owner_reload, an absolute .espdl path, and its SHA-256')
+  }
   if (options.output && !options.checks.includes('camera')) options.capture = true
   options.timeout = Number(options.timeout)
-  if (!Number.isSafeInteger(options.timeout) || options.timeout < 1000 || options.timeout > 600000) throw fail('ARGUMENT', 'Timeout must be 1000 to 600000 milliseconds')
+  if (!Number.isSafeInteger(options.timeout) || options.timeout < 1000 || options.timeout > maxTimeout) throw fail('ARGUMENT', `Timeout must be 1000 to ${maxTimeout} milliseconds`)
   if (options.tcp) {
     const match = /^(?:\[([0-9a-fA-F:]+)\]|([^\s:/]+))(?::([0-9]+))?$/.exec(options.tcp)
     if (!match || /[@?#]/.test(options.tcp)) throw fail('ARGUMENT', 'Expected TCP host[:port] without credentials or URL')

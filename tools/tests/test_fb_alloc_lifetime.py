@@ -88,13 +88,13 @@ static void callback_gc_and_churn(void) {
     for(size_t i=0;i<64;i++){void *p=gc_alloc(64,0);assert(p);memset(p,0x71,64);}
     gc_collect();
 }
-static void check_empty(void) {assert(!omv_fb_alloc_head && !native_live);}
+static void check_empty(void) {assert(!esp_vision_fb_alloc_head && !native_live);}
 int main(int argc,char **argv) {
     assert(argc==2);gc_init(python_heap,python_heap+sizeof(python_heap));
     if(!strcmp(argv[1],"baseline_probe")) {
         fb_alloc_mark();fb_alloc(257,FB_ALLOC_NO_HINT);
-        size_t before=gc_nbytes(omv_fb_alloc_head);gc_collect();
-        printf("head_gc_bytes_before=%zu after=%zu native_live=%zu\n",before,gc_nbytes(omv_fb_alloc_head),native_live);
+        size_t before=gc_nbytes(esp_vision_fb_alloc_head);gc_collect();
+        printf("head_gc_bytes_before=%zu after=%zu native_live=%zu\n",before,gc_nbytes(esp_vision_fb_alloc_head),native_live);
         return 0; // Do not dereference a reclaimed baseline node.
     } else if(!strcmp(argv[1],"live_callback")) {
         fb_alloc_mark();uint8_t *p=fb_alloc(257,FB_ALLOC_NO_HINT);memset(p,0x5c,257);
@@ -116,7 +116,7 @@ int main(int argc,char **argv) {
         fb_alloc_mark();uint8_t *p=fb_alloc(64,FB_ALLOC_PREFER_SIZE|FB_ALLOC_CACHE_ALIGN);
         memset(p,0x3d,64);fb_alloc_mark_permanent();callback_gc_and_churn();
         fb_alloc_free_till_mark();fb_alloc_free_till_mark();
-        assert(native_live==3 && !native_frees && omv_fb_alloc_head);
+        assert(native_live==3 && !native_frees && esp_vision_fb_alloc_head);
         for(size_t i=0;i<64;i++)assert(p[i]==0x3d);
         fb_alloc_free_till_mark_past_mark_permanent();check_empty();assert(native_frees==3);
     } else if(!strcmp(argv[1],"imageio_nested")) {
@@ -145,19 +145,19 @@ int main(int argc,char **argv) {
         memset(p,0x68,size);callback_gc_and_churn();assert(p[0]==0x68 && p[size-1]==0x68);
         fb_free();check_empty();assert(native_frees==2);
     } else if(!strcmp(argv[1],"node_oom")) {
-        fb_alloc_mark();omv_fb_alloc_node_t *saved=omv_fb_alloc_head;
+        fb_alloc_mark();esp_vision_fb_alloc_node_t *saved=esp_vision_fb_alloc_head;
         fail_call=native_calls+1;expect_oom=true;
         if(!setjmp(oom)){fb_alloc(256,FB_ALLOC_NO_HINT);abort();}
-        expect_oom=false;assert(omv_fb_alloc_head==saved && native_live==1 && !native_frees);
+        expect_oom=false;assert(esp_vision_fb_alloc_head==saved && native_live==1 && !native_frees);
         fail_call=native_calls+1;expect_oom=true;
         if(!setjmp(oom)){fb_alloc_mark();abort();}
-        expect_oom=false;assert(omv_fb_alloc_head==saved && native_live==1 && !native_frees);
+        expect_oom=false;assert(esp_vision_fb_alloc_head==saved && native_live==1 && !native_frees);
         fb_free_all();check_empty();
     } else if(!strcmp(argv[1],"raw_oom")) {
-        fb_alloc_mark();omv_fb_alloc_node_t *saved=omv_fb_alloc_head;
+        fb_alloc_mark();esp_vision_fb_alloc_node_t *saved=esp_vision_fb_alloc_head;
         fail_call=native_calls+2;expect_oom=true;
         if(!setjmp(oom)){fb_alloc(256,FB_ALLOC_NO_HINT);abort();}
-        expect_oom=false;assert(omv_fb_alloc_head==saved && native_live==1 && native_frees==1);
+        expect_oom=false;assert(esp_vision_fb_alloc_head==saved && native_live==1 && native_frees==1);
         callback_gc_and_churn();fb_free_all();check_empty();assert(native_frees==2);
     } else if(!strcmp(argv[1],"gc_rebuild")) {
         fb_alloc_mark();fb_alloc(257,FB_ALLOC_NO_HINT);callback_gc_and_churn();
@@ -223,12 +223,12 @@ class FramebufferAllocationLifetimeTests(unittest.TestCase):
                                                '#define OMV_ALIGN_TO(v,a) (((v)+(a)-1)&~((a)-1))\n')
         # Compile the entire production implementation and pinned MicroPython
         # gc.c unchanged. Only host config and native heap/error hooks are shims.
-        (directory / 'lifetime.c').write_text(PRELUDE + (ROOT / 'components/imlib/compat/fb_alloc.c').read_text() + CASES)
+        (directory / 'lifetime.c').write_text(PRELUDE + (ROOT / 'modules/py_image_alloc.c').read_text() + CASES)
         cls.executable = directory / 'lifetime'
         result = subprocess.run([compiler, '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror',
                                  '-Wno-unused-parameter', '-ffunction-sections', '-fdata-sections',
                                  '-I' + str(directory), '-I' + str(ROOT / 'lib/micropython'),
-                                 '-I' + str(ROOT / 'platform'), '-I' + str(ROOT / 'components/imlib/include'),
+                                 '-I' + str(ROOT / 'platform'), '-I' + str(ROOT / 'modules/image_compat'),
                                  str(directory / 'lifetime.c'), str(ROOT / 'lib/micropython/py/gc.c'),
                                  '-Wl,--gc-sections', '-o', str(cls.executable)], capture_output=True, text=True)
         if result.returncode:

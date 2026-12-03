@@ -9,8 +9,7 @@
   - "stubs/**/*"
   - "example/**/*"
   - "modules/**/*"
-  - "components/imlib/**/*"
-  - "components/zxing/**/*"
+  - "components/esp_vision_libs/**/*"
   - "boards/**/*.cmake"
   - "boards/**/*.h"
   - "boards/**/manifest.py"
@@ -43,8 +42,7 @@
 .docs_source_changes: &docs_source_changes
   - "example/**/*"
   - "modules/**/*"
-  - "components/imlib/**/*"
-  - "components/zxing/**/*"
+  - "components/esp_vision_libs/**/*"
   - "boards/**/*.cmake"
   - "boards/**/*.h"
   - "boards/**/manifest.py"
@@ -86,6 +84,7 @@
 #
 # API/web SDK verification: ESP_VISION_DEVICE_CORE_ONLY=1.
 # Final firmware matrix: ESP_VISION_BUILD_FIRMWARE=1 (omit TEST_BOARD).
+# Set ESP_VISION_TEST_HARDWARE=0 explicitly for builds without remote HIL.
 # Targeted bin: ESP_VISION_TEST_BOARD + ESP_VISION_TEST_IDF_IMAGE.
 # Add ESP_VISION_TEST_HARDWARE=1 to run only the matching HIL job as well.
 #
@@ -116,6 +115,8 @@
 .rules:test:target:
   rules:
     - if: '$ESP_VISION_IRISFW_ONLY == "1"'
+      when: never
+    - if: '$ESP_VISION_TEST_HARDWARE == "0"'
       when: never
     - if: '$ESP_VISION_DEVICE_CORE_ONLY == "1" || $CI_COMMIT_TAG =~ /^device-core-v/'
       when: never
