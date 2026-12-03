@@ -8,11 +8,12 @@ import { EV_REPL_INPUT_MAX_BYTES, evReplExecInputBytes } from '../src/evrepl.js'
 import { RELEASE_CHECKS, runReleaseCheck } from './release-checks.mjs'
 import { validateJpegImage } from '../src/jpeg_validate.js'
 import { loadFixture } from './fixture-loader.mjs'
+import { H264_CHECKS, runH264Check } from './h264-checks.mjs'
 import { USJ_CHECKS, runUsjCheck } from './usj-checks.mjs'
 
 export const DEVICE_CHECKS = Object.freeze([...RELEASE_CHECKS, 'modules', 'ulab', 'identity', 'memory', 'camera', 'framesizes', 'pixformats', 'orientation', 'ipa_stats', 'snapshot_rate', 'preview', 'image_ops', 'ean13', 'display', 'display_stream', 'camera_display_lifecycle', 'image_copy_to_fb', 'image_transform_argument', 'sensor_snapshot_buffer', 'memory_policy', 'espdl_inference', 'isp_ccm_frames', 'isp_lsc_display'])
 const PIE_CHECK = 'board_pie_probe'
-export const TARGET_CHECKS = Object.freeze(['python_image_contract', 'python_owner_reload', 'python_s3_jpeg_snapshot', PIE_CHECK])
+export const TARGET_CHECKS = Object.freeze(['python_image_contract', 'python_owner_reload', 'python_s3_jpeg_snapshot', PIE_CHECK, ...H264_CHECKS])
 // The npm package ships tests without models; repository checkouts use the bundled face detector.
 export const DEFAULT_ESPDL_SHA256 = '04eec2220adbf642a843c953817fb219a06c094aedb76c181ba2a958c65201dc'
 export const DEFAULT_ESPDL_MODEL = fileURLToPath(new URL('../../../models/espdet/pico/face/espdet_pico_224_224_face.espdl', import.meta.url))
@@ -185,6 +186,8 @@ export async function runDeviceChecks(device, options, { signal, nonce, report =
           data = await runReleaseCheck(name, device, options, { signal, nonce })
         } else if (USJ_CHECKS.includes(name)) {
           data = await runUsjCheck(name, device, options, { signal, nonce })
+        } else if (H264_CHECKS.includes(name)) {
+          data = await runH264Check(name, device, { signal, nonce, report })
         } else if (name === 'identity') {
           const info = await device.inspect({ fields: ['identity', 'capabilities', 'runtime'], signal })
           if (info.capabilities?.features?.includes('storage.writer.lease')) {
