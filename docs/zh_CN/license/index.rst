@@ -85,7 +85,7 @@ ESP-VISION 自有代码（``platform/``、大部分 ``modules/``、``boards/`` �
      - AprilTag 与矩形检测
      - BSD-2-Clause
    * - `ZXing-C++ <https://github.com/zxing-cpp/zxing-cpp>`__ v3.0.2
-     - ``lib/zxing-cpp``
+     - ``components/esp_vision_libs/src/backends/zxing/third_party/zxing-cpp``
      - 一维条码识别后端
      - Apache-2.0
    * - `ESP-DL <https://github.com/espressif/esp-dl>`__
