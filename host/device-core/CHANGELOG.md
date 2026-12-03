@@ -8,6 +8,8 @@ Device Core uses independent npm versions. Unreleased entries describe the next 
 
 - Provide an explicitly selected board PIE probe that records pixel signatures and per-operation timing.
 
+- Add opt-in P4 target checks for H.264 color replay and encoder reopen.
+
 - Provide explicit hardware checks for Python feature outputs, ESPDet warm model reopens, and S3 JPEG and snapshot buffer handling. Warm reload can use a verified model on the device. Verify one more model load and inference run after a soft reset.
 
 - Add explicit Mosaico media-pressure acceptance with physical touch, host UVC decoding and concurrent control checks.

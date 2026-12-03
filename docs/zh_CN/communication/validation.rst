@@ -99,6 +99,17 @@ USB Serial/JTAG 压力测试
 
 在接有该接口的 target runner 上，可将相同测试名、明确的端口和角色、候选构建和 ``--verify-flash`` 一起传给 ``tools/ci/flash_and_test.py`` 生成 JUnit 回执。即使使用 ``--checks all``，这两项仍需显式选择。
 
+P4 H.264 保色与重开检查
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+在安装候选固件的 ESP32-P4X-EYE 上显式选择以下检查，主机需提供 ffmpeg 和 ffprobe。保色测试生成固定的 36 张 320×240 RGB565 运动画面，设为 30 fps、GOP 15。核对输入颜色采样，解码完整码流，检查序号 0、15、30 的关键帧，并记录逐帧颜色和编码调用 P50/P95。红、蓝平均值中较小者达到 150，且高出绿色平均值至少 80 时，该帧判为洋红。固定暗场运动场景出现洋红帧即失败。
+
+.. code-block:: console
+
+   npm --prefix host/device-core run test:hardware -- --serial <P4-port> --role usj --checks h264_color_replay,h264_reopen --expect-board ESP32_P4X_EYE --expect-firmware-version <installed-version> --require-all
+
+重开测试执行三轮编码器打开与关闭，每轮独立解码六帧。记录 PSRAM 采样，最终一轮的空闲 PSRAM 比其他暖态采样低超过 64 KiB 时失败。两项测试均将代码载入 RAM。JSON 回执包含输入采样和码流摘要、板卡身份及主机解码器版本。
+
 Mosaico 媒体压力与固定回放
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

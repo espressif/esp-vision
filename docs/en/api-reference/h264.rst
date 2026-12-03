@@ -58,6 +58,8 @@ Resource and Throughput Considerations
 
 Create one encoder for a fixed resolution and reuse it throughout the stream. Close it when finished. If capture or storage cannot sustain the configured frame rate and bitrate, reduce the resolution, frame rate, or bitrate instead of repeatedly recreating the encoder.
 
+On ESP32-P4, the encoder packs RGB565 into its hardware YUV420 input buffer. This buffer uses 1.5 bytes per pixel before alignment. The encoder incurs a color-conversion cost on each frame.
+
 .. seealso::
 
    :doc:`../concepts/codec-streaming` explains the encode-then-stream pipeline and how H.264 keyframes interact with RTSP delivery.

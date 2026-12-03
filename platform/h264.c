@@ -11,7 +11,6 @@
 
 #include <limits.h>
 #include <stdlib.h>
-#include <string.h>
 
 #include "esp_h264_alloc.h"
 #include "esp_h264_enc_single_hw.h"
@@ -21,9 +20,10 @@ struct esp_vision_h264_enc {
     esp_h264_enc_handle_t enc;
     int w;
     int h;
-    uint8_t *in_buf;        // 16-byte / cache-aligned, DMA-capable RGB565 input
+    uint8_t *in_buf;        // 16-byte / cache-aligned, DMA-capable packed YUV420 input
     uint32_t in_buf_size;   // actual allocation size (cache-line aligned)
-    size_t raw_size;        // valid input bytes per frame (w * h * 2)
+    size_t raw_size;        // RGB565 source bytes per frame
+    uint32_t packed_size;   // YUV420 input bytes per frame
     uint8_t *out_buf;       // encoded NAL output
     uint32_t out_buf_size;  // actual allocation size
     uint32_t pts;           // monotonically increasing presentation timestamp
@@ -102,9 +102,10 @@ esp_err_t esp_vision_h264_open(int width, int height, int fps, int gop,
     self->w = width;
     self->h = height;
     self->raw_size = raw_size;
+    self->packed_size = (uint32_t)(raw_size / 4 * 3);
 
     esp_h264_enc_cfg_hw_t cfg = {
-        .pic_type = ESP_H264_RAW_FMT_RGB565_LE,   // packed RGB565 (P4 rev >= 3.0)
+        .pic_type = ESP_H264_RAW_FMT_O_UYY_E_VYY,
         .gop = (uint8_t)gop,
         .fps = (uint8_t)fps,
         .res = {
@@ -130,7 +131,7 @@ esp_err_t esp_vision_h264_open(int width, int height, int fps, int gop,
     }
 
     // DMA-capable, cache-aligned input; the encoder reads it over DMA.
-    self->in_buf = esp_h264_aligned_calloc(16, 1, (uint32_t)raw_size, &self->in_buf_size,
+    self->in_buf = esp_h264_aligned_calloc(16, 1, self->packed_size, &self->in_buf_size,
                                            ESP_H264_MEM_SPIRAM);
     // Output capacity: encoded frame never exceeds the raw input size.
     self->out_buf = esp_h264_aligned_calloc(16, 1, (uint32_t)raw_size, &self->out_buf_size,
@@ -142,6 +143,60 @@ esp_err_t esp_vision_h264_open(int width, int height, int fps, int gop,
 
     *out_enc = self;
     return ESP_OK;
+}
+
+typedef struct {
+    int r;
+    int g;
+    int b;
+} h264_rgb_t;
+
+static inline h264_rgb_t h264_read_rgb565(const uint8_t *source)
+{
+    unsigned pixel = source[0] | ((unsigned)source[1] << 8);
+    unsigned r = pixel >> 11;
+    unsigned g = (pixel >> 5) & 63;
+    unsigned b = pixel & 31;
+    return (h264_rgb_t) {
+        (r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)
+    };
+}
+
+static inline uint8_t h264_video_luma(h264_rgb_t pixel)
+{
+    return 16 + ((66 * pixel.r + 129 * pixel.g + 25 * pixel.b + 128) >> 8);
+}
+
+static void h264_pack_yuv420(uint8_t *out, const uint8_t *source, size_t width, size_t height)
+{
+    size_t source_stride = width * 2;
+    size_t output_stride = width * 3 / 2;
+    for (size_t y = 0; y < height; y += 2) {
+        const uint8_t *top = source;
+        const uint8_t *bottom = source + source_stride;
+        uint8_t *u_row = out;
+        uint8_t *v_row = out + output_stride;
+        for (size_t x = 0; x < width; x += 2) {
+            h264_rgb_t a = h264_read_rgb565(top);
+            h264_rgb_t b = h264_read_rgb565(top + 2);
+            h264_rgb_t c = h264_read_rgb565(bottom);
+            h264_rgb_t d = h264_read_rgb565(bottom + 2);
+            int r = a.r + b.r + c.r + d.r;
+            int g = a.g + b.g + c.g + d.g;
+            int blue = a.b + b.b + c.b + d.b;
+            // BT.601 video range with chroma averaged over each 2x2 block.
+            *u_row++ = (uint8_t)(((128 << 10) - 38 * r - 74 * g + 112 * blue + 512) >> 10);
+            *u_row++ = h264_video_luma(a);
+            *u_row++ = h264_video_luma(b);
+            *v_row++ = (uint8_t)(((128 << 10) + 112 * r - 94 * g - 18 * blue + 512) >> 10);
+            *v_row++ = h264_video_luma(c);
+            *v_row++ = h264_video_luma(d);
+            top += 4;
+            bottom += 4;
+        }
+        source += source_stride * 2;
+        out += output_stride * 2;
+    }
 }
 
 esp_err_t esp_vision_h264_encode(esp_vision_h264_enc_t *enc, const esp_vision_libs_image_view_t *source,
@@ -163,12 +218,14 @@ esp_err_t esp_vision_h264_encode(esp_vision_h264_enc_t *enc, const esp_vision_li
     // The hardware encoder driver does the cache writeback (input) and
     // invalidate (output) around its own DMA internally, so no manual cache
     // maintenance is needed here for these (cacheable PSRAM) buffers.
-    memcpy(enc->in_buf, source->data, enc->raw_size);
+    // Use the encoder's native input layout to avoid RGB565 prediction-frame
+    // chroma corruption on dark frames. Write directly into the DMA buffer.
+    h264_pack_yuv420(enc->in_buf, source->data, enc->w, enc->h);
 
     esp_h264_enc_in_frame_t in_frame = {
         .raw_data = {
             .buffer = enc->in_buf,
-            .len = (uint32_t)enc->raw_size,
+            .len = enc->packed_size,
         },
         .pts = enc->pts,
     };
