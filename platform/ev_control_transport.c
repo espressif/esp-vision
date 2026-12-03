@@ -102,6 +102,7 @@ extern void mp_usbd_cdc_transport_clear_rx_if_unmounted(void);
 #define EV_CONTROL_TRANSPORT_TASK_PRIORITY (ESP_TASK_PRIO_MIN + 2)
 #define EV_CONTROL_TRANSPORT_PUMP_MS (2)
 #define EV_CONTROL_RX_CHUNK_MAX (256)
+#define EV_CONTROL_USJ_RX_CHUNKS (16)
 #define EV_CONTROL_UART_RX_CHUNKS (4)
 #define EV_CONTROL_FRAME_IDLE_TIMEOUT_MS (3000U)
 #define EV_CONTROL_FRAME_TOTAL_TIMEOUT_MS (10000U)
@@ -3710,9 +3711,11 @@ static void ev_control_transport_uart_baud_poll(void)
     portEXIT_CRITICAL(&s_uart_baud_mux);
 }
 
-// UART at 2 Mbps can receive 400 bytes per 2 ms cycle. Drain a bounded burst
-// there, or long file writes would overflow the 2 KiB RX ring despite small
-// negotiation probes succeeding. TCP has its own socket manager and calls
+// USB Serial/JTAG can fill its 2 KiB ring in one pump interval. Drain a
+// bounded burst for sustained binary frames, rather than only 256 bytes per
+// interval. UART at 2 Mbps similarly needs more than one chunk. Each endpoint
+// keeps a finite budget so the next endpoint still runs under continuous RX.
+// TCP has its own socket manager and calls
 // ev_control_transport_rx directly, preserving parser ownership/backpressure.
 static void ev_control_transport_pump(void)
 {
@@ -3727,7 +3730,8 @@ static void ev_control_transport_pump(void)
         if (!ev_transport_link_ref(id, EV_TRANSPORT_PHYSICAL_SLOT, &link)) {
             continue;
         }
-        unsigned chunks = (id == EV_TRANSPORT_UART) ? EV_CONTROL_UART_RX_CHUNKS : 1;
+        unsigned chunks = (id == EV_TRANSPORT_USJ) ? EV_CONTROL_USJ_RX_CHUNKS :
+                          (id == EV_TRANSPORT_UART) ? EV_CONTROL_UART_RX_CHUNKS : 1;
         for (unsigned i = 0; i < chunks; ++i) {
             ev_io_result_t result = ev_control_transport_read_link(&link, chunk, sizeof(chunk));
             if (result.status == EV_IO_PROGRESS) {

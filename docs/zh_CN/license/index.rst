@@ -48,6 +48,10 @@ ESP-VISION 自有代码（``platform/``、大部分 ``modules/``、``boards/`` �
      - ``overlay/micropython/shared/runtime/pyexec.c``、``overlay/micropython/ports/esp32/mpthreadport.c``
      - 基于固定上游文件捕获和继承会话来源，保留原版权和许可证头
      - MIT
+   * - MicroPython 串口接收适配
+     - ``overlay/micropython/ports/esp32/usb_serial_jtag.c`` 与 ``mphalport.c`` （v1.28.0 基线）
+     - 保留帧协议输入，同步 USB Serial/JTAG ring 访问，并以完整位宽 TX 写入避免消费 RX 数据；保留原始文件头
+     - MIT
    * - MicroPython 复合 USB 描述符适配
      - ``overlay/micropython/shared/tinyusb/mp_usbd_descriptor.c`` （v1.28.0 基线）
      - CDC/MSC/UVC 描述符及速率适配，保留上游许可证头

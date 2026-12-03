@@ -20,6 +20,7 @@
 // an incremental syntax check; this symbol is provided by the maintained
 // overlay implementation linked into the current port.
 extern size_t usb_serial_jtag_tx_some(const char *str, size_t len);
+extern int usb_serial_jtag_rx_chr(void);
 #endif
 
 #if MICROPY_HW_ESP_USB_SERIAL_JTAG
@@ -44,7 +45,6 @@ extern esp_err_t uart_stdout_set_baudrate(uint32_t baud);
 extern size_t mp_usbd_cdc_tx_some_anytask(const char *str, size_t len);
 #endif
 
-extern ringbuf_t stdin_ringbuf;
 extern ringbuf_t cdc_stdin_ringbuf;
 extern ringbuf_t uart_stdin_ringbuf;
 
@@ -375,7 +375,7 @@ static int ev_transport_serial_ring_get(ev_transport_id_t id)
     switch (id) {
     case EV_TRANSPORT_USJ:
 #if MICROPY_HW_ESP_USB_SERIAL_JTAG
-        return ringbuf_get(&stdin_ringbuf);
+        return usb_serial_jtag_rx_chr();
 #else
         return -1;
 #endif
