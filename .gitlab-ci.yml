@@ -39,6 +39,7 @@ include:
   - local: '.gitlab/ci/plugin.yml'
   - local: '.gitlab/ci/target_test.yml'
   - local: '.gitlab/ci/native-libs.yml'
+  - local: '.gitlab/ci/native-runtime.yml'
   - local: '.gitlab/ci/mcp-runtime.yml'
   - local: '.gitlab/ci/docs.yml'
   - local: '.gitlab/ci/deploy.yml'

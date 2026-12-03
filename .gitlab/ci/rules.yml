@@ -6,6 +6,7 @@
   - ".gitlab/ci/**/*"
   - "docs/**/*"
   - "components/esp_vision_libs/include/**/*"
+  - "components/esp_vision_runtime/include/**/*"
   - "stubs/**/*"
   - "example/**/*"
   - "modules/**/*"

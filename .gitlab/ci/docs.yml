@@ -22,7 +22,12 @@ docs_impact_check:
   image: $ESP_DOCS_BUILD_IMAGE
   tags:
     - build_docs
-  dependencies: []
+  # The guide uses source files only, so hardware queues need not delay previews.
+  needs:
+    - job: pre_commit
+      artifacts: false
+    - job: evmux_host_checks
+      artifacts: false
   before_script:
     - python -m pip install --upgrade -r docs/requirements.txt
     - python -m pip show esp-docs
