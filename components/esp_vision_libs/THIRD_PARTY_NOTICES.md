@@ -10,8 +10,14 @@ The component's [LICENSE](LICENSE) covers original ESP-VISION code. It does not 
 | quirc within the OpenMV QR adapter | `src/backends/imlib/third_party/upstream/qrcode.c` | ISC notice for Daniel Beer's embedded QR recognizer; the surrounding adapter retains OpenMV MIT. |
 | ZXing-C++ 3.0.2 | `src/backends/zxing/third_party/zxing-cpp` | Apache-2.0, pinned revision `8dd1cf5c4fd6fb6211bb96713db926ac6f2cf825`; full license in that directory. |
 | libzueci 1.0.1 | `src/backends/zxing/third_party/zxing-cpp/core/src/libzueci` | BSD-3-Clause per each file's SPDX identifier; also retains the embedded UTF-8 decoder permission notice. |
+| ESP-DL schema declarations | `src/backends/esp_dl/third_party/espdl_schema` | MIT; package license, schema hash and generation instructions are retained there. |
+| FlatBuffers C++ headers 25.9.23 | `src/backends/esp_dl/third_party/espdl_schema/flatbuffers` | Apache-2.0; the header subset and its license are copied from `espressif/esp-tflite-micro` 1.3.7. |
+
+The ESP-DL 3.3.13 (MIT) and esp-tflite-micro 1.3.7 (Apache-2.0) packages are declared dependencies, not included archives. Their transitive dependencies retain their own license files; retain the selected dependencies' notices when distributing a complete application. Model weights and external datasets are not included in this package.
 
 When PNG decoding is enabled, Component Manager obtains `espressif/libpng` 1.6.59~1 and `espressif/zlib` 1.4.0 separately. Their upstream libpng and zlib licenses and Espressif's Apache-2.0 wrapper notices apply; the dependency sources are not bundled in this component archive. Firmware distributions must include the notices and license texts for the actual linked inputs, including `libpng/LICENSE` and zlib's `LICENSE` from those resolved packages.
+
+The build applies SHA-locked, temporary source adaptations to esp-tflite-micro 1.3.7 for safe arena-allocation failure handling. Generated copies preserve the upstream Apache-2.0 notices; the adaptation files in this component are Apache-2.0 and do not vendor the dependency source.
 
 The build keeps `OMV_NO_GPL=1`. The distribution excludes ZXing's test images, wrappers, examples and libzint writer sources. Source headers also retain individual attribution for compatibility tables, Ralph Hempel's UMM declarations, and the JPEG writer's public-domain origin.
 

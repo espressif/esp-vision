@@ -167,6 +167,22 @@ config ESP_VISION_LIBS_PNG_DECODE
         Requires ESP_VISION_LIBS_CODEC. The build rejects this option without
         CODEC; keeping it visible lets Component Manager resolve its disabled
         conditional dependencies even when IMAGE is disabled.
+config ESP_VISION_LIBS_TFLITE
+    bool "TensorFlow Lite Micro inference"
+    default n
+    select COMPILER_CXX_EXCEPTIONS
+    select ESP_VISION_LIBS_IMAGE
+    depends on IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32S31
+config ESP_VISION_LIBS_ESPDL
+    bool "ESP-DL inference"
+    default n
+    select COMPILER_CXX_EXCEPTIONS
+    select ESP_VISION_LIBS_IMAGE
+    depends on IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32S31
+config ESP_VISION_LIBS_TRACKING
+    bool "NanoTrack object tracking"
+    default n
+    depends on ESP_VISION_LIBS_ESPDL
 config ESP_VISION_LIBS_BARCODE
     bool "ZXing Code128 and EAN/UPC barcode reader"
     default n
