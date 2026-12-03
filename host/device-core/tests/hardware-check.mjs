@@ -6,6 +6,7 @@ import { tcpTransport, serialTransport } from '../src/node_transport.js'
 export { tcpTransport, serialTransport } from '../src/node_transport.js'
 import { createDevice } from '../src/index.js'
 import { DEVICE_CHECKS, runDeviceChecks, saveJpeg } from './device-checks.mjs'
+import { USJ_CHECKS } from './usj-checks.mjs'
 
 export const usage = 'Usage: npm run test:hardware -- (--tcp HOST[:PORT] | --serial PATH) [--role usj|usb|uart] [--expect-board BOARD] [--expect-firmware-version VERSION] [--write] [--capture] [--checks all|CSV] [--require-all] [--frames N] [--framesize QVGA] [--pixformat RGB565] [--quality 60] [--frame-timeout SECONDS] [--display-hold SECONDS] [--output CAMERA.jpg] [--screen-output LCD.jpg] [--model MODEL.espdl] [--model-sha256 HEX] [--timeout MILLISECONDS]'
 const fail = (code, message) => Object.assign(new Error(message), { code })
@@ -27,7 +28,7 @@ export function parseArgs(args) {
   if (Boolean(options.tcp) === Boolean(options.serial)) throw fail('ARGUMENT', 'Select exactly one transport')
   if (options.checks) {
     options.checks = options.checks === 'all' ? [...DEVICE_CHECKS] : [...new Set(options.checks.split(',').map(name => name.trim()))]
-    if (options.checks.some(name => !DEVICE_CHECKS.includes(name))) throw fail('ARGUMENT', 'Unknown device check')
+    if (options.checks.some(name => !DEVICE_CHECKS.includes(name) && !USJ_CHECKS.includes(name))) throw fail('ARGUMENT', 'Unknown device check')
   } else options.checks = []
   if (options.screenOutput && !options.checks.includes('display')) options.checks.push('display')
   if (options.checks.length && !explicitTimeout) options.timeout = 600000
@@ -52,6 +53,9 @@ export function parseArgs(args) {
   } else {
     options.role ??= 'usj'
     if (!['usj', 'usb', 'uart'].includes(options.role)) throw fail('ARGUMENT', 'Serial role must be usj, usb or uart')
+  }
+  if (USJ_CHECKS.some(name => options.checks.includes(name)) && options.role !== 'usj') {
+    throw fail('ARGUMENT', 'USJ checks require --serial PATH --role usj')
   }
   return options
 }

@@ -302,14 +302,16 @@ class FirmwarePublicationGateTests(unittest.TestCase):
         self.assertEqual(hil[".target_test_base"]["artifacts"]["reports"]["junit"], "logs/*-target-test.xml")
         profiles = (
             ("target_test_p4x_vision_idf5.5.6",
-             {"ipa_stats", "display", "display_stream", "camera_display_lifecycle"}, 19, False),
-            ("target_test_s31_korvo_idf6.1", {"ipa_stats", "espdl_inference"}, 21, True),
+             {"ipa_stats", "display", "display_stream", "camera_display_lifecycle"}, ("usj_burst", "usj_reconnect"), 21, False),
+            ("target_test_s31_korvo_idf6.1", {"ipa_stats", "espdl_inference"}, (), 21, True),
         )
-        for name, omitted, count, screen in profiles:
+        for name, omitted, extra, count, screen in profiles:
             with self.subTest(job=name):
                 arguments = arguments_for(name)
                 checks = arguments[arguments.index("--checks") + 1].split(",")
-                self.assertEqual(checks, [check for check in function_checks if check not in omitted])
+                self.assertEqual(checks, [check for check in function_checks if check not in omitted] + list(extra))
+                if extra:
+                    self.assertEqual(arguments[arguments.index("--role") + 1], "usj")
                 self.assertEqual(len(checks), count)
                 self.assertIn("--require-all", arguments)
                 self.assertIn("--output", arguments)

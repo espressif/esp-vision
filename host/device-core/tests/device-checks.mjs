@@ -8,6 +8,7 @@ import { EV_REPL_INPUT_MAX_BYTES, evReplExecInputBytes } from '../src/evrepl.js'
 import { RELEASE_CHECKS, runReleaseCheck } from './release-checks.mjs'
 import { validateJpegImage } from '../src/jpeg_validate.js'
 import { loadFixture } from './fixture-loader.mjs'
+import { USJ_CHECKS, runUsjCheck } from './usj-checks.mjs'
 
 export const DEVICE_CHECKS = Object.freeze([...RELEASE_CHECKS, 'modules', 'ulab', 'identity', 'memory', 'camera', 'framesizes', 'pixformats', 'orientation', 'ipa_stats', 'snapshot_rate', 'preview', 'image_ops', 'display', 'display_stream', 'camera_display_lifecycle', 'image_copy_to_fb', 'image_transform_argument', 'sensor_snapshot_buffer', 'memory_policy', 'espdl_inference', 'isp_ccm_frames', 'isp_lsc_display'])
 // The npm package ships tests without models; repository checkouts use the bundled face detector.
@@ -178,6 +179,8 @@ export async function runDeviceChecks(device, options, { signal, nonce, report =
         let data
         if (RELEASE_CHECKS.includes(name)) {
           data = await runReleaseCheck(name, device, options, { signal, nonce })
+        } else if (USJ_CHECKS.includes(name)) {
+          data = await runUsjCheck(name, device, options, { signal, nonce })
         } else if (name === 'identity') {
           const info = await device.inspect({ fields: ['identity', 'capabilities', 'runtime'], signal })
           if (info.capabilities?.features?.includes('storage.writer.lease')) {
