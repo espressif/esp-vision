@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 set(ESP_VISION_ROOT "${CMAKE_CURRENT_LIST_DIR}/../..")
-set(ZXING_ROOT "${ESP_VISION_ROOT}/lib/zxing-cpp")
+set(ZXING_ROOT "${ESP_VISION_ROOT}/components/esp_vision_libs/src/backends/zxing/third_party/zxing-cpp")
 idf_build_get_property(ZXING_MICROPY_PORT_DIR PROJECT_DIR)
 if(NOT EXISTS "${ZXING_MICROPY_PORT_DIR}/esp32_common.cmake")
     message(FATAL_ERROR "ESP-VISION must be built from the generated MicroPython ESP32 port")

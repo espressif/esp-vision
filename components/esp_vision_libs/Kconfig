@@ -1,0 +1,175 @@
+# SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+# SPDX-License-Identifier: Apache-2.0
+menu "ESP Vision Libs"
+config ESP_VISION_LIBS_IMAGE
+    bool "Native image processing"
+    default y
+config ESP_VISION_LIBS_THRESHOLD_PIE
+    bool "Enable PIE grayscale threshold packing"
+    default y
+    depends on ESP_VISION_LIBS_IMAGE && SOC_CPU_HAS_PIE
+    depends on IDF_TARGET_ESP32P4 || (IDF_TARGET_ESP32S31 && !FREERTOS_UNICORE)
+    help
+        Use the PIE backend for single-range GRAY8 thresholds with an
+        independent bitmap destination.
+        Compatible task affinity and source alignment are required.
+config ESP_VISION_LIBS_THRESHOLD_INPLACE_PIE
+    bool "Enable experimental PIE in-place grayscale threshold packing"
+    default n
+    depends on ESP_VISION_LIBS_THRESHOLD_PIE
+    help
+        Also use the PIE single-range path when compacting a source into
+        a bitmap at the same address with a nonincreasing row stride.
+config ESP_VISION_LIBS_AREA_PIE
+    bool "Enable experimental PIE half-scale grayscale AREA resize"
+    default n
+    depends on ESP_VISION_LIBS_IMAGE && SOC_CPU_HAS_PIE
+    depends on IDF_TARGET_ESP32P4 || (IDF_TARGET_ESP32S31 && !FREERTOS_UNICORE)
+    help
+        Use aligned PIE blocks for the exact integer 2x2 average.
+        Remainders and odd edges are handled by the existing C path.
+config ESP_VISION_LIBS_DRAW_COMPOSITE_PIE
+    bool "Enable experimental PIE grayscale alpha compositing"
+    default n
+    depends on ESP_VISION_LIBS_IMAGE && SOC_CPU_HAS_PIE
+    depends on IDF_TARGET_ESP32P4 || (IDF_TARGET_ESP32S31 && !FREERTOS_UNICORE)
+    help
+        Blend aligned GRAY8 spans of at least 64 pixels in eligible tasks.
+        Unaligned spans, tails and unsupported options use the C paths.
+config ESP_VISION_LIBS_PPA_FILL
+    bool "Enable experimental PPA image fills"
+    default n
+    depends on ESP_VISION_LIBS_IMAGE && SOC_PPA_SUPPORTED
+    help
+        Use blocking PPA for large aligned GRAY8 and RGB565 fills in PSRAM.
+        Firmware gives its camera session priority over optional Libs fills.
+config ESP_VISION_LIBS_PPA_SRM
+    bool "Enable experimental PPA unit-rate image transforms"
+    default n
+    depends on ESP_VISION_LIBS_IMAGE && SOC_PPA_SUPPORTED
+    depends on IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S31
+    help
+        Use blocking PPA for large same-format GRAY8 or RGB565 crops and
+        right-angle transforms in separate aligned PSRAM buffers.
+        The camera session takes priority.
+config ESP_VISION_LIBS_PPA_BLEND
+    bool "Enable experimental PPA opaque RGB565 image draws"
+    default n
+    depends on ESP_VISION_LIBS_IMAGE && SOC_PPA_SUPPORTED
+    depends on IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S31
+    help
+        Copy large opaque RGB565 image spans directly onto a separate
+        aligned PSRAM canvas. The camera session takes priority.
+config ESP_VISION_LIBS_DRAW_FILL_PIE
+    bool "Enable experimental PIE solid rectangle filling"
+    default n
+    depends on ESP_VISION_LIBS_IMAGE && SOC_CPU_HAS_PIE
+    depends on IDF_TARGET_ESP32P4 || (IDF_TARGET_ESP32S31 && !FREERTOS_UNICORE)
+    help
+        Fill aligned spans of GRAY8 and RGB565 rectangles in validated
+        caller-owned images. Bitmap pixels and incomplete blocks stay in C.
+config ESP_VISION_LIBS_RGB565_PIE
+    bool "Enable experimental PIE RGB565 arithmetic"
+    default n
+    depends on ESP_VISION_LIBS_IMAGE && SOC_CPU_HAS_PIE
+    depends on IDF_TARGET_ESP32P4 || (IDF_TARGET_ESP32S31 && !FREERTOS_UNICORE)
+    help
+        Use per-channel PIE arithmetic for aligned, full-image RGB565
+        operands in eligible tasks. Disabled pending board validation.
+config ESP_VISION_LIBS_S3_BITWISE_PIE
+    bool "Enable experimental ESP32-S3 PIE image bitwise operations"
+    default n
+    depends on ESP_VISION_LIBS_IMAGE && IDF_TARGET_ESP32S3
+    help
+        Use Xtensa CP3 for eligible aligned GRAY8 or RGB565 binary logic
+        operations. Migratable tasks continue to use C.
+config ESP_VISION_LIBS_S3_INVERT_PIE
+    bool "Enable experimental ESP32-S3 PIE image inversion"
+    default n
+    depends on ESP_VISION_LIBS_IMAGE && IDF_TARGET_ESP32S3
+    help
+        Use Xtensa CP3 for aligned full-image inversion in eligible tasks.
+        The default uses the existing C word loop.
+config ESP_VISION_LIBS_S3_PIXEL_PIE
+    bool "Enable experimental ESP32-S3 PIE threshold, color and RGB565 arithmetic"
+    default n
+    depends on ESP_VISION_LIBS_IMAGE && IDF_TARGET_ESP32S3
+    help
+        Pack aligned GRAY8 pixels into a bitmap for single-range thresholds,
+        convert aligned GRAY8 and RGB565 rows and apply six per-channel RGB565
+        arithmetic operations to aligned image operands. Migratable tasks use C.
+config ESP_VISION_LIBS_S3_MORPHOLOGY_PIE
+    bool "Enable experimental ESP32-S3 PIE grayscale morphology"
+    default n
+    depends on ESP_VISION_LIBS_IMAGE && IDF_TARGET_ESP32S3
+    help
+        Count nonzero samples for aligned 3x3 GRAY8 erosion and dilation.
+        Borders and ineligible spans continue to use C.
+config ESP_VISION_LIBS_S3_MEDIAN_PIE
+    bool "Enable experimental ESP32-S3 PIE grayscale median"
+    default n
+    depends on ESP_VISION_LIBS_IMAGE && IDF_TARGET_ESP32S3
+    help
+        Use PIE for aligned 3x3 GRAY8 rank-four median spans.
+        Other ranks, borders and ineligible spans continue to use C.
+config ESP_VISION_LIBS_CONVERSION_PIE
+    bool "Enable experimental PIE pixel format conversion"
+    default n
+    depends on ESP_VISION_LIBS_IMAGE && SOC_CPU_HAS_PIE
+    depends on IDF_TARGET_ESP32P4 || (IDF_TARGET_ESP32S31 && !FREERTOS_UNICORE)
+    help
+        Use PIE for eligible aligned GRAY8, RGB565 and YUV422 conversion
+        rows with a separate destination. Disabled pending board validation.
+config ESP_VISION_LIBS_MEDIAN_PIE
+    bool "Enable experimental PIE grayscale median"
+    default n
+    depends on ESP_VISION_LIBS_IMAGE && SOC_CPU_HAS_PIE
+    depends on IDF_TARGET_ESP32P4 || (IDF_TARGET_ESP32S31 && !FREERTOS_UNICORE)
+    help
+        Use PIE for aligned unmasked 3x3 GRAY8 median spans with a nonzero rank.
+        Preserve grayscale quantization and use C for borders and rank zero.
+config ESP_VISION_LIBS_MORPHOLOGY_PIE
+    bool "Enable experimental PIE GRAY8 and RGB565 morphology"
+    default n
+    depends on ESP_VISION_LIBS_IMAGE && SOC_CPU_HAS_PIE
+    depends on IDF_TARGET_ESP32P4 || (IDF_TARGET_ESP32S31 && !FREERTOS_UNICORE)
+    help
+        Use PIE for aligned GRAY8 and RGB565 3x3 erosion and dilation spans,
+        including selected spans in masked and compound morphology operations.
+config ESP_VISION_LIBS_FEATURES
+    bool "Traditional image features"
+    default n
+    depends on ESP_VISION_LIBS_IMAGE
+config ESP_VISION_LIBS_TEMPLATE_PIE
+    bool "Enable experimental PIE exhaustive template matching"
+    default n
+    depends on ESP_VISION_LIBS_FEATURES && SOC_CPU_HAS_PIE
+    depends on IDF_TARGET_ESP32P4 || (IDF_TARGET_ESP32S31 && !FREERTOS_UNICORE)
+    help
+        Accelerate unsigned grayscale template dot products with compatible
+        row alignment and widths divisible by 16. Other cases use C.
+config ESP_VISION_LIBS_CODEC
+    bool "In-memory image codecs"
+    default n
+    depends on ESP_VISION_LIBS_IMAGE
+config ESP_VISION_LIBS_JPEG_DECODE_DIAGNOSTIC
+    bool "Build the ESP32-P4 JPEG hardware decode diagnostic"
+    default n
+    depends on IDF_TARGET_ESP32P4 && SOC_JPEG_DECODE_SUPPORTED && ESP_VISION_LIBS_CODEC
+    depends on SPIRAM && !SECURE_FLASH_ENC_ENABLED
+    help
+        Build a private entry point for testing direct JPEG decode to
+        caller-owned DMA buffers. The public codec uses the software decoder.
+config ESP_VISION_LIBS_PNG_DECODE
+    bool "PNG decoding"
+    default n
+    help
+        Requires ESP_VISION_LIBS_CODEC. The build rejects this option without
+        CODEC; keeping it visible lets Component Manager resolve its disabled
+        conditional dependencies even when IMAGE is disabled.
+config ESP_VISION_LIBS_BARCODE
+    bool "ZXing Code128 and EAN/UPC barcode reader"
+    default n
+    depends on ESP_VISION_LIBS_IMAGE
+    select COMPILER_CXX_EXCEPTIONS
+endmenu

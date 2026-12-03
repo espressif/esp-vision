@@ -6,7 +6,13 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Added
 
+- Explain native image processing, codecs, and classical vision in the Libs component guide.
+
 - Run USB Serial/JTAG burst and reconnect acceptance on the P4 Vision target runner.
+
+- Add native Libs target scenarios for drawing, filtering and codecs, plus an EAN-13 firmware hardware check gated to the P4 Function board.
+
+- Add the standalone ESP Vision Libs C component for image processing, codecs and traditional vision tasks. Verify archive installation and preserve existing firmware consumers.
 
 - Add opt-in USB Serial/JTAG hardware acceptance for sustained REPL traffic, firmware session ownership and VM state across reconnects.
 
@@ -21,6 +27,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Use one lazily allocated UVC application frame buffer and generate the fallback logo at runtime. Keep published UVC APIs and accept application JPEG dimensions independently of the negotiated mode.
 
 ### Fixed
+
+- Keep legacy EAN-13 enabled on P4 Function after relocating the ZXing submodule.
 
 - Synchronize USB Serial/JTAG receive-ring access across interrupt, transport, and VM consumers.
 - Drain bounded USB Serial/JTAG receive bursts so sustained binary frames can complete while other transports are serviced.

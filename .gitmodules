@@ -4,6 +4,6 @@
 [submodule "lib/ulab"]
 	path = lib/ulab
 	url = https://github.com/v923z/micropython-ulab.git
-[submodule "lib/zxing-cpp"]
-	path = lib/zxing-cpp
+[submodule "components/esp_vision_libs/src/backends/zxing/third_party/zxing-cpp"]
+	path = components/esp_vision_libs/src/backends/zxing/third_party/zxing-cpp
 	url = https://github.com/zxing-cpp/zxing-cpp.git

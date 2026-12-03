@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+# SPDX-License-Identifier: Apache-2.0
+version: "0.1.0"
+description: "ESP-VISION edge vision for ESP32-P4, ESP32-S3 and ESP32-S31 with image processing and traditional computer vision through a synchronous C API."
+license: "Apache-2.0"
+url: "https://github.com/espressif/esp-vision"
+repository: "https://github.com/espressif/esp-vision.git"
+repository_info:
+  path: "components/esp_vision_libs"
+issues: "https://github.com/espressif/esp-vision/issues"
+maintainers:
+  - "Espressif Systems"
+tags:
+  - esp-vision
+  - esp32
+  - computer-vision
+  - edge-vision
+  - vision
+  - image-processing
+targets:
+  - esp32p4
+  - esp32s3
+  - esp32s31
+dependencies:
+  idf: ">=5.5"
+  espressif/libpng:
+    version: "==1.6.59~1"
+    require: "private"
+    rules:
+      - if: '$CONFIG{ESP_VISION_LIBS_PNG_DECODE} == True'
+  espressif/zlib:
+    version: "==1.4.0"
+    require: "private"
+    rules:
+      - if: '$CONFIG{ESP_VISION_LIBS_PNG_DECODE} == True'
+files:
+  exclude:
+    - "**/.git"
+    - "**/.git/**/*"
+    - "src/backends/zxing/third_party/zxing-cpp/wrappers/**/*"
+    - "src/backends/zxing/third_party/zxing-cpp/test/**/*"
+    - "src/backends/zxing/third_party/zxing-cpp/example/**/*"
+    - "src/backends/zxing/third_party/zxing-cpp/zint/**/*"
+    - "src/backends/zxing/third_party/zxing-cpp/core/src/libzint/**/*"
+    - "src/backends/zxing/third_party/zxing-cpp/docs/**/*"
+    - "**/.gitmodules"
+    - "**/*.tgz"
+    - "**/*.log"
