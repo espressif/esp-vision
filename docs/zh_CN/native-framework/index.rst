@@ -3,9 +3,10 @@ C 原生开发框架
 
 :link_to_translation:`en:[English]`
 
-ESP-VISION Libs 为原生 ESP-IDF 应用提供同步图像处理、传统视觉任务及模型推理。C11 和 C++17 应用通过公开 C 接口传入应用持有的输入与输出缓冲区。该组件可脱离 MicroPython 使用。
+ESP-VISION 为原生 ESP-IDF 应用提供两个组件。Libs 使用应用持有的缓冲区执行同步图像处理与推理。需要工作任务、输入调度和异步结果交付的应用可选用 Runtime。两个组件均可在 C 和 C++ 中使用，无需 MicroPython。
 
 .. toctree::
    :maxdepth: 2
 
    libs/index
+   runtime/index

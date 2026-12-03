@@ -75,6 +75,9 @@ set(SDKCONFIG_DEFAULTS ${CMAKE_BINARY_DIR}/sdkconfig.combined)
 # Include main IDF cmake file.
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
+# The native Runtime is built by standalone ESP-IDF consumers.
+list(APPEND EXCLUDE_COMPONENTS esp_vision_runtime)
+
 # Generate individual dependencies.lock files based on chip target
 set(LOCKFILE_PATH lockfiles/dependencies.lock.${IDF_TARGET})
 idf_build_set_property(DEPENDENCIES_LOCK ${LOCKFILE_PATH})

@@ -28,6 +28,7 @@ This shared repository contains reviewed project deliverables: source, reproduci
 | Firmware builds, application-only flashing and boards | `idf_ext.py`, `micropython.cmake`, `boards/<BOARD>/` | [IDF commands](docs/en/get-started/index.rst#idf-app-flash), board configuration and `.gitlab/ci/` |
 | Mosaico Iris layout and application-only flashing | `idf_ext.py`, `boards/ESP32_S31_MOSAICO/port/partitions-16MiB-irisfw.csv` | [Iris flashing guide](docs/en/how-to/publish-firmware.rst#iris-app-flash), [中文](docs/zh_CN/how-to/publish-firmware.rst#iris-app-flash) |
 | Hardware acceptance | `host/device-core/tests/hardware-check.mjs`, `tools/ci/flash_and_test.py` | [Validation](docs/en/communication/validation.rst) |
+| Native Runtime | `components/esp_vision_runtime/` | [Runtime guide](docs/en/native-framework/runtime/index.rst), [中文](docs/zh_CN/native-framework/runtime/index.rst) |
 | Host plugin packaging and marketplace acceptance | `host/esp-vision-plugin/`, `tools/ci/mcp/` | [Plugin maintainer guide](host/esp-vision-plugin/README.md) |
 | Licensing | `LICENSE`, source headers, `host/device-core/NOTICE` | [License inventory](docs/en/license/index.rst) |
 

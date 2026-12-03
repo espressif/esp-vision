@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+# SPDX-License-Identifier: Apache-2.0
+version: "0.1.0"
+description: "Asynchronous vision inference runtime for native ESP-IDF applications"
+license: "Apache-2.0"
+url: "https://github.com/espressif/esp-vision"
+repository: "https://github.com/espressif/esp-vision.git"
+repository_info:
+  path: "components/esp_vision_runtime"
+targets:
+  - esp32p4
+  - esp32s3
+  - esp32s31
+dependencies:
+  idf: ">=5.5"
+  espressif/esp_vision_libs:
+    version: "^0.1.0"
+    require: private

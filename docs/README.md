@@ -40,9 +40,9 @@ python docs/gen_board_support.py
 
 To document a new symbol, add its signature and a `#:` comment block in the stub. If availability differs by chip, add the module or symbol condition to `targets.py`; do not duplicate the condition in generated RST. The conceptual background lives in the hand-written `concepts/` section.
 
-## Native component guide
+## Native component guides
 
-The [Native C Development Framework](en/native-framework/index.rst) is the last chapter of the bilingual guide. Install Doxygen on PATH before building. Doxygen and Breathe generate the Libs reference from its public headers and verify the documentation for its C declarations.
+The [Native C Development Framework](en/native-framework/index.rst) is the final chapter of the bilingual guide. It covers Libs and Runtime and links to the examples in each component. Install Doxygen on PATH before building. The build uses Doxygen and Breathe to generate both native API references and checks documentation coverage against the public C declarations.
 
 ## Build
 

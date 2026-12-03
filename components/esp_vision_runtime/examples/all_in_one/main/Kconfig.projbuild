@@ -1,0 +1,50 @@
+menu "Native runtime all-in-one"
+config NATIVE_USB_OTG_CONSOLE
+    bool "Use USB-OTG CDC for application output"
+    default n
+    select TINYUSB_CDC_ENABLED
+config NATIVE_CASES
+    string "Comma-separated selected cases (empty discovers all)"
+    default "face,pedestrian,sine,person"
+config NATIVE_REQUIRE_ALL
+    bool "Fail if a selected asset is absent"
+    default y
+config NATIVE_ROUNDS
+    int "Finite rounds"
+    range 1 10
+    default 2
+config NATIVE_FRAMES
+    int "One-shot and manual frames per case"
+    range 1 30
+    default 3
+config NATIVE_ASSET_DIR
+    string "Model VFS directory"
+    default "/models"
+config NATIVE_EMBED_TFLITE
+    bool "Embed sine/person TFLite assets"
+    default y
+config NATIVE_EMBED_FACE
+    bool "Embed Pico face"
+    default y
+config NATIVE_EMBED_PEDESTRIAN
+    bool "Embed pedestrian"
+    default y
+config NATIVE_EMBED_EXTRA_PICO
+    bool "Embed cat/cat_dog/dog/hand/hardhat"
+    default n
+config NATIVE_EMBED_YOLO
+    bool "Embed YOLO11 / raw ESPDL asset"
+    default n
+config NATIVE_EMBED_POSE
+    bool "Embed pose asset"
+    default n
+config NATIVE_EMBED_TRACK
+    bool "Embed NanoTrack template/search/head"
+    default n
+config NATIVE_EMBED_OCR
+    bool "Embed OCR DET/REC/dictionary"
+    default n
+config NATIVE_EMBED_IMAGENET
+    bool "Embed application-provided P4 ImageNet model"
+    default n
+endmenu
