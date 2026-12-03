@@ -1,3 +1,18 @@
 DEFAULT:
   # Keep this in sync with .pre-commit-config.yaml's astyle_py hook.
   options: "--style=otbs --attach-namespaces --attach-classes --indent=spaces=4 --convert-tabs --align-reference=name --keep-one-line-statements --pad-header --pad-oper --unpad-paren --max-continuation-indent=120"
+
+native_libs:
+  # Apply the IDF layout, expanding multiple statements onto separate lines.
+  include:
+    - "/components/esp_vision_libs/"
+  options: "--style=otbs --attach-namespaces --attach-classes --indent=spaces=4 --convert-tabs --align-reference=name --pad-header --pad-oper --unpad-paren --max-continuation-indent=120"
+
+native_upstream:
+  check: false
+  include:
+    - "/components/esp_vision_libs/src/backends/imlib/third_party/"
+    - "/components/esp_vision_libs/src/backends/esp_dl/third_party/"
+    - "/components/esp_vision_libs/src/backends/zxing/third_party/"
+    - "/components/esp_vision_libs/src/task/image_blobs.c"
+    - "/components/esp_vision_libs/src/backends/imlib/task/image_blobs.c"

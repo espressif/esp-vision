@@ -19,7 +19,7 @@ test('CI keeps its qualified hardware suite explicit while manual ISP checks rem
     'camera_display_lifecycle', 'image_copy_to_fb', 'image_transform_argument',
     'sensor_snapshot_buffer', 'memory_policy', 'espdl_inference']
   const visionUnsupported = ['ipa_stats', 'display', 'display_stream', 'camera_display_lifecycle']
-  const expectedByJob = [expected, [...expected.filter(name => !visionUnsupported.includes(name)), 'usj_burst', 'usj_reconnect'],
+  const expectedByJob = [[...expected, 'ean13'], [...expected.filter(name => !visionUnsupported.includes(name)), 'usj_burst', 'usj_reconnect'],
     expected.filter(name => !['ipa_stats', 'espdl_inference'].includes(name))]
   for (const [index, command] of commands.entries()) {
     const selections = [...command.matchAll(/(?:^|\s)--checks\s+(\S+)/g)]

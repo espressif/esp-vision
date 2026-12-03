@@ -911,13 +911,28 @@ def sensor_state(opts):
                 vflip=sensor.get_vflip())
 
 
+def ean13(opts):
+    import image
+    bars = '10100011010100111010111101111010001001011001101010100001010000101000010111010010000101100110101'
+    width, height = 357, 48
+    white = b'\xff' * width
+    active = b'\xff' * 36 + b''.join(b'\x00\x00\x00' if bit == '1' else b'\xff\xff\xff' for bit in bars) + b'\xff' * 36
+    data = bytearray(white * 4 + active * (height - 8) + white * 4)
+    frame = image.Image(width, height, image.GRAYSCALE, buffer=data)
+    codes = frame.find_barcodes()
+    assert len(codes) == 1 and codes[0].payload() == '4006381333931', 'EAN-13 payload'
+    box = codes[0].rect()
+    assert 32 <= box[0] <= 40 and box[2] >= 280, 'EAN-13 geometry'
+    return dict(count=1, payload=codes[0].payload(), box=box)
+
+
 def run_check(name, opts):
     import json
     if isinstance(opts, str):
         opts = json.loads(opts)
     functions = dict(modules=modules, ulab=ulab, memory=memory, camera=camera, sensor_state=sensor_state, framesizes=framesizes,
                      pixformats=pixformats, orientation=orientation, ipa_stats=ipa_stats,
-                     snapshot_rate=snapshot_rate, preview=preview, image_ops=image_ops,
+                     snapshot_rate=snapshot_rate, preview=preview, image_ops=image_ops, ean13=ean13,
                      display=display, display_stream=display_stream,
                      camera_display_lifecycle=camera_display_lifecycle,
                      image_copy_to_fb=image_copy_to_fb,
