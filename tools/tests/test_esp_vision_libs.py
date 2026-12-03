@@ -79,7 +79,7 @@ class EspVisionLibsTests(unittest.TestCase):
         for compiler, language, standard in ((self.cc, "c", "c11"), (self.cxx, "c++", "c++17")):
             for enabled in (False, True):
                 definitions = [f"-DCONFIG_ESP_VISION_LIBS_{name}=1" for name in
-                               ("IMAGE", "FEATURES", "CODEC", "PNG_DECODE", "BARCODE")] if enabled else []
+                               ("IMAGE", "FEATURES", "CODEC", "PNG_DECODE", "BARCODE", "ESPDL", "TFLITE", "TRACKING")] if enabled else []
                 for header in headers:
                     source = self.build / ("header.cpp" if language == "c++" else "header.c")
                     source.write_text(f'#include "{header.relative_to(public)}"\nint main(void) {{ return 0; }}\n')
@@ -92,9 +92,12 @@ class EspVisionLibsTests(unittest.TestCase):
                 "CODEC_H": [{"CODEC"}],
                 "TASK_GEOMETRY_H": [{"FEATURES"}],
                 "TASK_BARCODE_H": [{"FEATURES"}, {"BARCODE"}],
+                "TASK_OCR_H": [{"ESPDL"}],
+                "TASK_CLASSIFICATION_H": [{"ESPDL"}, {"TFLITE"}],
+                "TRACKING_H": [{"ESPDL", "TRACKING"}],
             }
-            singles = ("IMAGE", "CODEC", "FEATURES", "BARCODE")
-            for capabilities in [(), *((name,) for name in singles)]:
+            singles = ("IMAGE", "CODEC", "FEATURES", "BARCODE", "ESPDL", "TFLITE", "TRACKING")
+            for capabilities in [(), *((name,) for name in singles), ("ESPDL", "TRACKING")]:
                 with self.subTest(language=language, capabilities=capabilities):
                     source.write_text('#include "esp_vision_libs.h"\n')
                     defines = [f"-DCONFIG_ESP_VISION_LIBS_{name}=1" for name in capabilities]
@@ -140,9 +143,33 @@ int main(void) { return 0; }
             self.run_command([compiler, "-x", language, f"-std={standard}", "-Wall", "-Wextra", "-Werror", "-pedantic-errors",
                               "-I", str(self.installed / "include"), "-fsyntax-only", str(source)])
 
+    def test_task_result_types_are_backend_independent(self):
+        public = self.installed / "include"
+        source = '''#include "esp_vision_libs/task/results.h"
+#include "esp_vision_libs/model/model.h"
+int main(void) {
+    return sizeof(esp_vision_libs_detection_t) == 0 ||
+           sizeof(esp_vision_libs_pose_t) == 0 ||
+           sizeof(esp_vision_libs_ocr_region_t) == 0 ||
+           sizeof(esp_vision_libs_ocr_text_t) == 0 ||
+           sizeof(esp_vision_libs_classification_t) == 0;
+}
+'''
+        for suffix, compiler, standard in (("c", self.cc, "c11"), ("cpp", self.cxx, "c++17")):
+            consumer = self.build / f"task-results.{suffix}"
+            consumer.write_text(source)
+            for backend in (None, "ESPDL", "TFLITE"):
+                definitions = [] if backend is None else [
+                    "-DCONFIG_ESP_VISION_LIBS_IMAGE=1", f"-DCONFIG_ESP_VISION_LIBS_{backend}=1"]
+                with self.subTest(language=suffix, backend=backend):
+                    self.run_command([compiler, f"-std={standard}", "-Wall", "-Wextra", "-Werror",
+                                      "-pedantic-errors", *definitions, "-I", str(public),
+                                      "-fsyntax-only", str(consumer)])
+
     def test_core_tensor_and_interpolation_without_image(self):
         source = self.build / "core-shared-types.c"
         source.write_text('''#include "esp_vision_libs_context.h"
+#include "esp_vision_libs/model/model.h"
 int main(void) {
     esp_vision_libs_tensor_view_t input = {NULL, 0};
     esp_vision_libs_tensor_buffer_t output = {NULL, 0, 0, 0};
@@ -153,7 +180,7 @@ int main(void) {
         for compiler, standard in ((self.cc, "c11"), (self.cxx, "c++17")):
             self.run_command([compiler, "-x", "c++" if standard == "c++17" else "c",
                               f"-std={standard}", "-Wall", "-Wextra", "-Werror", "-pedantic-errors",
-                              "-I", str(self.installed / "include"),
+                              "-DCONFIG_ESP_VISION_LIBS_TFLITE=1", "-I", str(self.installed / "include"),
                               "-fsyntax-only", str(source)])
 
     def test_image_types_without_image_operations(self):
@@ -165,6 +192,49 @@ int main(void) {
     esp_vision_libs_resize_config_t resize = {ESP_VISION_LIBS_NEAREST};
     esp_vision_libs_codec_t codec = ESP_VISION_LIBS_CODEC_PNG;
     return palette.palette != NULL || resize.interpolation != ESP_VISION_LIBS_NEAREST || codec != ESP_VISION_LIBS_CODEC_PNG;
+}
+''')
+        for compiler, standard in ((self.cc, "c11"), (self.cxx, "c++17")):
+            self.run_command([compiler, "-x", "c++" if standard == "c++17" else "c",
+                              f"-std={standard}", "-Wall", "-Wextra", "-Werror", "-pedantic-errors",
+                              "-I", str(self.installed / "include"), "-fsyntax-only", str(source)])
+
+    def test_tensor_metadata_without_backend(self):
+        source = self.build / "tensor-metadata.c"
+        source.write_text('''#include "esp_vision_libs/model/tensor.h"
+int main(void) {
+    esp_vision_libs_dtype_t dtype = ESP_VISION_LIBS_I8;
+    esp_vision_libs_tensor_direction_t direction = ESP_VISION_LIBS_INPUT;
+    return sizeof(esp_vision_libs_tensor_info_t) == 0 || dtype != ESP_VISION_LIBS_I8 || direction != ESP_VISION_LIBS_INPUT;
+}
+''')
+        for compiler, standard in ((self.cc, "c11"), (self.cxx, "c++17")):
+            self.run_command([compiler, "-x", "c++" if standard == "c++17" else "c",
+                              f"-std={standard}", "-Wall", "-Wextra", "-Werror", "-pedantic-errors",
+                              "-I", str(self.installed / "include"), "-fsyntax-only", str(source)])
+
+    def test_model_header_does_not_import_task_results(self):
+        source = self.build / "model-no-task.c"
+        source.write_text('''#include "esp_vision_libs/model/model.h"
+#ifdef ESP_VISION_LIBS_TASK_RESULTS_H
+#error Model headers must not import task results
+#endif
+int main(void) { esp_vision_libs_model_t model = 0; return model != 0; }
+''')
+        for compiler, standard in ((self.cc, "c11"), (self.cxx, "c++17")):
+            self.run_command([compiler, "-x", "c++" if standard == "c++17" else "c",
+                              f"-std={standard}", "-Wall", "-Wextra", "-Werror", "-pedantic-errors",
+                              "-I", str(self.installed / "include"), "-fsyntax-only", str(source)])
+            dependencies = self.run_command([compiler, "-x", "c++" if standard == "c++17" else "c",
+                                             f"-std={standard}", "-I", str(self.installed / "include"), "-M", str(source)])
+            self.assertNotIn("/esp_vision_libs/task/", dependencies)
+
+    def test_tracking_types_without_backend(self):
+        source = self.build / "tracking-types.c"
+        source.write_text('''#include "esp_vision_libs/task/tracking.h"
+int main(void) {
+    esp_vision_libs_tracker_algorithm_t algorithm = ESP_VISION_LIBS_TRACKER_NANOTRACK;
+    return sizeof(esp_vision_libs_tracker_config_t) == 0 || algorithm != ESP_VISION_LIBS_TRACKER_NANOTRACK;
 }
 ''')
         for compiler, standard in ((self.cc, "c11"), (self.cxx, "c++17")):
@@ -261,6 +331,12 @@ int main(void) {
                for name in ("blob", "geometry", "tag", "template")},
             "esp_vision_libs/image/codec.h": ("IMAGE", "CODEC"),
             "esp_vision_libs/task/barcode.h": ("IMAGE", "FEATURES", "BARCODE"),
+            "esp_vision_libs/model/model.h": ("IMAGE", "ESPDL", "TFLITE"),
+            "esp_vision_libs/task/classification.h": ("IMAGE", "ESPDL"),
+            "esp_vision_libs/task/detection.h": ("IMAGE", "ESPDL"),
+            "esp_vision_libs/task/pose.h": ("IMAGE", "ESPDL"),
+            "esp_vision_libs/task/ocr.h": ("IMAGE", "ESPDL"),
+            "esp_vision_libs/task/tracking.h": ("IMAGE", "ESPDL", "TRACKING"),
         }
         core = [declaration for name in ("esp_vision_libs_context.h", "esp_vision_libs_types.h")
                 for declaration in DECLARATION.findall((public / name).read_text())]
@@ -284,12 +360,24 @@ int main(void) {
                     consumer.write_text(include + references)
                     defines = [f"-DCONFIG_ESP_VISION_LIBS_{capability}=1" for capability in capabilities]
                     self.run_command([*compile_only, *defines])
-                    self.assert_undeclared(consumer, include, [*compile_only, *defines[:-1]],
-                                           families[family][0][1])
+                    if family == "esp_vision_libs/model/model.h":
+                        self.assert_undeclared(consumer, include, [*compile_only, defines[0], defines[2]],
+                                               "esp_vision_libs_model_get_profile")
+                    else:
+                        self.assert_undeclared(consumer, include, [*compile_only, *defines[:-1]],
+                                               families[family][0][1])
                     self.assert_undeclared(consumer, include, compile_only, families[family][0][1])
                     if family == "esp_vision_libs/image/transform.h":
                         self.assert_undeclared(consumer, include, [*compile_only, *defines],
                                                "ESP_VISION_LIBS_COLOR_MAP_RAINBOW")
+                    if family == "esp_vision_libs/task/tracking.h":
+                        self.assert_undeclared(consumer, include, [*compile_only, defines[0], defines[2]],
+                                               "esp_vision_libs_tracker_create")
+
+            consumer.write_text('#include "esp_vision_libs/model/model.h"\n'
+                                'int main(void) { return (int)(sizeof(esp_vision_libs_model_config_t) + '
+                                'sizeof(esp_vision_libs_model_info_t) + sizeof(esp_vision_libs_model_profile_t)); }\n')
+            self.run_command(compile_only)
 
             consumer.write_text('#include "esp_vision_libs_context.h"\n' +
                                 self.reference_declarations(core) +
@@ -315,6 +403,35 @@ int main(void) {
         self.assertNotEqual(result.returncode, 0)
         self.assertRegex(result.stderr, rf"(?m)^.*error:.*{symbol}.*(?:undeclared|not declared)")
 
+    def test_model_execution_mode_availability(self):
+        source = self.build / "execution-mode.c"
+        source.write_text(
+            '#include "esp_vision_libs/model/model.h"\n'
+            '#include <assert.h>\n'
+            'int main(void) {\n'
+            '    assert(esp_vision_libs_model_supports_execution_mode(ESP_VISION_LIBS_ESPDL, ESP_VISION_LIBS_EXECUTION_SINGLE_CORE) == ESP_VISION_LIBS_HAS_ESPDL);\n'
+            '    assert(esp_vision_libs_model_supports_execution_mode(ESP_VISION_LIBS_TFLITE, ESP_VISION_LIBS_EXECUTION_SINGLE_CORE));\n'
+            '    assert(!esp_vision_libs_model_supports_execution_mode(ESP_VISION_LIBS_TFLITE, ESP_VISION_LIBS_EXECUTION_AUTO));\n'
+            '    assert(esp_vision_libs_model_supports_execution_mode(ESP_VISION_LIBS_ESPDL, ESP_VISION_LIBS_EXECUTION_AUTO) == EXPECT_AUTO);\n'
+            '    assert(!esp_vision_libs_model_supports_execution_mode(ESP_VISION_LIBS_ESPDL, (esp_vision_libs_execution_mode_t) 2));\n'
+            '    return 0;\n'
+            '}\n'
+        )
+        for target, cores, espdl, auto in (("ESP32P4", 2, 1, 1), ("ESP32S3", 2, 1, 1),
+                                           ("ESP32P4", 1, 1, 0), ("ESP32S3", 1, 1, 0),
+                                           ("ESP32S31", 2, 1, 0), ("ESP32P4", 2, 0, 0)):
+            with self.subTest(target=target, cores=cores, espdl=espdl):
+                binary = self.build / "execution-mode"
+                self.run_command([
+                    self.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", *self.includes,
+                    f"-DCONFIG_IDF_TARGET_{target}=1", f"-DCONFIG_FREERTOS_NUMBER_OF_CORES={cores}",
+                    "-DCONFIG_ESP_VISION_LIBS_IMAGE=1", f"-DCONFIG_ESP_VISION_LIBS_ESPDL={espdl}",
+                    "-DCONFIG_ESP_VISION_LIBS_TFLITE=1", f"-DEXPECT_AUTO={auto}",
+                    str(source), str(self.installed / "src/capabilities.c"),
+                    str(self.installed / "src/model/execution_mode.c"), "-o", str(binary),
+                ])
+                self.run_command([str(binary)])
+
     def test_image_capabilities(self):
         source = self.build / "image-capabilities.c"
         source.write_text('''#include "esp_vision_libs_context.h"
@@ -333,9 +450,54 @@ int main(void) {
                     self.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", *self.includes,
                     f"-DCONFIG_ESP_VISION_LIBS_IMAGE={image}",
                     str(source), str(self.installed / "src/capabilities.c"),
-                    "-o", str(binary),
+                    str(self.installed / "src/model/execution_mode.c"), "-o", str(binary),
                 ])
                 self.run_command([str(binary)])
+
+    def test_backend_and_task_capabilities(self):
+        source = self.build / "task-capabilities.c"
+        source.write_text('''#include "esp_vision_libs_context.h"
+#include <assert.h>
+int main(void) {
+    esp_vision_libs_capabilities_t caps;
+    assert(esp_vision_libs_get_capabilities(&caps) == ESP_VISION_LIBS_OK);
+    assert(caps.backend_mask == ((ESP_VISION_LIBS_HAS_ESPDL ? ESP_VISION_LIBS_CAP_BACKEND_ESPDL : 0) |
+                                 (ESP_VISION_LIBS_HAS_TFLITE ? ESP_VISION_LIBS_CAP_BACKEND_TFLITE : 0)));
+    assert(caps.espdl_task_mask == (ESP_VISION_LIBS_HAS_ESPDL ? (0x7fU |
+           (ESP_VISION_LIBS_HAS_TRACKING ? ESP_VISION_LIBS_CAP_TASK_TRACK_NANOTRACK : 0)) : 0));
+    assert(caps.tflite_task_mask == (ESP_VISION_LIBS_HAS_TFLITE ? ESP_VISION_LIBS_CAP_TASK_CLASSIFY_IMAGENET : 0));
+    return 0;
+}
+''')
+        for espdl, tflite, tracking in ((0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 1, 0), (1, 1, 1)):
+            with self.subTest(espdl=espdl, tflite=tflite, tracking=tracking):
+                binary = self.build / f"task-capabilities-{espdl}-{tflite}-{tracking}"
+                self.run_command([
+                    self.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", *self.includes,
+                    "-DCONFIG_ESP_VISION_LIBS_IMAGE=1", f"-DCONFIG_ESP_VISION_LIBS_ESPDL={espdl}",
+                    f"-DCONFIG_ESP_VISION_LIBS_TFLITE={tflite}", f"-DCONFIG_ESP_VISION_LIBS_TRACKING={tracking}",
+                    str(source), str(self.installed / "src/capabilities.c"),
+                    str(self.installed / "src/model/execution_mode.c"), "-o", str(binary),
+                ])
+                self.run_command([str(binary)])
+
+    def test_model_image_metadata_eligibility(self):
+        binary = self.build / "image-metadata"
+        self.run_command([self.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-pedantic-errors",
+                          "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-no-pie",
+                          "-DCONFIG_ESP_VISION_LIBS_TFLITE=1", "-I", str(self.installed / "include"),
+                          "-I", str(self.installed / "src/model"),
+                          str(ROOT / "tools/tests/vision_libs_s2/image_metadata_contract.cpp"), "-o", str(binary)])
+        self.assertIn("IMAGE_METADATA_PASS", self.run_command([str(binary)]))
+
+    def test_detector_metadata_profiles(self):
+        binary = self.build / "detector-metadata"
+        self.run_command([self.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-pedantic-errors",
+                          "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-no-pie",
+                          "-DCONFIG_ESP_VISION_LIBS_ESPDL=1", *self.includes,
+                          "-I", str(self.installed / "src/model"), "-I", str(self.installed / "src/task"),
+                          str(ROOT / "tools/tests/vision_libs_s2/detector_metadata_contract.cpp"), "-o", str(binary)])
+        self.assertIn("DETECTOR_METADATA_PASS", self.run_command([str(binary)]))
 
     def test_installation_has_no_reverse_or_repository_dependencies(self):
         self.assertTrue((self.installed / "include/esp_vision_libs.h").exists())

@@ -34,6 +34,13 @@ native_libs_components:
   script:
     - python tools/ci/build_vision_component_consumer.py --profile libs --target "$NATIVE_TARGET" --workspace "$ESP_VISION_WORK_DIR/package" --build-dir "$ESP_VISION_WORK_DIR/build"
     - python tools/ci/build_vision_component_consumer.py --profile target --target "$NATIVE_TARGET" --workspace "$ESP_VISION_WORK_DIR/target-package" --build-dir "$ESP_VISION_WORK_DIR/target-build"
+    - python tools/ci/build_vision_component_consumer.py --profile inference --target "$NATIVE_TARGET" --workspace "$ESP_VISION_WORK_DIR/inference-package" --build-dir "$ESP_VISION_WORK_DIR/inference-build"
+    - |
+      if [ "$NATIVE_TARGET" = esp32p4 ]; then
+        for backend in espdl tflite; do
+          python tools/ci/build_vision_component_consumer.py --profile inference --inference-backends "$backend" --target "$NATIVE_TARGET" --workspace "$ESP_VISION_WORK_DIR/$backend-package" --build-dir "$ESP_VISION_WORK_DIR/$backend-build"
+        done
+      fi
   artifacts:
     when: always
     expire_in: 2 weeks
@@ -51,3 +58,11 @@ native_libs_components:
       - build/native-libs-*/target-build/*.bin
       - build/native-libs-*/target-build/*.elf
       - build/native-libs-*/target-build/log/
+      - build/native-libs-*/inference-package/candidate-installation.json
+      - build/native-libs-*/inference-package/inference-app/dependencies.lock
+      - build/native-libs-*/inference-package/inference-app/sdkconfig
+      - build/native-libs-*/inference-build/*.bin
+      - build/native-libs-*/inference-build/*.elf
+      - build/native-libs-*/inference-build/log/
+      - build/native-libs-esp32p4/espdl-package/candidate-installation.json
+      - build/native-libs-esp32p4/tflite-package/candidate-installation.json

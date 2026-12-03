@@ -21,6 +21,10 @@ from idf_component_tools.hash_tools.calculate import hash_dir
 
 
 ROOT = Path(__file__).resolve().parents[2]
+MODEL_BACKENDS = {
+    "espdl": ("espressif/esp-dl", "dl::Model::run(", "src/backends/esp_dl/espdl_backend.cpp"),
+    "tflite": ("espressif/esp-tflite-micro", "tflite::MicroInterpreter::Invoke(", "src/backends/tflite/tflite_backend.cpp"),
+}
 
 
 def pack(name, output, source_sha):
@@ -137,7 +141,29 @@ def prepare_libs_target_app(workspace, features):
     return app
 
 
-def check_elf(output, barcode=False):
+def prepare_inference_app(workspace, backends):
+    app = workspace / "inference-app"
+    shutil.copytree(ROOT / "tools/tests/vision_models_target", app)
+    model_sources = {
+        "espdl": ("face.espdl", ROOT / "models/espdet/pico/face/espdet_pico_224_224_face.espdl"),
+        "tflite": ("sine.tflite", ROOT / "models/tflite/sine/sine.tflite"),
+    }
+    defaults = app / "sdkconfig.defaults"
+    configuration = defaults.read_text()
+    for backend in MODEL_BACKENDS.keys() - backends:
+        setting = f"CONFIG_ESP_VISION_LIBS_{backend.upper()}"
+        configuration = configuration.replace(f"{setting}=y", f"# {setting} is not set")
+    defaults.write_text(configuration)
+    asset_hashes = {}
+    for backend in sorted(backends):
+        name, source = model_sources[backend]
+        installed = app / "main" / name
+        shutil.copy(source, installed)
+        asset_hashes[name] = digest(installed)
+    return app, asset_hashes
+
+
+def check_elf(output, barcode=False, backends=frozenset()):
     cache = (output / "CMakeCache.txt").read_text()
     tool, = re.findall(r"(?m)^CMAKE_NM:FILEPATH=(.+)$", cache)
     elf, = output.glob("*.elf")
@@ -147,14 +173,14 @@ def check_elf(output, barcode=False):
         raise ValueError("The native consumer linked an interpreter")
     if any(name.startswith("esp_vision_runtime_") for name in symbols):
         raise ValueError("The Libs consumer linked Runtime")
-    if any(symbol in defined for symbol in (
-            "dl::Model::run(", "tflite::MicroInterpreter::Invoke(")):
-        raise ValueError("Image-only consumer links a disabled inference backend")
+    for backend, (_, symbol, _) in MODEL_BACKENDS.items():
+        if (symbol in defined) != (backend in backends):
+            raise ValueError(f"Consumer linked an unexpected inference configuration for {backend}")
     if ("ZXing::ReadBarcodes(" in defined) != barcode:
         raise ValueError("Consumer linked an unexpected barcode configuration")
 
 
-def verify_consumer(app, output, source_sha, candidates, barcode=False):
+def verify_consumer(app, output, source_sha, candidates, barcode=False, backends=frozenset()):
     lock = yaml.safe_load((app / "dependencies.lock").read_text())
     available = lock["dependencies"]
     for name, record in candidates.items():
@@ -170,10 +196,10 @@ def verify_consumer(app, output, source_sha, candidates, barcode=False):
                 raise ValueError(f"Installed component file differs from its archive: {qualified}/{path}")
     if "espressif/esp_vision_runtime" in available:
         raise ValueError("A Libs consumer must not resolve Runtime")
-    inference_backends = {"espressif/esp-dl", "espressif/esp-tflite-micro"}
-    unexpected_backends = inference_backends.intersection(available)
-    if unexpected_backends:
-        raise ValueError(f"The image-only consumer resolved inference packages: {sorted(unexpected_backends)}")
+    expected_backends = {MODEL_BACKENDS[name][0] for name in backends}
+    resolved_backends = {record[0] for record in MODEL_BACKENDS.values()} & available.keys()
+    if resolved_backends != expected_backends:
+        raise ValueError(f"Consumer resolved an unexpected inference backend set: {sorted(resolved_backends)}")
 
     commands = json.loads((output / "compile_commands.json").read_text())
     checkout_paths = tuple(str(ROOT / folder) + "/" for folder in (
@@ -183,12 +209,13 @@ def verify_consumer(app, output, source_sha, candidates, barcode=False):
         raise ValueError("External consumer referenced code or headers from the original checkout")
     compiled = {Path(entry["file"]).resolve() for entry in commands}
     required = {"esp_vision_libs": ("src/image/image_drawing.c",)}
+    required["esp_vision_libs"] += tuple(MODEL_BACKENDS[name][2] for name in sorted(backends))
     for name, files in required.items():
         component = app / "managed_components" / f"espressif__{name}"
         for source in files:
             if component / source not in compiled:
                 raise ValueError(f"Consumer did not compile {name}/{source} from its install")
-    check_elf(output, barcode)
+    check_elf(output, barcode, backends)
 
     description = json.loads((output / "project_description.json").read_text())
     sdk_path = description["idf_path"]
@@ -208,22 +235,33 @@ def verify_consumer(app, output, source_sha, candidates, barcode=False):
     }
 
 
-def build_consumer(workspace, output, target, profile="libs"):
+def build_consumer(workspace, output, target, profile="libs", inference_backends="both"):
     source_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     changes = subprocess.check_output(
         ["git", "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none",
-         "--", "components/esp_vision_libs", "tools/tests/vision_libs_target", "tools/tests/vision_libs_s2/qr_fixture.h"], cwd=ROOT, text=True)
+         "--", "components/esp_vision_libs", "tools/tests/vision_libs_target", "tools/tests/vision_libs_s2/qr_fixture.h", "tools/tests/vision_models_target", "models/espdet/pico/face/", "models/tflite/sine/"], cwd=ROOT, text=True)
     if changes:
         raise ValueError(f"Candidate sources must match the checkout commit:\n{changes}")
     mirror, candidates = export_candidates(workspace, source_sha, profile)
     environment = os.environ.copy()
     environment["IDF_COMPONENT_LOCAL_STORAGE_URL"] = mirror.as_uri()
     barcode = target == "esp32p4" and profile == "target"
-    app = prepare_libs_target_app(workspace, barcode) if profile == "target" else prepare_libs_app(workspace)
+    backends = frozenset()
+    assets = {}
+    if profile == "inference":
+        backends = frozenset(MODEL_BACKENDS) if inference_backends == "both" else frozenset({inference_backends})
+        app, assets = prepare_inference_app(workspace, backends)
+    elif profile == "target":
+        app = prepare_libs_target_app(workspace, barcode)
+    else:
+        app = prepare_libs_app(workspace)
     subprocess.run([
         "idf.py", "-C", str(app), "-B", str(output), f"-DIDF_TARGET={target}", "build",
     ], env=environment, check=True)
-    receipt = verify_consumer(app, output, source_sha, candidates, barcode)
+    receipt = verify_consumer(app, output, source_sha, candidates, barcode, backends)
+    if assets:
+        receipt["assets"] = assets
+        receipt["model_backends"] = sorted(backends)
     write_json(workspace / "candidate-installation.json", {"target": target, "profile": profile, **receipt})
 
 
@@ -232,9 +270,12 @@ def main():
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--build-dir", type=Path, required=True)
     parser.add_argument("--target", default="esp32p4", choices=("esp32p4", "esp32s3", "esp32s31"))
-    parser.add_argument("--profile", choices=("libs", "target"), default="libs")
+    parser.add_argument("--profile", choices=("libs", "target", "inference"), default="libs")
+    parser.add_argument("--inference-backends", choices=("both", *MODEL_BACKENDS), default="both")
     args = parser.parse_args()
-    build_consumer(args.workspace.resolve(), args.build_dir.resolve(), args.target, args.profile)
+    if args.profile != "inference" and args.inference_backends != "both":
+        parser.error("--inference-backends requires --profile inference")
+    build_consumer(args.workspace.resolve(), args.build_dir.resolve(), args.target, args.profile, args.inference_backends)
 
 
 if __name__ == "__main__":

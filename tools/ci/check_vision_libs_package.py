@@ -13,16 +13,19 @@ REQUIRED = {
     "README.zh_CN.md", "CHANGELOG.md", "THIRD_PARTY_NOTICES.md",
     "include/esp_vision_libs.h", "include/esp_vision_libs_types.h",
     "include/esp_vision_libs_context.h",
-    "include/esp_vision_libs/image/types.h",
+    "include/esp_vision_libs/image/types.h", "include/esp_vision_libs/model/tensor.h",
     "include/esp_vision_libs/image/transform.h", "include/esp_vision_libs/image/filter.h",
     "include/esp_vision_libs/image/math.h", "include/esp_vision_libs/image/draw.h",
     "include/esp_vision_libs/image/statistics.h",
     "include/esp_vision_libs/task/blob.h", "include/esp_vision_libs/task/geometry.h",
     "include/esp_vision_libs/task/tag.h", "include/esp_vision_libs/task/template.h",
+    "include/esp_vision_libs/task/classification.h", "include/esp_vision_libs/task/detection.h",
+    "include/esp_vision_libs/task/pose.h", "include/esp_vision_libs/task/ocr.h",
     "include/esp_vision_libs/task/barcode.h",
     "include/esp_vision_libs/image/codec.h",
-    "include/esp_vision_libs/task/result_allocator.h",
-    "src/capabilities.c", "src/context.c", "src/image_view.c",
+    "include/esp_vision_libs/model/model.h", "include/esp_vision_libs/task/tracking.h",
+    "include/esp_vision_libs/task/results.h", "include/esp_vision_libs/task/result_allocator.h",
+    "src/capabilities.c", "src/context.c", "src/image_view.c", "src/model/execution_mode.c",
     "src/evl_resource.h", "src/validation_core.h",
     "src/image/validation_image.h", "src/image/validation_area.h",
     "src/evl_utf8.c", "src/evl_utf8.h",
@@ -39,10 +42,21 @@ REQUIRED = {
     "src/backends/imlib/image/image_drawing.c",
     "src/backends/imlib/image/image_transform.c",
     "src/backends/imlib/image/image_filters.c",
+    "cmake/tflite_oom.cmake", "cmake/tflite_oom_state.hpp",
     "src/backends/imlib/port/evl_imlib_scope.h",
+    "src/model/model_validation.h", "src/task/classifier.cpp", "src/task/detector.cpp", "src/task/detector_validation.hpp",
+    "src/task/postprocess.hpp", "src/backends/esp_dl/postprocess.cpp",
     "src/task/barcode.cpp", "src/task/barcode_backend.hpp", "src/backends/zxing/barcode.cpp",
+    "src/task/tracking.cpp", "src/task/tracking_backend.hpp", "src/backends/esp_dl/tracking/tracker.cpp",
+    "src/backends/esp_dl/tracking/nanotrack.cpp",
+    "src/model/preprocess_shared.hpp", "src/backends/esp_dl/preprocess.cpp",
     "src/backends/imlib/third_party/upstream/apriltag.c",
     "src/backends/imlib/third_party/upstream/qrcode.c",
+    "src/backends/esp_dl/third_party/espdl_schema/LICENSE",
+    "src/backends/esp_dl/third_party/espdl_schema/LICENSE.flatbuffers",
+    "src/backends/esp_dl/third_party/espdl_schema/espdl_generated.h",
+    "src/backends/esp_dl/third_party/espdl_schema/flatbuffers/flatbuffers.h",
+    "src/backends/esp_dl/third_party/espdl_schema/flatbuffers/verifier.h",
     "src/backends/zxing/third_party/zxing-cpp/LICENSE",
     "src/backends/zxing/third_party/zxing-cpp/core/CMakeLists.txt",
     "src/backends/zxing/third_party/zxing-cpp/core/src/ReadBarcode.cpp",
@@ -54,10 +68,18 @@ REQUIRED = {
     "examples/image_processing/main/main.c",
     "examples/image_processing/main/idf_component.yml",
     "examples/image_processing/sdkconfig.defaults",
+    "examples/model_inference/CMakeLists.txt",
+    "examples/model_inference/README.md",
+    "examples/model_inference/README.zh_CN.md",
+    "examples/model_inference/main/CMakeLists.txt",
+    "examples/model_inference/main/main.cpp",
+    "examples/model_inference/main/idf_component.yml",
+    "examples/model_inference/sdkconfig.defaults",
 }
 ZXING_EXCLUDED = ("wrappers/", "test/", "example/", "docs/", "zint/", "core/src/libzint/")
 DOCUMENTS = ("README.md", "README.zh_CN.md", "THIRD_PARTY_NOTICES.md",
-             "examples/image_processing/README.md", "examples/image_processing/README.zh_CN.md")
+             "examples/image_processing/README.md", "examples/image_processing/README.zh_CN.md",
+             "examples/model_inference/README.md", "examples/model_inference/README.zh_CN.md")
 
 
 def check_header_reference(files):
@@ -142,7 +164,7 @@ def check_archive(path):
             target = PurePosixPath(document).parent / link.split("#", 1)[0]
             if ".." in target.parts or target.is_absolute() or target.as_posix() not in files:
                 raise ValueError(f"Non-portable documentation link: {document}: {link}")
-    for example in ("image_processing",):
+    for example in ("image_processing", "model_inference"):
         example_manifest = files[f"examples/{example}/main/idf_component.yml"].decode()
         if not re.search(r'^  espressif/esp_vision_libs: *"[\^\d][^"]*"\s*$', example_manifest, re.M):
             raise ValueError(f"Example must declare its registry dependency: {example}")
