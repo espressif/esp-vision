@@ -17,7 +17,7 @@
 #endif
 
 #ifndef NO_QSTR
-#include "imlib.h"
+#include "esp_vision_image_compat.h"
 #endif
 
 #include "camera.h"
@@ -70,7 +70,7 @@ static uint8_t *sensor_get_snapshot_buf(size_t frame_size)
 
 static void sensor_drop_frame(uint8_t *pixels, size_t frame_size)
 {
-    esp_err_t ret = esp_vision_camera_capture(pixels, frame_size);
+    esp_err_t ret = esp_vision_camera_capture(pixels, frame_size, NULL);
     if (ret != ESP_OK) {
         sensor_raise_esp_err(ret);
     }
@@ -114,11 +114,27 @@ static mp_obj_t sensor_shutdown(size_t n_args, const mp_obj_t *args)
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sensor_shutdown_obj, 0, 1, sensor_shutdown);
 
+static uint32_t sensor_python_pixformat(esp_vision_libs_pixel_format_t format)
+{
+    switch (format) {
+    case ESP_VISION_LIBS_GRAY8: return PIXFORMAT_GRAYSCALE;
+    case ESP_VISION_LIBS_RGB565_LE: return PIXFORMAT_RGB565;
+    default: return PIXFORMAT_INVALID;
+    }
+}
+
 static mp_obj_t sensor_set_pixformat(mp_obj_t pixformat_in)
 {
     sensor_ensure_vm_task();
-    uint32_t previous = esp_vision_camera_get_pixformat();
-    esp_err_t ret = esp_vision_camera_set_pixformat((uint32_t)mp_obj_get_int(pixformat_in));
+    esp_vision_libs_pixel_format_t previous = esp_vision_camera_get_pixformat();
+    uint32_t pixformat = (uint32_t)mp_obj_get_int(pixformat_in);
+    esp_vision_libs_pixel_format_t format = 0;
+    if (pixformat == PIXFORMAT_GRAYSCALE) {
+        format = ESP_VISION_LIBS_GRAY8;
+    } else if (pixformat == PIXFORMAT_RGB565) {
+        format = ESP_VISION_LIBS_RGB565_LE;
+    }
+    esp_err_t ret = esp_vision_camera_set_pixformat(format);
     if (ret != ESP_OK) {
         sensor_raise_esp_err(ret);
     }
@@ -131,7 +147,7 @@ static MP_DEFINE_CONST_FUN_OBJ_1(sensor_set_pixformat_obj, sensor_set_pixformat)
 
 static mp_obj_t sensor_get_pixformat(void)
 {
-    return mp_obj_new_int_from_uint(esp_vision_camera_get_pixformat());
+    return mp_obj_new_int_from_uint(sensor_python_pixformat(esp_vision_camera_get_pixformat()));
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(sensor_get_pixformat_obj, sensor_get_pixformat);
 
@@ -303,23 +319,15 @@ static mp_obj_t sensor_snapshot(size_t n_args, const mp_obj_t *args)
         pixels = bufinfo.buf;
     }
 
-    esp_err_t ret = esp_vision_camera_capture(pixels, frame_size);
+    esp_vision_libs_image_view_t frame;
+    esp_err_t ret = esp_vision_camera_capture(pixels, frame_size, &frame);
     if (ret != ESP_OK) {
         sensor_raise_esp_err(ret);
     }
 
-    if (n_args == 0) {
-        return esp_vision_image_new((int32_t)esp_vision_camera_get_width(),
-                                    (int32_t)esp_vision_camera_get_height(),
-                                    esp_vision_camera_get_pixformat(),
-                                    pixels,
-                                    mp_const_none);
-    }
-    return esp_vision_image_new((int32_t)esp_vision_camera_get_width(),
-                                (int32_t)esp_vision_camera_get_height(),
-                                esp_vision_camera_get_pixformat(),
-                                pixels,
-                                args[0]);
+    mp_obj_t owner = n_args == 0 ? mp_const_none : args[0];
+    return esp_vision_image_new((int32_t)frame.width, (int32_t)frame.height,
+                                sensor_python_pixformat(frame.format), pixels, owner);
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(sensor_snapshot_obj, 0, 1, sensor_snapshot);
 
@@ -346,7 +354,7 @@ static mp_obj_t sensor_status(void)
     mp_obj_dict_store(dict, MP_OBJ_NEW_QSTR(MP_QSTR_id), mp_obj_new_int_from_uint(status.sensor_id));
     mp_obj_dict_store(dict, MP_OBJ_NEW_QSTR(MP_QSTR_width), mp_obj_new_int_from_uint(status.width));
     mp_obj_dict_store(dict, MP_OBJ_NEW_QSTR(MP_QSTR_height), mp_obj_new_int_from_uint(status.height));
-    mp_obj_dict_store(dict, MP_OBJ_NEW_QSTR(MP_QSTR_pixformat), mp_obj_new_int_from_uint(status.pixfmt));
+    mp_obj_dict_store(dict, MP_OBJ_NEW_QSTR(MP_QSTR_pixformat), mp_obj_new_int_from_uint(sensor_python_pixformat(status.pixfmt)));
     mp_obj_dict_store(dict, MP_OBJ_NEW_QSTR(MP_QSTR_hmirror), mp_obj_new_bool(status.hmirror));
     mp_obj_dict_store(dict, MP_OBJ_NEW_QSTR(MP_QSTR_vflip), mp_obj_new_bool(status.vflip));
     mp_obj_dict_store(dict, MP_OBJ_NEW_QSTR(MP_QSTR_raw_width), mp_obj_new_int_from_uint(status.raw_input_width));

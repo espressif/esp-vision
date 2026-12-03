@@ -24,95 +24,35 @@
 
 #include <cstdint>
 #include <cstring>
-#include <new>
-
-#include "esp_heap_caps.h"
-#include "ev_memory.h"
-
-#include "tensorflow/lite/micro/micro_interpreter.h"
-#include "tensorflow/lite/micro/micro_mutable_op_resolver.h"
-#include "tensorflow/lite/schema/schema_generated.h"
-
+#include "py_libs_model.h"
+#include "py_libs.h"
 extern "C" {
-#include "extmod/vfs.h"
 #include "py/binary.h"
 #include "py/mperrno.h"
-#include "py/obj.h"
 #include "py/objtuple.h"
 #include "py/runtime.h"
-#include "py/stream.h"
 #include "ulab/code/ndarray.h"
 }
 
-namespace {
-constexpr size_t TFLITE_MODEL_ALIGN = 16;
-constexpr size_t TFLITE_ARENA_ALIGN = 16;
-// Extra arena headroom on top of the interpreter's reported optimal size.
-constexpr size_t TFLITE_ARENA_EXTRA = 1024;
-// Maximum size of the temporary probe arena used to discover the optimal arena
-// size. Kept generous but bounded so we don't momentarily grab all of PSRAM.
-constexpr size_t TFLITE_PROBE_MAX = 16 * 1024 * 1024;
-// Number of operators registered in the resolver (must be >= the number of
-// Add*() calls in tflite_register_ops()).
-constexpr size_t TFLITE_OPS_COUNT = 96;
-using TFLiteOpResolver = tflite::MicroMutableOpResolver<TFLITE_OPS_COUNT>;
-}  // namespace
-
-typedef struct _py_tflite_model_obj_t {
+typedef struct {
     mp_obj_base_t base;
-    size_t size;            // model flatbuffer size in bytes
-    uint8_t *model_data;    // aligned model buffer (heap_caps, not GC-managed)
-    size_t arena_size;      // tensor arena size in bytes
-    uint8_t *arena;         // tensor arena (heap_caps, not GC-managed)
-
-    const tflite::Model *model;
-    TFLiteOpResolver *resolver;
-    tflite::MicroInterpreter *interpreter;
-
-    size_t inputs_size;
-    mp_obj_tuple_t *input_shape;
-    mp_obj_tuple_t *input_scale;
-    mp_obj_tuple_t *input_zero_point;
-    mp_obj_tuple_t *input_dtype;       // tuple of int char-codes ('b'/'B'/'h'/'H'/'f')
-
-    size_t outputs_size;
-    mp_obj_tuple_t *output_shape;
-    mp_obj_tuple_t *output_scale;
-    mp_obj_tuple_t *output_zero_point;
-    mp_obj_tuple_t *output_dtype;
-
-    mp_obj_t postprocess;              // optional post-processing callable
+    py_libs_owner_t *owner;
+    size_t size, arena_size, inputs_size, outputs_size;
+    mp_obj_tuple_t *input_shape, *input_scale, *input_zero_point, *input_dtype;
+    mp_obj_tuple_t *output_shape, *output_scale, *output_zero_point, *output_dtype;
+    mp_obj_t postprocess;
 } py_tflite_model_obj_t;
-
 extern const mp_obj_type_t py_tflite_model_type;
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-static uint8_t *tflite_caps_alloc(size_t size, size_t align)
-{
-    return (uint8_t *)esp_vision_memory_aligned_alloc(align, size, MALLOC_CAP_8BIT);
-}
-
-static bool tflite_valid_dtype(TfLiteType type)
-{
-    return (type == kTfLiteUInt8 ||
-            type == kTfLiteInt8 ||
-            type == kTfLiteUInt16 ||
-            type == kTfLiteInt16 ||
-            type == kTfLiteFloat32);
-}
-
-// Map a TFLite tensor type to a ulab/struct dtype char-code.
-static char tflite_dtype_char(TfLiteType type)
+static char tflite_dtype_char(esp_vision_libs_dtype_t type)
 {
     switch (type) {
-    case kTfLiteUInt8:  return 'B';
-    case kTfLiteInt8:   return 'b';
-    case kTfLiteUInt16: return 'H';
-    case kTfLiteInt16:  return 'h';
-    default:            return 'f';
+    case ESP_VISION_LIBS_U8: return 'B';
+    case ESP_VISION_LIBS_I8: return 'b';
+    case ESP_VISION_LIBS_U16: return 'H';
+    case ESP_VISION_LIBS_I16: return 'h';
+    case ESP_VISION_LIBS_F32: return 'f';
+    default: mp_raise_ValueError(MP_ERROR_TEXT("Unsupported tensor data type"));
     }
 }
 
@@ -138,110 +78,6 @@ static size_t tflite_shape_elements(const mp_obj_tuple_t *shape)
     return n;
 }
 
-static void tflite_register_ops(TFLiteOpResolver *r)
-{
-    // Convolution / dense
-    r->AddConv2D();
-    r->AddDepthwiseConv2D();
-    r->AddTransposeConv();
-    r->AddFullyConnected();
-    r->AddBatchMatMul();
-    // Pooling
-    r->AddAveragePool2D();
-    r->AddMaxPool2D();
-    r->AddL2Pool2D();
-    // Activations
-    r->AddRelu();
-    r->AddRelu6();
-    r->AddLeakyRelu();
-    r->AddPrelu();
-    r->AddElu();
-    r->AddHardSwish();
-    r->AddLogistic();
-    r->AddTanh();
-    r->AddSoftmax();
-    r->AddLogSoftmax();
-    r->AddL2Normalization();
-    // Element-wise arithmetic
-    r->AddAdd();
-    r->AddAddN();
-    r->AddSub();
-    r->AddMul();
-    r->AddDiv();
-    r->AddNeg();
-    r->AddAbs();
-    r->AddSqrt();
-    r->AddRsqrt();
-    r->AddSquare();
-    r->AddSquaredDifference();
-    r->AddExp();
-    r->AddLog();
-    r->AddFloor();
-    r->AddCeil();
-    r->AddRound();
-    r->AddFloorDiv();
-    r->AddFloorMod();
-    r->AddMaximum();
-    r->AddMinimum();
-    r->AddCos();
-    r->AddSin();
-    // Reductions
-    r->AddMean();
-    r->AddSum();
-    r->AddReduceMax();
-    r->AddReduceMin();
-    r->AddArgMax();
-    r->AddArgMin();
-    // Comparison / logical
-    r->AddEqual();
-    r->AddNotEqual();
-    r->AddGreater();
-    r->AddGreaterEqual();
-    r->AddLess();
-    r->AddLessEqual();
-    r->AddLogicalAnd();
-    r->AddLogicalOr();
-    r->AddLogicalNot();
-    r->AddSelectV2();
-    // Shape / layout
-    r->AddReshape();
-    r->AddSqueeze();
-    r->AddExpandDims();
-    r->AddShape();
-    r->AddPack();
-    r->AddUnpack();
-    r->AddConcatenation();
-    r->AddSplit();
-    r->AddSplitV();
-    r->AddSlice();
-    r->AddStridedSlice();
-    r->AddPad();
-    r->AddPadV2();
-    r->AddMirrorPad();
-    r->AddTranspose();
-    r->AddGather();
-    r->AddGatherNd();
-    r->AddSpaceToDepth();
-    r->AddDepthToSpace();
-    r->AddSpaceToBatchNd();
-    r->AddBatchToSpaceNd();
-    r->AddReverseV2();
-    r->AddFill();
-    r->AddZerosLike();
-    r->AddBroadcastTo();
-    r->AddBroadcastArgs();
-    // Resize
-    r->AddResizeBilinear();
-    r->AddResizeNearestNeighbor();
-    // Quantization
-    r->AddQuantize();
-    r->AddDequantize();
-    r->AddCast();
-    // Detection post-processing op (used by some SSD/MobileNet exports)
-    r->AddDetectionPostprocess();
-}
-
-// Build a tuple of single-char dtype strings from the stored int char-codes.
 static mp_obj_t tflite_dtype_str_tuple(const mp_obj_tuple_t *dtypes)
 {
     mp_obj_tuple_t *out = (mp_obj_tuple_t *) MP_OBJ_TO_PTR(mp_obj_new_tuple(dtypes->len, NULL));
@@ -252,121 +88,34 @@ static mp_obj_t tflite_dtype_str_tuple(const mp_obj_tuple_t *dtypes)
     return MP_OBJ_FROM_PTR(out);
 }
 
-// ---------------------------------------------------------------------------
-// Model construction
-// ---------------------------------------------------------------------------
-
-static void tflite_cache_tensor_meta(py_tflite_model_obj_t *self)
+static void tflite_tensor_meta(py_tflite_model_obj_t *self, esp_vision_libs_tensor_direction_t direction,
+                               size_t count, mp_obj_tuple_t **shapes, mp_obj_tuple_t **scales, mp_obj_tuple_t **zero_points, mp_obj_tuple_t **dtypes)
 {
-    tflite::MicroInterpreter *interp = self->interpreter;
-
-    self->inputs_size = interp->inputs_size();
-    self->input_shape = (mp_obj_tuple_t *) MP_OBJ_TO_PTR(mp_obj_new_tuple(self->inputs_size, NULL));
-    self->input_scale = (mp_obj_tuple_t *) MP_OBJ_TO_PTR(mp_obj_new_tuple(self->inputs_size, NULL));
-    self->input_zero_point = (mp_obj_tuple_t *) MP_OBJ_TO_PTR(mp_obj_new_tuple(self->inputs_size, NULL));
-    self->input_dtype = (mp_obj_tuple_t *) MP_OBJ_TO_PTR(mp_obj_new_tuple(self->inputs_size, NULL));
-
-    for (size_t i = 0; i < self->inputs_size; i++) {
-        TfLiteTensor *t = interp->input(i);
-        if (!tflite_valid_dtype(t->type)) {
-            mp_raise_msg_varg(&mp_type_ValueError, MP_ERROR_TEXT("Unsupported input data type %d"), t->type);
+    *shapes = (mp_obj_tuple_t *)MP_OBJ_TO_PTR(mp_obj_new_tuple(count, nullptr));
+    *scales = (mp_obj_tuple_t *)MP_OBJ_TO_PTR(mp_obj_new_tuple(count, nullptr));
+    *zero_points = (mp_obj_tuple_t *)MP_OBJ_TO_PTR(mp_obj_new_tuple(count, nullptr));
+    *dtypes = (mp_obj_tuple_t *)MP_OBJ_TO_PTR(mp_obj_new_tuple(count, nullptr));
+    for (size_t i = 0; i < count; ++i) {
+        esp_vision_libs_tensor_info_t tensor;
+        py_libs_check(esp_vision_libs_model_get_tensor_info(self->owner->model, direction, i, &tensor));
+        mp_obj_tuple_t *shape = (mp_obj_tuple_t *)MP_OBJ_TO_PTR(mp_obj_new_tuple(tensor.rank, nullptr));
+        for (size_t j = 0; j < tensor.rank; ++j) {
+            shape->items[j] = mp_obj_new_int(tensor.dimensions[j]);
         }
-        mp_obj_tuple_t *shape = (mp_obj_tuple_t *) MP_OBJ_TO_PTR(mp_obj_new_tuple(t->dims->size, NULL));
-        for (int j = 0; j < t->dims->size; j++) {
-            shape->items[j] = mp_obj_new_int(t->dims->data[j]);
+        float scale = 1;
+        int32_t zero = 0;
+        if (tensor.quantization.kind == ESP_VISION_LIBS_QUANT_AFFINE && tensor.quantization.count == 1) {
+            scale = tensor.quantization.scales[0];
+            zero = tensor.quantization.zero_points[0];
         }
-        float scale = t->params.scale;
-        self->input_shape->items[i] = MP_OBJ_FROM_PTR(shape);
-        self->input_scale->items[i] = mp_obj_new_float((scale == 0.0f) ? 1.0f : scale);
-        self->input_zero_point->items[i] = mp_obj_new_int(t->params.zero_point);
-        self->input_dtype->items[i] = mp_obj_new_int(tflite_dtype_char(t->type));
-    }
-
-    self->outputs_size = interp->outputs_size();
-    self->output_shape = (mp_obj_tuple_t *) MP_OBJ_TO_PTR(mp_obj_new_tuple(self->outputs_size, NULL));
-    self->output_scale = (mp_obj_tuple_t *) MP_OBJ_TO_PTR(mp_obj_new_tuple(self->outputs_size, NULL));
-    self->output_zero_point = (mp_obj_tuple_t *) MP_OBJ_TO_PTR(mp_obj_new_tuple(self->outputs_size, NULL));
-    self->output_dtype = (mp_obj_tuple_t *) MP_OBJ_TO_PTR(mp_obj_new_tuple(self->outputs_size, NULL));
-
-    for (size_t i = 0; i < self->outputs_size; i++) {
-        TfLiteTensor *t = interp->output(i);
-        if (!tflite_valid_dtype(t->type)) {
-            mp_raise_msg_varg(&mp_type_ValueError, MP_ERROR_TEXT("Unsupported output data type %d"), t->type);
-        }
-        mp_obj_tuple_t *shape = (mp_obj_tuple_t *) MP_OBJ_TO_PTR(mp_obj_new_tuple(t->dims->size, NULL));
-        for (int j = 0; j < t->dims->size; j++) {
-            shape->items[j] = mp_obj_new_int(t->dims->data[j]);
-        }
-        float scale = t->params.scale;
-        self->output_shape->items[i] = MP_OBJ_FROM_PTR(shape);
-        self->output_scale->items[i] = mp_obj_new_float((scale == 0.0f) ? 1.0f : scale);
-        self->output_zero_point->items[i] = mp_obj_new_int(t->params.zero_point);
-        self->output_dtype->items[i] = mp_obj_new_int(tflite_dtype_char(t->type));
+        (*shapes)->items[i] = MP_OBJ_FROM_PTR(shape);
+        (*scales)->items[i] = mp_obj_new_float(scale);
+        (*zero_points)->items[i] = mp_obj_new_int(zero);
+        (*dtypes)->items[i] = mp_obj_new_int(tflite_dtype_char(tensor.dtype));
     }
 }
 
-static void tflite_init_model(py_tflite_model_obj_t *self)
-{
-    self->model = tflite::GetModel(self->model_data);
-    if (self->model->version() != TFLITE_SCHEMA_VERSION) {
-        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Unsupported TFLite model schema version"));
-    }
-
-    self->resolver = new (std::nothrow) TFLiteOpResolver();
-    if (self->resolver == nullptr) {
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("Failed to allocate op resolver"));
-    }
-    tflite_register_ops(self->resolver);
-
-    // Pass 1: build a throw-away interpreter in a large probe arena to learn
-    // the optimal arena size for this model.
-    size_t probe_size = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (probe_size == 0) {
-        probe_size = heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT);
-    }
-    if (probe_size > TFLITE_PROBE_MAX) {
-        probe_size = TFLITE_PROBE_MAX;
-    }
-    if (probe_size > 4096) {
-        probe_size -= 4096;  // leave headroom for allocator bookkeeping
-    }
-    uint8_t *probe = tflite_caps_alloc(probe_size, TFLITE_ARENA_ALIGN);
-    if (probe == nullptr) {
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("Failed to allocate probe arena"));
-    }
-    {
-        tflite::MicroInterpreter probe_interp(self->model, *self->resolver, probe, probe_size);
-        if (probe_interp.AllocateTensors() != kTfLiteOk) {
-            heap_caps_free(probe);
-            mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Failed to allocate tensors (model too large or unsupported op)"));
-        }
-        size_t used = probe_interp.arena_used_bytes();
-        self->arena_size = ((used + TFLITE_ARENA_ALIGN - 1) & ~(TFLITE_ARENA_ALIGN - 1)) + TFLITE_ARENA_EXTRA;
-    }
-    heap_caps_free(probe);
-
-    // Pass 2: build the persistent interpreter in an exactly-sized arena.
-    self->arena = tflite_caps_alloc(self->arena_size, TFLITE_ARENA_ALIGN);
-    if (self->arena == nullptr) {
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("Failed to allocate tensor arena"));
-    }
-    self->interpreter = new (std::nothrow) tflite::MicroInterpreter(self->model, *self->resolver,
-                                                                    self->arena, self->arena_size);
-    if (self->interpreter == nullptr) {
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("Failed to allocate interpreter"));
-    }
-    if (self->interpreter->AllocateTensors() != kTfLiteOk) {
-        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Failed to allocate tensors"));
-    }
-
-    tflite_cache_tensor_meta(self);
-}
-
-// ---------------------------------------------------------------------------
-// Inference
-// ---------------------------------------------------------------------------
-
-static void tflite_process_input(py_tflite_model_obj_t *self, mp_obj_t arg)
+static mp_obj_t tflite_process_input(py_tflite_model_obj_t *self, mp_obj_t arg, esp_vision_libs_tensor_view_t *views)
 {
     if (!mp_obj_is_type(arg, &mp_type_list)) {
         mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Expected a list of inputs"));
@@ -376,19 +125,25 @@ static void tflite_process_input(py_tflite_model_obj_t *self, mp_obj_t arg)
         mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Wrong number of inputs"));
     }
 
+    mp_obj_list_t *buffers = (mp_obj_list_t *)MP_OBJ_TO_PTR(mp_obj_new_list(self->inputs_size, nullptr));
     for (size_t i = 0; i < self->inputs_size; i++) {
-        void *buffer = self->interpreter->input(i)->data.data;
         mp_obj_tuple_t *shape = (mp_obj_tuple_t *) MP_OBJ_TO_PTR(self->input_shape->items[i]);
         size_t elements = tflite_shape_elements(shape);
         int dtype = mp_obj_get_int(self->input_dtype->items[i]);
         float inv_scale = 1.0f / mp_obj_get_float_to_f(self->input_scale->items[i]);
         int zero_point = mp_obj_get_int(self->input_zero_point->items[i]);
         mp_obj_t item = inputs->items[i];
+        size_t bytes = elements * tflite_dtype_size(dtype);
+        buffers->items[i] = mp_obj_new_bytearray_by_ref(bytes, m_new0(uint8_t, bytes));
+        mp_buffer_info_t storage;
+        mp_get_buffer_raise(buffers->items[i], &storage, MP_BUFFER_WRITE);
+        void *buffer = storage.buf;
+        views[i] = {buffer, storage.len};
 
         if (mp_obj_is_callable(item)) {
             // The callable fills the raw tensor buffer itself.
             mp_obj_t fargs[3] = {
-                mp_obj_new_bytearray_by_ref(elements * tflite_dtype_size(dtype), buffer),
+                buffers->items[i],
                 MP_OBJ_FROM_PTR(shape),
                 mp_obj_new_int(dtype),
             };
@@ -444,16 +199,13 @@ static void tflite_process_input(py_tflite_model_obj_t *self, mp_obj_t arg)
             mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Unsupported input data type"));
         }
     }
+    return MP_OBJ_FROM_PTR(buffers);
 }
 
-// Build the output list of ndarrays. Each output keeps its native dtype and
-// raw (still-quantized) values; callers dequantize using output_scale /
-// output_zero_point as needed.
-static mp_obj_t tflite_process_output(py_tflite_model_obj_t *self)
+static mp_obj_t tflite_process_output(py_tflite_model_obj_t *self, esp_vision_libs_tensor_buffer_t *outputs)
 {
     mp_obj_list_t *out = (mp_obj_list_t *) MP_OBJ_TO_PTR(mp_obj_new_list(self->outputs_size, NULL));
     for (size_t i = 0; i < self->outputs_size; i++) {
-        TfLiteTensor *t = self->interpreter->output(i);
         mp_obj_tuple_t *shape_tuple = (mp_obj_tuple_t *) MP_OBJ_TO_PTR(self->output_shape->items[i]);
         uint8_t ndim = shape_tuple->len;
         size_t shape[ULAB_MAX_DIMS] = {};
@@ -469,7 +221,7 @@ static mp_obj_t tflite_process_output(py_tflite_model_obj_t *self)
 
         char dtype = (char) mp_obj_get_int(self->output_dtype->items[i]);
         ndarray_obj_t *arr = ndarray_new_dense_ndarray(ndim, shape, (uint8_t) dtype);
-        memcpy(arr->array, t->data.data, arr->len * arr->itemsize);
+        outputs[i] = {arr->array, arr->len * arr->itemsize, 0, 0};
         out->items[i] = MP_OBJ_FROM_PTR(arr);
     }
     return MP_OBJ_FROM_PTR(out);
@@ -489,11 +241,15 @@ static mp_obj_t py_tflite_model_predict(size_t n_args, const mp_obj_t *pos_args,
     mp_obj_t callback = args[ARG_callback].u_obj;
     bool post = (callback != mp_const_none) || (self->postprocess != mp_const_none);
 
-    tflite_process_input(self, pos_args[1]);
-    if (self->interpreter->Invoke() != kTfLiteOk) {
-        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("Inference failed"));
-    }
-    mp_obj_t output = tflite_process_output(self);
+    py_libs_owner_active(self->owner);
+    esp_vision_libs_tensor_view_t *inputs = m_new(esp_vision_libs_tensor_view_t, self->inputs_size);
+    mp_obj_t input_buffers = tflite_process_input(self, pos_args[1], inputs);
+    // A user input callable can deinitialize the model. Recheck before using it.
+    py_libs_owner_active(self->owner);
+    esp_vision_libs_tensor_buffer_t *outputs = m_new(esp_vision_libs_tensor_buffer_t, self->outputs_size);
+    mp_obj_t output = tflite_process_output(self, outputs);
+    py_libs_check(esp_vision_libs_model_run(self->owner->model, inputs, self->inputs_size, outputs, self->outputs_size));
+    (void)input_buffers;
 
     if (post) {
         mp_obj_t fargs[3] = { MP_OBJ_FROM_PTR(self), pos_args[1], output };
@@ -504,29 +260,10 @@ static mp_obj_t py_tflite_model_predict(size_t n_args, const mp_obj_t *pos_args,
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_tflite_model_predict_obj, 2, py_tflite_model_predict);
 
-// ---------------------------------------------------------------------------
-// Lifecycle
-// ---------------------------------------------------------------------------
-
 static mp_obj_t py_tflite_model_deinit(mp_obj_t self_in)
 {
-    py_tflite_model_obj_t *self = (py_tflite_model_obj_t *) MP_OBJ_TO_PTR(self_in);
-    if (self->interpreter != nullptr) {
-        delete self->interpreter;
-        self->interpreter = nullptr;
-    }
-    if (self->resolver != nullptr) {
-        delete self->resolver;
-        self->resolver = nullptr;
-    }
-    if (self->arena != nullptr) {
-        heap_caps_free(self->arena);
-        self->arena = nullptr;
-    }
-    if (self->model_data != nullptr) {
-        heap_caps_free(self->model_data);
-        self->model_data = nullptr;
-    }
+    auto *self = (py_tflite_model_obj_t *)MP_OBJ_TO_PTR(self_in);
+    py_libs_check(py_libs_owner_close(&self->owner));
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(py_tflite_model_deinit_obj, py_tflite_model_deinit);
@@ -544,45 +281,26 @@ static mp_obj_t py_tflite_model_make_new(const mp_obj_type_t *type, size_t n_arg
 
     py_tflite_model_obj_t *self =
         mp_obj_malloc_with_finaliser(py_tflite_model_obj_t, (const mp_obj_type_t *) &py_tflite_model_type);
-    self->model_data = nullptr;
-    self->arena = nullptr;
-    self->resolver = nullptr;
-    self->interpreter = nullptr;
+    self->owner = nullptr;
     self->postprocess = args[ARG_postprocess].u_obj;
-
-    // Read the model file into a 16-byte aligned heap_caps buffer.
-    mp_obj_t open_args[2] = { args[ARG_path].u_obj, MP_OBJ_NEW_QSTR(MP_QSTR_rb) };
-    mp_obj_t file = mp_vfs_open(MP_ARRAY_SIZE(open_args), open_args, (mp_map_t *) &mp_const_empty_map);
-
-    int err;
-    mp_off_t fsize = mp_stream_seek(file, 0, MP_SEEK_END, &err);
-    if (fsize == (mp_off_t) -1) {
-        mp_stream_close(file);
-        mp_raise_OSError(err);
-    }
-    if (mp_stream_seek(file, 0, MP_SEEK_SET, &err) == (mp_off_t) -1) {
-        mp_stream_close(file);
-        mp_raise_OSError(err);
-    }
-    self->size = (size_t) fsize;
-    self->model_data = tflite_caps_alloc(self->size, TFLITE_MODEL_ALIGN);
-    if (self->model_data == nullptr) {
-        mp_stream_close(file);
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("Failed to allocate model buffer"));
-    }
-    mp_stream_read_exactly(file, self->model_data, self->size, &err);
-    mp_stream_close(file);
-    if (err != 0) {
-        mp_raise_OSError(err);
-    }
-
-    tflite_init_model(self);
+    self->owner = py_libs_owner_new(0);
+    py_libs_owner_guard_t guard;
+    py_libs_owner_guard(&guard, &self->owner);
+    py_libs_owner_asset(self->owner, 0, mp_obj_str_get_str(args[ARG_path].u_obj));
+    py_libs_owner_load(self->owner, ESP_VISION_LIBS_TFLITE);
+    esp_vision_libs_model_info_t info;
+    py_libs_check(esp_vision_libs_model_get_info(self->owner->model, &info));
+    self->size = info.weights_size_bytes;
+    self->arena_size = info.arena_bytes;
+    self->inputs_size = info.input_count;
+    self->outputs_size = info.output_count;
+    tflite_tensor_meta(self, ESP_VISION_LIBS_INPUT, self->inputs_size,
+                       &self->input_shape, &self->input_scale, &self->input_zero_point, &self->input_dtype);
+    tflite_tensor_meta(self, ESP_VISION_LIBS_OUTPUT, self->outputs_size,
+                       &self->output_shape, &self->output_scale, &self->output_zero_point, &self->output_dtype);
+    nlr_pop_jump_callback(false);
     return MP_OBJ_FROM_PTR(self);
 }
-
-// ---------------------------------------------------------------------------
-// Attributes & type
-// ---------------------------------------------------------------------------
 
 static void py_tflite_model_attr(mp_obj_t self_in, qstr attr, mp_obj_t *dest)
 {

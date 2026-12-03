@@ -1,0 +1,299 @@
+--- a/py/gc.c
++++ b/py/gc.c
+@@ -30,6 +30,7 @@
+ #include <string.h>
+
+ #include "py/gc.h"
++#include "py/esp_vision_frame_gc.h"
+ #include "py/runtime.h"
+
+ #if MICROPY_DEBUG_VALGRIND
+@@ -844,7 +845,8 @@
+ }
+ #endif
+
+-void *gc_alloc(size_t n_bytes, unsigned int alloc_flags) {
++static inline __attribute__((always_inline)) void *gc_alloc_core(size_t n_bytes,
++    unsigned int alloc_flags, size_t alignment, bool frame) {
+     bool has_finaliser = alloc_flags & GC_ALLOC_FLAG_HAS_FINALISER;
+     size_t n_blocks = ((n_bytes + BYTES_PER_BLOCK - 1) & (~(BYTES_PER_BLOCK - 1))) / BYTES_PER_BLOCK;
+     DEBUG_printf("gc_alloc(" UINT_FMT " bytes -> " UINT_FMT " blocks)\n", n_bytes, n_blocks);
+@@ -869,6 +871,15 @@
+     int collected = !MP_STATE_MEM(gc_auto_collect_enabled);
+     #if MICROPY_GC_SPLIT_HEAP_AUTO
+     bool added = false;
++    mp_state_mem_area_t *frame_area = NULL;
++    #if MICROPY_GC_ALLOC_THRESHOLD
++    bool tried_frame_growth = false;
++    #endif
++    const size_t padding = alignment - BYTES_PER_BLOCK;
++    if (frame && n_bytes > SIZE_MAX - padding) {
++        GC_EXIT();
++        return NULL;
++    }
+     #endif
+
+     #if MICROPY_GC_ALLOC_THRESHOLD
+@@ -887,6 +898,12 @@
+         #else
+         area = &MP_STATE_MEM(area);
+         #endif
++        #if MICROPY_GC_SPLIT_HEAP_AUTO
++        if (frame && frame_area != NULL) {
++            area = frame_area;
++            frame_area = NULL;
++        }
++        #endif
+
+         // look for a run of n_blocks available blocks
+         for (; area != NULL; area = NEXT_AREA(area), i = 0) {
+@@ -895,10 +912,16 @@
+                 MICROPY_GC_HOOK_LOOP(i);
+                 byte a = area->gc_alloc_table_start[i];
+                 // *FORMAT-OFF*
+-                if (ATB_0_IS_FREE(a)) { if (++n_free >= n_blocks) { i = i * BLOCKS_PER_ATB + 0; goto found; } } else { n_free = 0; }
+-                if (ATB_1_IS_FREE(a)) { if (++n_free >= n_blocks) { i = i * BLOCKS_PER_ATB + 1; goto found; } } else { n_free = 0; }
+-                if (ATB_2_IS_FREE(a)) { if (++n_free >= n_blocks) { i = i * BLOCKS_PER_ATB + 2; goto found; } } else { n_free = 0; }
+-                if (ATB_3_IS_FREE(a)) { if (++n_free >= n_blocks) { i = i * BLOCKS_PER_ATB + 3; goto found; } } else { n_free = 0; }
++                #define FIND_FREE(offset) \
++    if (ATB_##offset##_IS_FREE(a)) { \
++        if ((alignment <= BYTES_PER_BLOCK || n_free || !(PTR_FROM_BLOCK(area, i * BLOCKS_PER_ATB + offset) & (alignment - 1))) \
++            && ++n_free >= n_blocks) { i = i * BLOCKS_PER_ATB + offset; goto found; } \
++    } else { n_free = 0; }
++                FIND_FREE(0)
++                FIND_FREE(1)
++                FIND_FREE(2)
++                FIND_FREE(3)
++                #undef FIND_FREE
+                 // *FORMAT-ON*
+             }
+
+@@ -906,17 +929,39 @@
+             // filled, so we won't try to find free space here again until
+             // space is freed.
+             #if MICROPY_GC_SPLIT_HEAP
+-            if (n_blocks == 1) {
++            if (n_blocks == 1 && alignment <= BYTES_PER_BLOCK) {
+                 area->gc_last_free_atb_index = (i + 1) / BLOCKS_PER_ATB; // or (size_t)-1
+             }
+             #endif
+         }
+
++        // A frame can grow by one exact-size split before collection if
++        // the live workload has allocated at most roughly one frame since
++        // its last sweep and the native heap can spare another frame.
++        #if MICROPY_GC_SPLIT_HEAP_AUTO && MICROPY_GC_ALLOC_THRESHOLD
++        if (frame && !collected && !tried_frame_growth && n_bytes >= 32 * 1024
++            && MP_STATE_MEM(gc_alloc_amount) < n_blocks) {
++            tried_frame_growth = true;
++            const size_t payload = n_bytes + padding;
++            const size_t metadata = MAX(2048, payload / 512 * 13);
++            if (payload <= SIZE_MAX - metadata) {
++                const size_t needed = payload + metadata;
++                if (needed <= gc_get_max_new_split() / 2) {
++                    frame_area = MP_PLAT_ALLOC_HEAP(needed);
++                    if (frame_area) {
++                        gc_add(frame_area, (byte *)frame_area + needed);
++                        continue;
++                    }
++                }
++            }
++        }
++        #endif
++
+         GC_EXIT();
+         // nothing found!
+         if (collected) {
+             #if MICROPY_GC_SPLIT_HEAP_AUTO
+-            if (!added && gc_try_add_heap(n_bytes)) {
++            if (!added && gc_try_add_heap(n_bytes + (frame ? padding : 0))) {
+                 added = true;
+                 continue;
+             }
+@@ -940,7 +985,7 @@
+     // for a single free block, which guarantees that there are no free blocks
+     // before this one.  Also, whenever we free or shink a block we must check
+     // if this index needs adjusting (see gc_realloc and gc_free).
+-    if (n_free == 1) {
++    if (n_free == 1 && alignment <= BYTES_PER_BLOCK) {
+         #if MICROPY_GC_SPLIT_HEAP
+         MP_STATE_MEM(gc_last_free_area) = area;
+         #endif
+@@ -1001,6 +1046,17 @@
+     return ret_ptr;
+ }
+
++void *gc_alloc(size_t n_bytes, unsigned int alloc_flags) {
++    return gc_alloc_core(n_bytes, alloc_flags, BYTES_PER_BLOCK, false);
++}
++
++void *gc_alloc_esp_vision_frame(size_t n_bytes, size_t alignment) {
++    if (!alignment || (alignment & (alignment - 1))) {
++        return NULL;
++    }
++    return gc_alloc_core(n_bytes, 0, MAX(alignment, BYTES_PER_BLOCK), true);
++}
++
+ // force the freeing of a piece of memory
+ // TODO: freeing here does not call finaliser
+ void gc_free(void *ptr) {
+--- a/py/malloc.c
++++ b/py/malloc.c
+@@ -47,6 +47,7 @@
+
+ #if MICROPY_ENABLE_GC
+ #include "py/gc.h"
++#include "py/esp_vision_frame_gc.h"
+
+ // We redirect standard alloc functions to GC heap - just for the rest of
+ // this module. In the rest of MicroPython source, system malloc can be
+@@ -96,6 +97,21 @@
+     return ptr;
+ }
+
++#if MICROPY_ENABLE_GC
++void *m_malloc_esp_vision_frame(size_t num_bytes, size_t alignment) {
++    void *ptr = gc_alloc_esp_vision_frame(num_bytes, alignment);
++    if (ptr == NULL && num_bytes != 0) {
++        m_malloc_fail(num_bytes);
++    }
++    #if MICROPY_MEM_STATS
++    MP_STATE_MEM(total_bytes_allocated) += num_bytes;
++    MP_STATE_MEM(current_bytes_allocated) += num_bytes;
++    UPDATE_PEAK();
++    #endif
++    return ptr;
++}
++#endif
++
+ void *m_malloc_maybe(size_t num_bytes) {
+     void *ptr = malloc(num_bytes);
+     #if MICROPY_MEM_STATS
+--- a/py/objarray.c
++++ b/py/objarray.c
+@@ -33,6 +33,7 @@
+ #include "py/binary.h"
+ #include "py/objstr.h"
+ #include "py/objarray.h"
++#include "py/esp_vision_frame_gc.h"
+
+ #if MICROPY_PY_ARRAY || MICROPY_PY_BUILTINS_BYTEARRAY || MICROPY_PY_BUILTINS_MEMORYVIEW
+
+@@ -50,17 +51,33 @@
+ // Note that we don't handle the case where the original buffer might change
+ // size due to a resize of the original parent object.
+
+-#if MICROPY_PY_BUILTINS_MEMORYVIEW
+ #define TYPECODE_MASK (0x7f)
++#if MICROPY_PY_BUILTINS_MEMORYVIEW
+ #define memview_offset free
+ #define memview_offset_max ((1LL << MP_OBJ_ARRAY_FREE_SIZE_BITS) - 1)
+-#else
+-// make (& TYPECODE_MASK) a null operation if memorview not enabled
+-#define TYPECODE_MASK (~(size_t)0)
+-// memview_offset should not be accessed if memoryview is not enabled,
+-// so not defined to catch errors
+ #endif
+
++// Reuse the memoryview flag bit on bytearrays, where it was unused.
++#define ARRAY_BORROWED (0x80)
++
++static bool array_is_borrowed(const mp_obj_array_t *array) {
++    #if MICROPY_PY_BUILTINS_BYTEARRAY
++    return array->base.type == &mp_type_bytearray && (array->typecode & ARRAY_BORROWED);
++    #else
++    (void)array;
++    return false;
++    #endif
++}
++
++static void array_detach(mp_obj_array_t *array, size_t extra) {
++    // The old block remains owned by the image or any remaining views.
++    byte *items = m_new(byte, array->len + extra);
++    memcpy(items, array->items, array->len);
++    array->items = items;
++    array->typecode &= TYPECODE_MASK;
++    array->free = extra;
++}
++
+ static mp_obj_t array_iterator_new(mp_obj_t array_in, mp_obj_iter_buf_t *iter_buf);
+ static mp_obj_t array_append(mp_obj_t self_in, mp_obj_t arg);
+ static mp_obj_t array_extend(mp_obj_t self_in, mp_obj_t arg_in);
+@@ -73,7 +90,7 @@
+ static void array_print(const mp_print_t *print, mp_obj_t o_in, mp_print_kind_t kind) {
+     (void)kind;
+     mp_obj_array_t *o = MP_OBJ_TO_PTR(o_in);
+-    if (o->typecode == BYTEARRAY_TYPECODE) {
++    if ((o->typecode & TYPECODE_MASK) == BYTEARRAY_TYPECODE) {
+         mp_print_str(print, "bytearray(b");
+         mp_str_print_quoted(print, o->items, o->len, true);
+     } else {
+@@ -394,6 +411,14 @@
+         || (MICROPY_PY_ARRAY && mp_obj_is_type(self_in, &mp_type_array)));
+     mp_obj_array_t *self = MP_OBJ_TO_PTR(self_in);
+
++    if (array_is_borrowed(self)) {
++        byte item;
++        mp_binary_set_val_array(self->typecode & TYPECODE_MASK, &item, 0, arg);
++        array_detach(self, 8);
++        ((byte *)self->items)[self->len++] = item;
++        self->free--;
++        return mp_const_none;
++    }
+     if (self->free == 0) {
+         size_t item_sz = mp_binary_get_size('@', self->typecode, NULL);
+         // TODO: alloc policy
+@@ -423,14 +448,17 @@
+         return mp_const_none;
+     }
+
+-    size_t sz = mp_binary_get_size('@', self->typecode, NULL);
++    size_t sz = mp_binary_get_size('@', self->typecode & TYPECODE_MASK, NULL);
+
+     // convert byte count to element count
+     size_t len = arg_bufinfo.len / sz;
+
+     // make sure we have enough room to extend
+     // TODO: alloc policy; at the moment we go conservative
+-    if (self->free < len) {
++    if (len && array_is_borrowed(self)) {
++        array_detach(self, len);
++        self->free = 0;
++    } else if (self->free < len) {
+         self->items = m_renew(byte, self->items, (self->len + self->free) * sz, (self->len + len) * sz);
+         self->free = 0;
+
+@@ -516,6 +544,10 @@
+                     dest_items += o->memview_offset * item_sz;
+                 }
+                 #endif
++                if (len_adj && array_is_borrowed(o)) {
++                    array_detach(o, len_adj > 0 ? (size_t)len_adj : 0);
++                    dest_items = o->items;
++                }
+                 if (len_adj > 0) {
+                     if ((size_t)len_adj > o->free) {
+                         // TODO: alloc policy; at the moment we go conservative
+@@ -560,7 +592,7 @@
+             } else
+             #endif
+             {
+-                res = array_new(o->typecode, slice.stop - slice.start);
++                res = array_new(o->typecode & TYPECODE_MASK, slice.stop - slice.start);
+                 memcpy(res->items, (uint8_t *)o->items + slice.start * sz, (slice.stop - slice.start) * sz);
+             }
+             return MP_OBJ_FROM_PTR(res);
+@@ -691,6 +723,13 @@
+     o->items = items;
+     return MP_OBJ_FROM_PTR(o);
+ }
++
++mp_obj_t mp_obj_new_esp_vision_bytearray(size_t n, void *items) {
++    mp_obj_t view = mp_obj_new_bytearray_by_ref(n, items);
++    mp_obj_array_t *array = MP_OBJ_TO_PTR(view);
++    array->typecode |= ARRAY_BORROWED;
++    return view;
++}
+ #endif
+
+ /******************************************************************************/

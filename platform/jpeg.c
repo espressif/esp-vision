@@ -6,6 +6,8 @@
 
 #include "jpeg.h"
 #include "jpeg_validate.h"
+#include "esp_vision_libs/image/codec.h"
+#include "esp_vision_libs/image/transform.h"
 
 #include <limits.h>
 #include <stdlib.h>
@@ -13,355 +15,288 @@
 
 #include "soc/soc_caps.h"
 
-#ifndef CMSIS_MCU_H
-#define CMSIS_MCU_H "cmsis_compiler.h"
-#endif
-
-#ifndef NO_QSTR
-#include "imlib.h"
-#endif
-
+#include "camera.h"
 #include "ev_memory.h"
+#include "evl_jpeg_decode_workspace.h"
 
 #ifndef SOC_JPEG_ENCODE_SUPPORTED
 #define SOC_JPEG_ENCODE_SUPPORTED 0
 #endif
 
-#ifndef __has_include
-#define ESP_VISION_HAS_ESP_NEW_JPEG 0
-#elif __has_include("esp_jpeg_dec.h")
-#define ESP_VISION_HAS_ESP_NEW_JPEG 1
-#define jpeg_subsampling_t esp_new_jpeg_subsampling_t
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && __has_include("esp_jpeg_dec.h")
 #include "esp_jpeg_dec.h"
-#include "esp_jpeg_enc.h"
-#undef jpeg_subsampling_t
+#define ESP_VISION_S3_CAMERA_JPEG 1
 #else
-#define ESP_VISION_HAS_ESP_NEW_JPEG 0
+#define ESP_VISION_S3_CAMERA_JPEG 0
 #endif
 
-#define ESP_VISION_HAS_NEW_JPEG_ENCODER (ESP_VISION_HAS_ESP_NEW_JPEG && !SOC_JPEG_ENCODE_SUPPORTED)
+static esp_vision_libs_context_t s_decode_context;
+static size_t s_decode_workspace;
 
-#if ESP_VISION_HAS_ESP_NEW_JPEG
-
-static esp_err_t esp_vision_jpeg_error_to_esp_err(jpeg_error_t err)
+static esp_err_t jpeg_libs_error(esp_vision_libs_status_t status)
 {
-    switch (err) {
-    case JPEG_ERR_OK:
+    switch (status) {
+    case ESP_VISION_LIBS_OK: return ESP_OK;
+    case ESP_VISION_LIBS_NO_MEMORY:
+    case ESP_VISION_LIBS_BUFFER_TOO_SMALL: return ESP_ERR_NO_MEM;
+    case ESP_VISION_LIBS_INVALID_ARGUMENT: return ESP_ERR_INVALID_ARG;
+    case ESP_VISION_LIBS_UNSUPPORTED: return ESP_ERR_NOT_SUPPORTED;
+    case ESP_VISION_LIBS_BUSY: return ESP_ERR_INVALID_STATE;
+    default: return ESP_ERR_INVALID_RESPONSE;
+    }
+}
+
+void esp_vision_jpeg_decode_deinit(void)
+{
+    if (esp_vision_camera_is_vm_task() && s_decode_context) {
+        esp_vision_libs_status_t status = esp_vision_libs_context_destroy(&s_decode_context);
+        if (status == ESP_VISION_LIBS_OK) {
+            s_decode_workspace = 0;
+        } else {
+            ESP_LOGE("esp_vision_jpeg", "Decoder cleanup failed (%d)", (int)status);
+        }
+    }
+}
+
+static esp_err_t jpeg_decode_workspace(size_t bytes)
+{
+    if (s_decode_context && s_decode_workspace >= bytes) {
         return ESP_OK;
-    case JPEG_ERR_NO_MEM:
-        return ESP_ERR_NO_MEM;
-    case JPEG_ERR_INVALID_PARAM:
-        return ESP_ERR_INVALID_ARG;
-    case JPEG_ERR_BAD_DATA:
-    case JPEG_ERR_NO_MORE_DATA:
-        return ESP_ERR_INVALID_RESPONSE;
-    case JPEG_ERR_UNSUPPORT_FMT:
-    case JPEG_ERR_UNSUPPORT_STD:
-        return ESP_ERR_NOT_SUPPORTED;
-    case JPEG_ERR_FAIL:
-    default:
-        return ESP_FAIL;
     }
-}
-
-static void esp_vision_jpeg_rgb565_to_grayscale(const uint16_t *src, uint8_t *dst, size_t pixel_count)
-{
-    for (size_t i = 0; i < pixel_count; i++) {
-        uint16_t pixel = src[i];
-        dst[i] = COLOR_RGB565_TO_GRAYSCALE(pixel);
+    if (s_decode_context) {
+        esp_vision_libs_status_t status = esp_vision_libs_context_destroy(&s_decode_context);
+        if (status != ESP_VISION_LIBS_OK) {
+            return jpeg_libs_error(status);
+        }
+        s_decode_workspace = 0;
     }
-}
-
-static esp_err_t esp_vision_jpeg_open_decoder(jpeg_dec_config_t *config,
-                                              const uint8_t *jpeg_buf,
-                                              size_t jpeg_size,
-                                              jpeg_dec_handle_t *decoder,
-                                              jpeg_dec_io_t *io,
-                                              jpeg_dec_header_info_t *info)
-{
-    *decoder = NULL;
-    jpeg_error_t jpeg_ret = jpeg_dec_open(config, decoder);
-    if (jpeg_ret != JPEG_ERR_OK) {
-        return esp_vision_jpeg_error_to_esp_err(jpeg_ret);
-    }
-
-    *io = (jpeg_dec_io_t) {
-        .inbuf = (uint8_t *)jpeg_buf,
-        .inbuf_len = (int)jpeg_size,
+    esp_vision_libs_context_config_t config = {
+        .workspace_psram_bytes = bytes,
+        .persistent_psram_limit = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
+        .persistent_internal_limit = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+        .total_peak_psram_limit = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
+        .total_peak_internal_limit = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+        .allow_psram_fallback_to_internal = true,
     };
-
-    jpeg_ret = jpeg_dec_parse_header(*decoder, io, info);
-    if (jpeg_ret != JPEG_ERR_OK) {
-        jpeg_dec_close(*decoder);
-        *decoder = NULL;
-        return esp_vision_jpeg_error_to_esp_err(jpeg_ret);
+    esp_vision_libs_status_t status = esp_vision_libs_context_create(&config, &s_decode_context);
+    if (status == ESP_VISION_LIBS_OK) {
+        s_decode_workspace = bytes;
     }
-
-    return ESP_OK;
+    return jpeg_libs_error(status);
 }
 
-#if ESP_VISION_HAS_NEW_JPEG_ENCODER
-
-typedef struct {
-    uint8_t *input_buf;
-    size_t input_buf_size;
-    uint8_t *jpeg_buf;
-    size_t jpeg_buf_size;
-} esp_vision_new_jpeg_context_t;
-
-static esp_vision_new_jpeg_context_t s_new_jpeg;
-
-static size_t esp_vision_new_jpeg_capacity(size_t raw_size)
+#if ESP_VISION_S3_CAMERA_JPEG
+static esp_err_t s3_camera_jpeg_error(jpeg_error_t status)
 {
-    size_t capacity = raw_size + (raw_size / 2) + 4096;
-    return (capacity < 16384) ? 16384 : capacity;
-}
-
-static void esp_vision_new_jpeg_free_buffers(void)
-{
-    if (s_new_jpeg.input_buf != NULL) {
-        jpeg_free_align(s_new_jpeg.input_buf);
-        s_new_jpeg.input_buf = NULL;
-    }
-    if (s_new_jpeg.jpeg_buf != NULL) {
-        free(s_new_jpeg.jpeg_buf);
-        s_new_jpeg.jpeg_buf = NULL;
-    }
-    s_new_jpeg.input_buf_size = 0;
-    s_new_jpeg.jpeg_buf_size = 0;
-}
-
-static esp_err_t esp_vision_new_jpeg_ensure_buffers(size_t raw_size)
-{
-    if (raw_size == 0) {
-        return ESP_ERR_INVALID_SIZE;
-    }
-
-    if (s_new_jpeg.input_buf_size < raw_size) {
-        if (s_new_jpeg.input_buf != NULL) {
-            jpeg_free_align(s_new_jpeg.input_buf);
-            s_new_jpeg.input_buf = NULL;
-            s_new_jpeg.input_buf_size = 0;
-        }
-
-        s_new_jpeg.input_buf = jpeg_calloc_align(raw_size, 16);
-        if (s_new_jpeg.input_buf == NULL) {
-            return ESP_ERR_NO_MEM;
-        }
-        s_new_jpeg.input_buf_size = raw_size;
-    }
-
-    size_t jpeg_capacity = esp_vision_new_jpeg_capacity(raw_size);
-    if (s_new_jpeg.jpeg_buf_size < jpeg_capacity) {
-        if (s_new_jpeg.jpeg_buf != NULL) {
-            free(s_new_jpeg.jpeg_buf);
-            s_new_jpeg.jpeg_buf = NULL;
-            s_new_jpeg.jpeg_buf_size = 0;
-        }
-
-        s_new_jpeg.jpeg_buf = esp_vision_memory_malloc(jpeg_capacity, MALLOC_CAP_8BIT);
-        if (s_new_jpeg.jpeg_buf == NULL) {
-            return ESP_ERR_NO_MEM;
-        }
-        s_new_jpeg.jpeg_buf_size = jpeg_capacity;
-    }
-
-    return ESP_OK;
-}
-
-static esp_err_t esp_vision_new_jpeg_image_format(const image_t *img,
-                                                  size_t *raw_size,
-                                                  jpeg_pixel_format_t *src_type,
-                                                  esp_new_jpeg_subsampling_t *subsampling)
-{
-    if ((img == NULL) || (img->pixels == NULL) || (img->w <= 0) || (img->h <= 0)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    switch (img->pixfmt) {
-    case PIXFORMAT_GRAYSCALE:
-        *raw_size = (size_t)img->w * (size_t)img->h;
-        *src_type = JPEG_PIXEL_FORMAT_GRAY;
-        *subsampling = JPEG_SUBSAMPLE_GRAY;
-        return ESP_OK;
-    case PIXFORMAT_RGB565:
-        *raw_size = (size_t)img->w * (size_t)img->h * sizeof(uint16_t);
-        *src_type = JPEG_PIXEL_FORMAT_RGB565_LE;
-        *subsampling = JPEG_SUBSAMPLE_420;
-        return ESP_OK;
-    default:
-        return ESP_ERR_NOT_SUPPORTED;
+    switch (status) {
+    case JPEG_ERR_OK: return ESP_OK;
+    case JPEG_ERR_NO_MEM: return ESP_ERR_NO_MEM;
+    case JPEG_ERR_UNSUPPORT_FMT:
+    case JPEG_ERR_UNSUPPORT_STD: return ESP_ERR_NOT_SUPPORTED;
+    default: return ESP_ERR_INVALID_RESPONSE;
     }
 }
 
-static esp_err_t esp_vision_new_jpeg_encode(const image_t *img, int quality, uint8_t **jpeg_buf, size_t *jpeg_size)
+static esp_err_t s3_camera_jpeg_decode(esp_vision_libs_bytes_view_t encoded,
+                                       esp_vision_libs_image_buffer_t *dst)
 {
-    if (jpeg_buf != NULL) {
-        *jpeg_buf = NULL;
-    }
-    if (jpeg_size != NULL) {
-        *jpeg_size = 0;
-    }
-    size_t raw_size = 0;
-    jpeg_pixel_format_t src_type = JPEG_PIXEL_FORMAT_RGB565_LE;
-    esp_new_jpeg_subsampling_t subsampling = JPEG_SUBSAMPLE_420;
-    esp_err_t ret = esp_vision_new_jpeg_image_format(img, &raw_size, &src_type, &subsampling);
-    if (ret != ESP_OK) {
-        return ret;
-    }
-    if ((raw_size > INT_MAX) || (esp_vision_new_jpeg_capacity(raw_size) > INT_MAX)) {
-        return ESP_ERR_INVALID_SIZE;
-    }
-
-    ret = esp_vision_new_jpeg_ensure_buffers(raw_size);
-    if (ret != ESP_OK) {
-        return ret;
-    }
-    memcpy(s_new_jpeg.input_buf, img->pixels, raw_size);
-
-    jpeg_enc_config_t config = DEFAULT_JPEG_ENC_CONFIG();
-    config.width = img->w;
-    config.height = img->h;
-    config.src_type = src_type;
-    config.subsampling = subsampling;
-    config.quality = (uint8_t)quality;
-    config.rotate = JPEG_ROTATE_0D;
-    config.task_enable = false;
-
-    jpeg_enc_handle_t encoder = NULL;
-    jpeg_error_t jpeg_ret = jpeg_enc_open(&config, &encoder);
-    if (jpeg_ret != JPEG_ERR_OK) {
-        return esp_vision_jpeg_error_to_esp_err(jpeg_ret);
-    }
-
-    int out_size = 0;
-    jpeg_ret = jpeg_enc_process(encoder,
-                                s_new_jpeg.input_buf,
-                                (int)raw_size,
-                                s_new_jpeg.jpeg_buf,
-                                (int)s_new_jpeg.jpeg_buf_size,
-                                &out_size);
-    jpeg_enc_close(encoder);
-    if (jpeg_ret != JPEG_ERR_OK) {
-        return esp_vision_jpeg_error_to_esp_err(jpeg_ret);
-    }
-
-    if ((out_size <= 0) || ((size_t)out_size > s_new_jpeg.jpeg_buf_size)) {
-        return ESP_ERR_INVALID_SIZE;
-    }
-    if (!esp_vision_jpeg_validate(s_new_jpeg.jpeg_buf, (size_t)out_size, (uint32_t)img->w, (uint32_t)img->h)) {
-        return ESP_ERR_INVALID_RESPONSE;
-    }
-    *jpeg_buf = s_new_jpeg.jpeg_buf;
-    *jpeg_size = (size_t)out_size;
-    return ESP_OK;
-}
-
-#endif
-
-#endif
-
-esp_err_t esp_vision_jpeg_decode(const uint8_t *jpeg_buf, size_t jpeg_size, image_t *dst)
-{
-#if ESP_VISION_HAS_ESP_NEW_JPEG
-    if ((jpeg_buf == NULL) || (jpeg_size == 0) || (jpeg_size > INT_MAX) ||
-            (dst == NULL) || (dst->pixels == NULL) || (dst->w <= 0) || (dst->h <= 0)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    if ((dst->pixfmt != PIXFORMAT_RGB565) && (dst->pixfmt != PIXFORMAT_GRAYSCALE)) {
+    const bool gray = dst->format == ESP_VISION_LIBS_GRAY8;
+    const size_t rgb_stride = dst->width * 2U;
+    const size_t dst_stride = gray ? dst->width : rgb_stride;
+    const bool direct = !gray && ((uintptr_t)dst->data & 15U) == 0;
+    if ((dst->width & 7U) || (dst->height & 7U) || dst->stride_bytes != dst_stride ||
+            dst->height > dst->capacity_bytes / dst_stride || encoded.size_bytes > INT_MAX) {
         return ESP_ERR_NOT_SUPPORTED;
     }
 
     jpeg_dec_config_t config = DEFAULT_JPEG_DEC_CONFIG();
     config.output_type = JPEG_PIXEL_FORMAT_RGB565_LE;
+    config.block_enable = !direct;
     jpeg_dec_handle_t decoder = NULL;
-    jpeg_dec_io_t io = {};
-    jpeg_dec_header_info_t info = {};
-    uint8_t *decode_buf = NULL;
-
-    esp_err_t ret = esp_vision_jpeg_open_decoder(&config, jpeg_buf, jpeg_size, &decoder, &io, &info);
-    if (ret != ESP_OK) {
-        goto exit;
+    esp_err_t result = s3_camera_jpeg_error(jpeg_dec_open(&config, &decoder));
+    if (result != ESP_OK) {
+        return result;
     }
 
-    bool scaled = ((info.width != (uint16_t)dst->w) || (info.height != (uint16_t)dst->h));
-    if ((dst->w > info.width) || (dst->h > info.height) ||
-            (scaled && (((dst->w % 8) != 0) || ((dst->h % 8) != 0)))) {
-        ret = ESP_ERR_INVALID_SIZE;
-        goto exit;
+    jpeg_dec_io_t io = {.inbuf = (uint8_t *)encoded.data, .inbuf_len = (int)encoded.size_bytes};
+    jpeg_dec_header_info_t header = {0};
+    int output_bytes = 0;
+    void *block = NULL;
+    result = s3_camera_jpeg_error(jpeg_dec_parse_header(decoder, &io, &header));
+    if (result != ESP_OK) {
+        goto done;
+    }
+    if (header.width != dst->width || header.height != dst->height) {
+        result = ESP_ERR_INVALID_RESPONSE;
+        goto done;
+    }
+    result = s3_camera_jpeg_error(jpeg_dec_get_outbuf_len(decoder, &output_bytes));
+    if (result != ESP_OK) {
+        goto done;
+    }
+    if (direct) {
+        if (output_bytes <= 0 || (size_t)output_bytes != dst_stride * dst->height) {
+            result = ESP_ERR_NOT_SUPPORTED;
+            goto done;
+        }
+        io.outbuf = dst->data;
+        result = s3_camera_jpeg_error(jpeg_dec_process(decoder, &io));
+        if (result == ESP_OK && io.out_size != output_bytes) {
+            result = ESP_ERR_INVALID_RESPONSE;
+        }
+        goto done;
     }
 
-    if (scaled) {
-        jpeg_dec_close(decoder);
-        decoder = NULL;
+    int blocks = 0;
+    result = s3_camera_jpeg_error(jpeg_dec_get_process_count(decoder, &blocks));
+    if (result != ESP_OK) {
+        goto done;
+    }
+    if (blocks <= 0 || (uint32_t)blocks > dst->height || output_bytes <= 0 ||
+            (size_t)output_bytes > rgb_stride * 16U) {
+        result = ESP_ERR_NOT_SUPPORTED;
+        goto done;
+    }
+    block = jpeg_calloc_align((size_t)output_bytes, 16);
+    if (!block) {
+        result = ESP_ERR_NO_MEM;
+        goto done;
+    }
+    io.outbuf = block;
+    const esp_vision_libs_transform_config_t convert_gray = {
+        .x_scale = 1, .y_scale = 1, .interpolation = ESP_VISION_LIBS_NEAREST,
+        .aspect = ESP_VISION_LIBS_ASPECT_EXPLICIT, .rgb_channel = -1, .alpha = 255, .black_background = true,
+    };
+    size_t y = 0;
+    for (int i = 0; i < blocks; ++i) {
+        result = s3_camera_jpeg_error(jpeg_dec_process(decoder, &io));
+        if (result != ESP_OK) {
+            goto done;
+        }
+        size_t bytes = (size_t)io.out_size;
+        size_t rows = bytes / rgb_stride;
+        if (!rows || rows > dst->height - y || bytes > (size_t)output_bytes || bytes % rgb_stride) {
+            result = ESP_ERR_INVALID_RESPONSE;
+            goto done;
+        }
+        uint8_t *pixels = (uint8_t *)dst->data + y * dst_stride;
+        if (gray) {
+            // Use the same RGB565-to-gray pixel contract as the released camera.
+            const esp_vision_libs_image_view_t source = {
+                block, bytes, dst->width, rows, rgb_stride, ESP_VISION_LIBS_RGB565_LE,
+            };
+            esp_vision_libs_image_buffer_t target = {
+                pixels, rows * dst_stride, dst->width, rows, dst_stride, ESP_VISION_LIBS_GRAY8,
+            };
+            result = jpeg_libs_error(esp_vision_libs_image_transform(NULL, &source, NULL, &convert_gray, &target));
+            if (result != ESP_OK) {
+                goto done;
+            }
+        } else {
+            memcpy(pixels, block, bytes);
+        }
+        y += rows;
+    }
+    if (y != dst->height) {
+        result = ESP_ERR_INVALID_RESPONSE;
+    }
 
-        config.scale.width = (uint16_t)dst->w;
-        config.scale.height = (uint16_t)dst->h;
-        ret = esp_vision_jpeg_open_decoder(&config, jpeg_buf, jpeg_size, &decoder, &io, &info);
-        if (ret != ESP_OK) {
-            goto exit;
+done:
+    if (block) {
+        jpeg_free_align(block);
+    }
+    jpeg_dec_close(decoder);
+    return result;
+}
+#endif
+
+esp_err_t esp_vision_jpeg_decode(esp_vision_libs_bytes_view_t encoded, esp_vision_libs_image_buffer_t *dst)
+{
+    if (!esp_vision_camera_is_vm_task()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!dst || !dst->data || !dst->width || !dst->height ||
+            (dst->format != ESP_VISION_LIBS_GRAY8 && dst->format != ESP_VISION_LIBS_RGB565_LE)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_vision_libs_encoded_info_t info;
+    esp_vision_libs_status_t status = esp_vision_libs_image_probe(encoded, &info);
+    if (status != ESP_VISION_LIBS_OK || info.codec != ESP_VISION_LIBS_CODEC_JPEG) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    bool scaled = info.width != dst->width || info.height != dst->height;
+    if (dst->width > info.width || dst->height > info.height ||
+            (scaled && ((dst->width % 8) || (dst->height % 8)))) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+#if ESP_VISION_S3_CAMERA_JPEG
+    if (!scaled && info.decoded_format == ESP_VISION_LIBS_RGB565_LE &&
+            esp_vision_camera_is_private_decode_target(dst->data)) {
+        if (!esp_vision_jpeg_validate(encoded.data, encoded.size_bytes, info.width, info.height)) {
+            return ESP_ERR_INVALID_RESPONSE;
+        }
+        // Camera buffers are published only after a successful decode. The RGB
+        // decoder can write them directly when aligned; gray needs one MCU row.
+        esp_err_t native = s3_camera_jpeg_decode(encoded, dst);
+        if (native != ESP_ERR_NOT_SUPPORTED) {
+            return native;
         }
     }
-
-    int outbuf_len = 0;
-    jpeg_error_t jpeg_ret = jpeg_dec_get_outbuf_len(decoder, &outbuf_len);
-    if (jpeg_ret != JPEG_ERR_OK) {
-        ret = esp_vision_jpeg_error_to_esp_err(jpeg_ret);
-        goto exit;
-    }
-
-    size_t pixel_count = (size_t)dst->w * (size_t)dst->h;
-    size_t rgb565_size = pixel_count * sizeof(uint16_t);
-    if ((outbuf_len < 0) || ((size_t)outbuf_len < rgb565_size)) {
-        ret = ESP_ERR_INVALID_SIZE;
-        goto exit;
-    }
-
-    decode_buf = jpeg_calloc_align((size_t)outbuf_len, 16);
-    if (decode_buf == NULL) {
-        ret = ESP_ERR_NO_MEM;
-        goto exit;
-    }
-
-    io.outbuf = decode_buf;
-    jpeg_ret = jpeg_dec_process(decoder, &io);
-    if (jpeg_ret != JPEG_ERR_OK) {
-        ret = esp_vision_jpeg_error_to_esp_err(jpeg_ret);
-        goto exit;
-    }
-
-    if (dst->pixfmt == PIXFORMAT_RGB565) {
-        memcpy(dst->pixels, decode_buf, rgb565_size);
-    } else {
-        esp_vision_jpeg_rgb565_to_grayscale((const uint16_t *)decode_buf, dst->pixels, pixel_count);
-    }
-
-exit:
-    if (decode_buf != NULL) {
-        jpeg_free_align(decode_buf);
-    }
-    if (decoder != NULL) {
-        jpeg_dec_close(decoder);
-    }
-    return ret;
-#else
-    (void)jpeg_buf;
-    (void)jpeg_size;
-    (void)dst;
-    return ESP_ERR_NOT_SUPPORTED;
 #endif
+    const size_t pixel_bytes = dst->format == ESP_VISION_LIBS_RGB565_LE ? 2 : 1;
+    if (info.width > SIZE_MAX / pixel_bytes / info.height) {
+        return ESP_ERR_NO_MEM;
+    }
+    const size_t stride = (size_t)info.width * pixel_bytes;
+    const size_t capacity = stride * info.height;
+    size_t workspace_bytes;
+    if (!evl_jpeg_decode_workspace_bound(capacity, &workspace_bytes)) {
+        return ESP_ERR_NO_MEM;
+    }
+    esp_err_t ret = jpeg_decode_workspace(workspace_bytes);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    esp_vision_libs_decode_config_t config = {.codec = ESP_VISION_LIBS_CODEC_JPEG};
+    if (!scaled) {
+        return jpeg_libs_error(esp_vision_libs_image_decode(s_decode_context, encoded, &config, dst));
+    }
+
+    esp_vision_libs_image_buffer_t decoded = {
+        esp_vision_memory_malloc(capacity, MALLOC_CAP_8BIT), capacity, info.width, info.height, stride, dst->format
+    };
+    if (!decoded.data) {
+        return ESP_ERR_NO_MEM;
+    }
+    status = esp_vision_libs_image_decode(s_decode_context, encoded, &config, &decoded);
+    if (status == ESP_VISION_LIBS_OK) {
+        esp_vision_libs_image_view_t source;
+        status = esp_vision_libs_image_buffer_as_view(&decoded, capacity, &source);
+        esp_vision_libs_resize_config_t resize = {.interpolation = ESP_VISION_LIBS_NEAREST};
+        if (status == ESP_VISION_LIBS_OK) {
+            status = esp_vision_libs_image_resize(s_decode_context, &source, NULL, &resize, dst);
+        }
+    }
+    free(decoded.data);
+    return jpeg_libs_error(status);
 }
 
 #if SOC_JPEG_ENCODE_SUPPORTED
 
-#include "camera.h"
+#define ESP_VISION_JPEG_CPU_MAX_OUTPUT (1024UL * 1024UL)
 #include "driver/jpeg_encode.h"
 #include "esp_cache.h"
 #include "esp_log.h"
+#include "esp_memory_utils.h"
 #include "esp_private/esp_cache_private.h"
 
 #define ESP_VISION_JPEG_TIMEOUT_MS (200)
+// JPEG's 2D-DMA descriptors have 14-bit picture dimensions and 28-bit output length.
+#define ESP_VISION_JPEG_DMA_MAX_DIMENSION ((1U << 14) - 1)
+#define ESP_VISION_JPEG_DMA_MAX_OUTPUT ((1U << 28) - 1)
 
 typedef struct {
     jpeg_encoder_handle_t encoder;
@@ -398,7 +333,7 @@ static void esp_vision_jpeg_free_buffers(void)
     s_jpeg.jpeg_buf_size = 0;
 }
 
-void esp_vision_jpeg_deinit(void)
+void esp_vision_jpeg_encode_deinit(void)
 {
     s_jpeg_hw_unavailable = false;
     if (s_jpeg.encoder != NULL) {
@@ -484,57 +419,86 @@ static esp_err_t esp_vision_jpeg_ensure_buffers(size_t raw_size)
     return ESP_OK;
 }
 
-static esp_err_t esp_vision_jpeg_image_format(const image_t *img,
+static esp_err_t esp_vision_jpeg_image_format(const esp_vision_libs_image_view_t *source,
                                               size_t *raw_size,
                                               jpeg_enc_input_format_t *src_type,
                                               jpeg_down_sampling_type_t *sub_sample)
 {
-    if ((img == NULL) || (img->pixels == NULL) || (img->w <= 0) || (img->h <= 0)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    switch (img->pixfmt) {
-    case PIXFORMAT_GRAYSCALE:
-        *raw_size = (size_t)img->w * (size_t)img->h;
+    size_t bpp;
+    switch (source->format) {
+    case ESP_VISION_LIBS_GRAY8:
+        bpp = 1;
         *src_type = JPEG_ENCODE_IN_FORMAT_GRAY;
         *sub_sample = JPEG_DOWN_SAMPLING_GRAY;
-        return ESP_OK;
-    case PIXFORMAT_RGB565:
-        *raw_size = (size_t)img->w * (size_t)img->h * sizeof(uint16_t);
+        break;
+    case ESP_VISION_LIBS_RGB565_LE:
+        bpp = sizeof(uint16_t);
         *src_type = JPEG_ENCODE_IN_FORMAT_RGB565;
         *sub_sample = JPEG_DOWN_SAMPLING_YUV422;
-        return ESP_OK;
+        break;
     default:
         return ESP_ERR_NOT_SUPPORTED;
     }
+    if (source->width > SIZE_MAX / bpp) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    size_t stride = (size_t)source->width * bpp;
+    if (source->stride_bytes != stride || stride > UINT32_MAX / source->height ||
+            source->size_bytes < stride * source->height) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    *raw_size = stride * source->height;
+    return ESP_OK;
 }
 
-static esp_err_t esp_vision_jpeg_encode_cpu(const image_t *img, int quality,
+static esp_err_t esp_vision_jpeg_process(const jpeg_encode_cfg_t *config, const uint8_t *pixels,
+                                         size_t raw_size, uint8_t *output, size_t capacity, size_t *jpeg_size)
+{
+    // Release every owned output cache line before IDF writes its separate,
+    // cache-aligned header and starts payload DMA. Otherwise a dirty line can
+    // overwrite newly encoded data before IDF's final M2C invalidation.
+    // IDF writes back the borrowed input span before DMA reads it.
+    esp_err_t ret = esp_cache_msync(output, capacity,
+                                    ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
+    if (ret != ESP_OK) {
+        ESP_LOGW("esp_vision_jpeg", "Output cache handoff failed: ret=%d", ret);
+        return ret;
+    }
+
+    uint32_t out_size = 0;
+    ret = jpeg_encoder_process(s_jpeg.encoder, config, pixels, (uint32_t)raw_size,
+                               output, (uint32_t)capacity, &out_size);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    if (!out_size || out_size > capacity) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (!esp_vision_jpeg_validate(output, out_size, config->width, config->height)) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    *jpeg_size = out_size;
+    return ESP_OK;
+}
+
+static esp_err_t esp_vision_jpeg_encode_cpu(const esp_vision_libs_image_view_t *source, int quality,
                                             uint8_t **jpeg_buf, size_t *jpeg_size)
 {
-#if OMV_JPEG_CODEC_ENABLE != 0
-    (void)img;
-    (void)quality;
-    (void)jpeg_buf;
-    (void)jpeg_size;
-    return ESP_ERR_NO_MEM;
-#else
-    // imlib's quantizer tables are shared. Keep this non-reentrant CPU path on
-    // the VM task, with a caller-owned fixed output and realloc disabled: this
-    // avoids fb_alloc, MicroPython allocation/NLR and any DMA transaction.
+    // The platform owns this shared output cache and restricts its use to the
+    // VM task. Libs synchronously encodes into the caller-owned fixed buffer.
     if (!esp_vision_camera_is_vm_task()) {
         ESP_LOGW("esp_vision_jpeg", "CPU fallback failed: stage=vm capacity=0 largest=%zu free=%zu",
                  heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), heap_caps_get_free_size(MALLOC_CAP_8BIT));
         return ESP_ERR_NO_MEM;
     }
     esp_vision_jpeg_free_buffers();
-    // JPEG_MAX_ALLOC_SIZE is an upper bound, not a minimum allocation. Leave
+    // ESP_VISION_JPEG_CPU_MAX_OUTPUT is an upper bound, not a minimum allocation. Leave
     // room for allocator metadata/rounding within the largest native block;
     // total free bytes (and gc.mem_free) do not establish contiguous capacity.
     size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
     size_t capacity = (largest > 64) ? largest - 64 : 0;
-    if (capacity > JPEG_MAX_ALLOC_SIZE) {
-        capacity = JPEG_MAX_ALLOC_SIZE;
+    if (capacity > ESP_VISION_JPEG_CPU_MAX_OUTPUT) {
+        capacity = ESP_VISION_JPEG_CPU_MAX_OUTPUT;
     }
     if (capacity < 1024) {
         ESP_LOGW("esp_vision_jpeg", "CPU fallback failed: stage=capacity capacity=%zu largest=%zu free=%zu",
@@ -547,26 +511,37 @@ static esp_err_t esp_vision_jpeg_encode_cpu(const image_t *img, int quality,
                  capacity, heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), heap_caps_get_free_size(MALLOC_CAP_8BIT));
         return ESP_ERR_NO_MEM;
     }
-    image_t source = *img;
-    image_t encoded = {
-        .w = img->w,
-        .h = img->h,
-        .pixfmt = PIXFORMAT_JPEG,
-        .size = capacity,
-        .data = scratch,
-    };
-    // Keep the hardware path's color sampling if low memory selects software.
-    bool overflow = jpeg_compress(&source, &encoded, quality, false, JPEG_SUBSAMPLING_422);
+    // Match the preview hardware path's sampling when falling back to software.
+    esp_vision_libs_bytes_buffer_t encoded = {.data = scratch, .capacity_bytes = capacity};
+    esp_vision_libs_status_t status = esp_vision_libs_jpeg_encode_into(source, quality,
+                                                                       ESP_VISION_LIBS_JPEG_422, &encoded);
     esp_err_t ret = ESP_OK;
     const char *stage = "done";
-    if (overflow) {
-        ret = ESP_ERR_NO_MEM;
+    if (status != ESP_VISION_LIBS_OK) {
+        switch (status) {
+        case ESP_VISION_LIBS_BUFFER_TOO_SMALL:
+        case ESP_VISION_LIBS_NO_MEMORY:
+            ret = ESP_ERR_NO_MEM;
+            break;
+        case ESP_VISION_LIBS_BUSY:
+            ret = ESP_ERR_INVALID_STATE;
+            break;
+        case ESP_VISION_LIBS_INVALID_ARGUMENT:
+            ret = ESP_ERR_INVALID_ARG;
+            break;
+        case ESP_VISION_LIBS_UNSUPPORTED:
+            ret = ESP_ERR_NOT_SUPPORTED;
+            break;
+        default:
+            ret = ESP_ERR_INVALID_RESPONSE;
+            break;
+        }
         stage = "compress";
-    } else if ((encoded.data != scratch) || (encoded.size == 0) ||
-               (encoded.size > capacity)) {
+    } else if ((encoded.data != scratch) || (encoded.size_bytes == 0) ||
+               (encoded.size_bytes > capacity)) {
         ret = ESP_ERR_INVALID_SIZE;
         stage = "codec_size";
-    } else if (!esp_vision_jpeg_validate(scratch, encoded.size, (uint32_t)img->w, (uint32_t)img->h)) {
+    } else if (!esp_vision_jpeg_validate(scratch, encoded.size_bytes, (uint32_t)source->width, (uint32_t)source->height)) {
         ret = ESP_ERR_INVALID_RESPONSE;
         stage = "validate";
     } else {
@@ -574,16 +549,16 @@ static esp_err_t esp_vision_jpeg_encode_cpu(const image_t *img, int quality,
         // scratch occupies the largest native block can fail even for a tiny
         // JPEG. Realloc may move and lose DMA alignment, so keep this CPU-only
         // cache separate from hardware buffers and never reuse it for DMA.
-        uint8_t *compressed = esp_vision_memory_realloc(scratch, encoded.size, MALLOC_CAP_8BIT);
+        uint8_t *compressed = esp_vision_memory_realloc(scratch, encoded.size_bytes, MALLOC_CAP_8BIT);
         if (compressed == NULL) {
             ret = ESP_ERR_NO_MEM;
             stage = "shrink";
         } else {
             s_jpeg.cpu_buf = compressed;
-            s_jpeg.cpu_buf_size = encoded.size;
+            s_jpeg.cpu_buf_size = encoded.size_bytes;
             scratch = NULL;
             *jpeg_buf = s_jpeg.cpu_buf;
-            *jpeg_size = encoded.size;
+            *jpeg_size = encoded.size_bytes;
         }
     }
     free(scratch);
@@ -592,13 +567,12 @@ static esp_err_t esp_vision_jpeg_encode_cpu(const image_t *img, int quality,
                  stage, capacity, largest, heap_caps_get_free_size(MALLOC_CAP_8BIT), (int)ret);
     } else {
         ESP_LOGD("esp_vision_jpeg", "CPU fallback: capacity=%zu jpeg=%zu largest=%zu",
-                 capacity, (size_t)encoded.size, largest);
+                 capacity, (size_t)encoded.size_bytes, largest);
     }
     return ret;
-#endif
 }
 
-esp_err_t esp_vision_jpeg_encode(const image_t *img, int quality, uint8_t **jpeg_buf, size_t *jpeg_size)
+esp_err_t esp_vision_jpeg_encode(const esp_vision_libs_image_view_t *source, int quality, uint8_t **jpeg_buf, size_t *jpeg_size)
 {
     if (jpeg_buf != NULL) {
         *jpeg_buf = NULL;
@@ -610,26 +584,15 @@ esp_err_t esp_vision_jpeg_encode(const image_t *img, int quality, uint8_t **jpeg
         return ESP_ERR_INVALID_ARG;
     }
 
-    if ((img == NULL) || (img->pixels == NULL) || (img->w <= 0) || (img->h <= 0) ||
-            (quality < 1) || (quality > 100)) {
+    if (!source || !source->data || !source->width || !source->height) {
         return ESP_ERR_INVALID_ARG;
-    }
-    // This is a borrowed view. Asynchronous consumers copy it before returning
-    // to the producer; malformed or partial JPEGs never enter any output queue.
-    if (img->pixfmt == PIXFORMAT_JPEG) {
-        if (!esp_vision_jpeg_validate(img->pixels, img->size, (uint32_t)img->w, (uint32_t)img->h)) {
-            return ESP_ERR_INVALID_RESPONSE;
-        }
-        *jpeg_buf = img->pixels;
-        *jpeg_size = img->size;
-        return ESP_OK;
     }
 
     size_t raw_size = 0;
     jpeg_enc_input_format_t src_type = JPEG_ENCODE_IN_FORMAT_RGB565;
     jpeg_down_sampling_type_t sub_sample = JPEG_DOWN_SAMPLING_YUV422;
 
-    esp_err_t ret = esp_vision_jpeg_image_format(img, &raw_size, &src_type, &sub_sample);
+    esp_err_t ret = esp_vision_jpeg_image_format(source, &raw_size, &src_type, &sub_sample);
     if (ret != ESP_OK) {
         return ret;
     }
@@ -645,109 +608,228 @@ esp_err_t esp_vision_jpeg_encode(const image_t *img, int quality, uint8_t **jpeg
                 s_jpeg.encoder = NULL;
             }
             s_jpeg_hw_unavailable = true;
-            return esp_vision_jpeg_encode_cpu(img, quality, jpeg_buf, jpeg_size);
+            return esp_vision_jpeg_encode_cpu(source, quality, jpeg_buf, jpeg_size);
         }
         return ret;
     }
     ret = esp_vision_jpeg_ensure_buffers(raw_size);
     if (ret != ESP_OK) {
         if (ret == ESP_ERR_NO_MEM) {
-            return esp_vision_jpeg_encode_cpu(img, quality, jpeg_buf, jpeg_size);
+            return esp_vision_jpeg_encode_cpu(source, quality, jpeg_buf, jpeg_size);
         }
         return ret;
     }
 
-    memcpy(s_jpeg.input_buf, img->pixels, raw_size);
+    memcpy(s_jpeg.input_buf, source->data, raw_size);
 
     jpeg_encode_cfg_t encode_config = {
-        .height = (uint32_t)img->h,
-        .width = (uint32_t)img->w,
+        .height = (uint32_t)source->height,
+        .width = (uint32_t)source->width,
         .src_type = src_type,
         .sub_sample = sub_sample,
         .image_quality = quality,
     };
 
-    // jpeg_alloc_encoder_mem() zeroes the aligned output in the CPU cache.
-    // Release every owned output cache line before IDF writes its separate,
-    // cache-aligned header and starts payload DMA. Otherwise a dirty line can
-    // be evicted over newly encoded data before IDF's final M2C invalidation.
-    // Never write back this buffer after DMA has started.
-    ret = esp_cache_msync(s_jpeg.jpeg_buf, s_jpeg.jpeg_buf_size,
-                          ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
-    if (ret != ESP_OK) {
-        ESP_LOGW("esp_vision_jpeg", "Output cache handoff failed: ret=%d", ret);
-        return ret;
+    ret = esp_vision_jpeg_process(&encode_config, s_jpeg.input_buf, raw_size, s_jpeg.jpeg_buf,
+                                  s_jpeg.jpeg_buf_size, jpeg_size);
+    if (ret == ESP_OK) {
+        *jpeg_buf = s_jpeg.jpeg_buf;
     }
-
-    uint32_t out_size = 0;
-    ret = jpeg_encoder_process(s_jpeg.encoder,
-                               &encode_config,
-                               s_jpeg.input_buf,
-                               (uint32_t)raw_size,
-                               s_jpeg.jpeg_buf,
-                               (uint32_t)s_jpeg.jpeg_buf_size,
-                               &out_size);
-    if (ret != ESP_OK) {
-        return ret;
-    }
-
-    if ((out_size == 0) || (out_size > s_jpeg.jpeg_buf_size)) {
-        return ESP_ERR_INVALID_SIZE;
-    }
-    if (!esp_vision_jpeg_validate(s_jpeg.jpeg_buf, out_size, (uint32_t)img->w, (uint32_t)img->h)) {
-        return ESP_ERR_INVALID_RESPONSE;
-    }
-    *jpeg_buf = s_jpeg.jpeg_buf;
-    *jpeg_size = out_size;
-    return ESP_OK;
+    return ret;
 }
 
-#else
-
-void esp_vision_jpeg_deinit(void)
+static bool esp_vision_jpeg_direct_sampling(int quality, esp_vision_libs_subsampling_t subsampling,
+                                            jpeg_down_sampling_type_t *sampling)
 {
-#if ESP_VISION_HAS_NEW_JPEG_ENCODER
-    esp_vision_new_jpeg_free_buffers();
-#endif
+    if (subsampling == ESP_VISION_LIBS_JPEG_AUTO) {
+        // Preserve the imlib JPEG API's quality-dependent chroma sampling.
+        subsampling = quality <= 35 ? ESP_VISION_LIBS_JPEG_420 :
+                      quality < 60 ? ESP_VISION_LIBS_JPEG_422 : ESP_VISION_LIBS_JPEG_444;
+    }
+    switch (subsampling) {
+    case ESP_VISION_LIBS_JPEG_444:
+        *sampling = JPEG_DOWN_SAMPLING_YUV444;
+        return true;
+    case ESP_VISION_LIBS_JPEG_422:
+        *sampling = JPEG_DOWN_SAMPLING_YUV422;
+        return true;
+    case ESP_VISION_LIBS_JPEG_420:
+        *sampling = JPEG_DOWN_SAMPLING_YUV420;
+        return true;
+    default:
+        return false;
+    }
 }
 
-esp_err_t esp_vision_jpeg_encode(const image_t *img, int quality, uint8_t **jpeg_buf, size_t *jpeg_size)
+static esp_err_t esp_vision_jpeg_encode_direct(const esp_vision_libs_image_view_t *source, int quality,
+                                               esp_vision_libs_subsampling_t subsampling,
+                                               uint8_t **jpeg_buf, size_t *jpeg_size)
 {
-    if (jpeg_buf != NULL) {
+    if (jpeg_buf) {
         *jpeg_buf = NULL;
     }
-    if (jpeg_size != NULL) {
+    if (jpeg_size) {
         *jpeg_size = 0;
     }
-    if ((jpeg_buf == NULL) || (jpeg_size == NULL)) {
+    if (!source || !source->data || !source->width || !source->height ||
+            !jpeg_buf || !jpeg_size || quality < 1 || quality > 100) {
         return ESP_ERR_INVALID_ARG;
     }
-
-    if ((img == NULL) || (img->pixels == NULL) || (img->w <= 0) || (img->h <= 0) ||
-            (quality < 1) || (quality > 100)) {
+    if (!esp_vision_camera_is_vm_task() || (uintptr_t)source->data % 16 ||
+            !esp_ptr_dma_ext_capable(source->data)) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    size_t raw_size;
+    jpeg_encode_cfg_t config = {
+        .width = source->width,
+        .height = source->height,
+        .image_quality = quality,
+    };
+    esp_err_t ret = esp_vision_jpeg_image_format(source, &raw_size, &config.src_type, &config.sub_sample);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    if (config.src_type == JPEG_ENCODE_IN_FORMAT_RGB565 &&
+            !esp_vision_jpeg_direct_sampling(quality, subsampling, &config.sub_sample)) {
         return ESP_ERR_INVALID_ARG;
     }
-    // This is a borrowed view. Asynchronous consumers copy it before returning
-    // to the producer; malformed or partial JPEGs never enter any output queue.
-    if (img->pixfmt == PIXFORMAT_JPEG) {
-        if (!esp_vision_jpeg_validate(img->pixels, img->size, (uint32_t)img->w, (uint32_t)img->h)) {
-            return ESP_ERR_INVALID_RESPONSE;
-        }
-        *jpeg_buf = img->pixels;
-        *jpeg_size = img->size;
-        return ESP_OK;
+    // RGB565 4:4:4 exceeded the release color-error limit on P4 and S31.
+    // Libs preserves the requested quality and sampling through software.
+    if (config.sub_sample == JPEG_DOWN_SAMPLING_YUV444) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    const uint32_t mcu_width =
+        (config.sub_sample == JPEG_DOWN_SAMPLING_YUV422 || config.sub_sample == JPEG_DOWN_SAMPLING_YUV420) ? 16 : 8;
+    const uint32_t mcu_height = config.sub_sample == JPEG_DOWN_SAMPLING_YUV420 ? 16 : 8;
+    // Only borrow complete MCUs so DMA stays within the producer's packed span.
+    if (config.width > ESP_VISION_JPEG_DMA_MAX_DIMENSION || config.height > ESP_VISION_JPEG_DMA_MAX_DIMENSION ||
+            config.width % mcu_width || config.height % mcu_height ||
+            raw_size > (ESP_VISION_JPEG_DMA_MAX_OUTPUT - 4096U) / 3U * 2U ||
+            !esp_ptr_dma_ext_capable((const uint8_t *)source->data + raw_size - 1)) {
+        return ESP_ERR_INVALID_SIZE;
     }
 
-#if ESP_VISION_HAS_NEW_JPEG_ENCODER
-    return esp_vision_new_jpeg_encode(img, quality, jpeg_buf, jpeg_size);
-#else
-    (void)img;
-    (void)quality;
+    ret = s_jpeg_hw_unavailable ? ESP_ERR_NO_MEM : esp_vision_jpeg_ensure_encoder();
+    if (ret != ESP_OK) {
+        return ret;
+    }
 
-    *jpeg_buf = NULL;
-    *jpeg_size = 0;
-    return ESP_ERR_NOT_SUPPORTED;
-#endif
+    // Keep this result independent of the preview cache and its lifetime.
+    const jpeg_encode_memory_alloc_cfg_t output_config = {
+        .buffer_direction = JPEG_ENC_ALLOC_OUTPUT_BUFFER,
+    };
+    size_t capacity;
+    uint8_t *output = jpeg_alloc_encoder_mem(esp_vision_jpeg_capacity(raw_size), &output_config, &capacity);
+    if (!output) {
+        return ESP_ERR_NO_MEM;
+    }
+    ret = capacity > ESP_VISION_JPEG_DMA_MAX_OUTPUT ? ESP_ERR_INVALID_SIZE :
+          esp_vision_jpeg_process(&config, source->data, raw_size, output, capacity, jpeg_size);
+    if (ret == ESP_OK) {
+        *jpeg_buf = output;
+    } else {
+        free(output);
+    }
+    return ret;
 }
 
+bool evl_port_jpeg_encode_direct(const esp_vision_libs_image_view_t *source, int quality,
+                                 esp_vision_libs_subsampling_t subsampling,
+                                 uint8_t **jpeg_buf, size_t *jpeg_size)
+{
+    return esp_vision_jpeg_encode_direct(source, quality, subsampling, jpeg_buf, jpeg_size) == ESP_OK;
+}
+
+#else
+
+static uint8_t *s_software_jpeg;
+static size_t s_software_capacity;
+
+void esp_vision_jpeg_encode_deinit(void)
+{
+    free(s_software_jpeg);
+    s_software_jpeg = NULL;
+    s_software_capacity = 0;
+}
+
+esp_err_t esp_vision_jpeg_encode(const esp_vision_libs_image_view_t *source, int quality, uint8_t **jpeg_buf, size_t *jpeg_size)
+{
+    if (jpeg_buf) {
+        *jpeg_buf = NULL;
+    }
+    if (jpeg_size) {
+        *jpeg_size = 0;
+    }
+    if (!source || !source->data || !source->width || !source->height ||
+            !jpeg_buf || !jpeg_size || quality < 1 || quality > 100) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (source->format != ESP_VISION_LIBS_GRAY8 && source->format != ESP_VISION_LIBS_RGB565_LE) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    if (source->size_bytes > (INT_MAX - 4096U) / 3 * 2) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    size_t capacity = source->size_bytes + source->size_bytes / 2 + 4096;
+    if (capacity < 16384) {
+        capacity = 16384;
+    }
+    if (s_software_capacity < capacity) {
+        uint8_t *buffer = esp_vision_memory_realloc(s_software_jpeg, capacity, MALLOC_CAP_8BIT);
+        if (!buffer) {
+            return ESP_ERR_NO_MEM;
+        }
+        s_software_jpeg = buffer; s_software_capacity = capacity;
+    }
+    esp_vision_libs_bytes_buffer_t output = {.data = s_software_jpeg, .capacity_bytes = s_software_capacity};
+    esp_vision_libs_status_t status = esp_vision_libs_jpeg_encode_into(source, quality,
+                                                                       source->format == ESP_VISION_LIBS_RGB565_LE ? ESP_VISION_LIBS_JPEG_420 : ESP_VISION_LIBS_JPEG_AUTO, &output);
+    if (status != ESP_VISION_LIBS_OK) {
+        return jpeg_libs_error(status);
+    }
+    if (output.data != s_software_jpeg || !output.size_bytes || output.size_bytes > s_software_capacity) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (!esp_vision_jpeg_validate(output.data, output.size_bytes, source->width, source->height)) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    *jpeg_buf = output.data; *jpeg_size = output.size_bytes;
+    return ESP_OK;
+}
 #endif
+
+esp_err_t esp_vision_jpeg_prepare(const esp_vision_image_source_t *source, int quality, esp_vision_libs_bytes_view_t *out)
+{
+    if (!out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *out = (esp_vision_libs_bytes_view_t) {
+        0
+    };
+    if (!source || quality < 1 || quality > 100) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (source->compressed) {
+        if (source->encoded.codec != ESP_VISION_LIBS_CODEC_JPEG) {
+            return ESP_ERR_NOT_SUPPORTED;
+        }
+        esp_vision_libs_bytes_view_t bytes = source->encoded.bytes;
+        if (!bytes.data || !source->encoded.width || !source->encoded.height) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        if (!esp_vision_jpeg_validate(bytes.data, bytes.size_bytes, source->encoded.width, source->encoded.height)) {
+            return ESP_ERR_INVALID_RESPONSE;
+        }
+        *out = bytes;
+        return ESP_OK;
+    }
+    uint8_t *data;
+    size_t size;
+    esp_err_t ret = esp_vision_jpeg_encode(&source->raw, quality, &data, &size);
+    if (ret == ESP_OK) {
+        *out = (esp_vision_libs_bytes_view_t) {
+            .data = data, .size_bytes = size
+        };
+    }
+    return ret;
+}

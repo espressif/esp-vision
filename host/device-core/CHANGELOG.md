@@ -6,6 +6,10 @@ Device Core uses independent npm versions. Unreleased entries describe the next 
 
 ### Added
 
+- Provide explicit hardware checks for Python feature outputs, ESPDet warm model reopens, and S3 JPEG and snapshot buffer handling. Warm reload can use a verified model on the device. Verify one more model load and inference run after a soft reset.
+
+- Add explicit Mosaico media-pressure acceptance with physical touch, host UVC decoding and concurrent control checks.
+
 - Add opt-in `usj_burst` and `usj_reconnect` hardware checks with USB Serial/JTAG descriptor, firmware session owner and VM continuity validation.
 
 ## 0.8.1

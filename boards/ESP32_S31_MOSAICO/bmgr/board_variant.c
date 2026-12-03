@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include "boardconfig.h"
+#include "dev_lcd_touch.h"
 #include "esp_board_manager_includes.h"
 #include "esp_check.h"
 #include "esp_efuse.h"
@@ -92,6 +93,22 @@ static esp_err_t esp_vision_mosaico_apply_lcd_pins(void)
     return ESP_OK;
 }
 
+static esp_err_t esp_vision_mosaico_apply_touch_bus(void)
+{
+    if (s_pin_map != ESP_VISION_MOSAICO_PIN_MAP_V1_0) {
+        return ESP_OK;
+    }
+    void *raw = NULL;
+    ESP_RETURN_ON_ERROR(esp_board_manager_get_device_config("lcd_touch", &raw),
+                        TAG, "get touch configuration failed");
+    ESP_RETURN_ON_FALSE(raw != NULL, ESP_ERR_INVALID_STATE, TAG,
+                        "Mosaico touch configuration is unavailable");
+
+    dev_lcd_touch_config_t touch = *(const dev_lcd_touch_config_t *)raw;
+    touch.sub_cfg.i2c.i2c_name = "i2c_master";
+    return esp_board_device_override_config("lcd_touch", &touch, sizeof(touch));
+}
+
 static esp_err_t esp_vision_mosaico_variant_prepare(void)
 {
     if (s_prepared) {
@@ -141,6 +158,8 @@ static esp_err_t esp_vision_mosaico_variant_prepare(void)
 
     ESP_RETURN_ON_ERROR(esp_vision_mosaico_apply_lcd_pins(), TAG,
                         "apply Mosaico hardware variant failed");
+    ESP_RETURN_ON_ERROR(esp_vision_mosaico_apply_touch_bus(), TAG,
+                        "apply Mosaico touch bus failed");
     s_prepared = true;
     if (s_using_fallback) {
         ESP_LOGI(TAG, "hardware version eFuse bytes=%02x %02x (fallback), "

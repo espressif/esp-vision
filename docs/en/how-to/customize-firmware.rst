@@ -30,16 +30,9 @@ Removing a binding does not automatically remove every platform service or manag
 Customize Image Algorithms
 --------------------------
 
-Each board's ``boards/<BOARD>/imlib_config.h`` selects optional ``imlib`` algorithms. Remove an ``IMLIB_ENABLE_*`` definition to omit an unused algorithm, or add a supported definition to expose another algorithm. Common groups include filters, geometry detection, QR codes, and AprilTags.
+Native capabilities use the Libs Kconfig options. The release firmware reads the board presets in ``port/`` and appends the shared ``sdkconfig.esp_vision_libs`` defaults. Put board-specific Libs options in the existing ``port/sdkconfig.<board>`` preset. Firmware requires ``IMAGE`` and ``CODEC`` for image operations and platform JPEG. Disable ``FEATURES`` to omit traditional detectors and template matching. The Python names for these methods remain available and raise an error when called. Measure the resulting firmware size after changing the component configuration.
 
-.. code-block:: c
-
-   #define IMLIB_ENABLE_MEAN
-   #define IMLIB_ENABLE_GAUSSIAN
-   #define IMLIB_ENABLE_QRCODES
-   #define IMLIB_ENABLE_APRILTAGS
-
-Some Python methods remain present in the binding even when their backend is disabled and will raise an exception at runtime. Keep the API documentation, examples, and generated board support table aligned with the selected algorithms. Do not remove ``OMV_NO_GPL`` without completing a license review.
+Set Python-only overrides in the board's ``boardconfig.h``. Use ``ESP_VISION_PY_IMAGEIO`` for the stream type (including memory streams), ``ESP_VISION_PY_IMAGE_FILE_IO`` for loading, saving and file streams, and ``ESP_VISION_PY_LINE_SEGMENTS`` for exposing the line-segment method when the Libs feature is available. Defaults are defined in ``modules/py_image_config.h``. Keep the GPL-conditional OpenMV paths disabled.
 
 Customize Standard MicroPython Features
 ---------------------------------------
@@ -78,11 +71,11 @@ Freezing code improves deployment consistency and startup availability but consu
 Customize Board Services and Optional Components
 ------------------------------------------------
 
-Board-specific camera, display, and SD card implementations live under ``boards/<BOARD>/``. ``micropython.cmake`` automatically selects ``camera.c``, ``display.c``, and ``sdcard.c`` when present. Use ``boards/<BOARD>/board.cmake`` for board-level CMake switches; for example, current P4 boards enable the optional ZXing barcode backend with ``ESP_VISION_ENABLE_BARCODE``.
+Board-specific camera, display, and SD card implementations live under ``boards/<BOARD>/``. ``micropython.cmake`` automatically selects ``camera.c``, ``display.c``, and ``sdcard.c`` when present. Use ``boards/<BOARD>/board.cmake`` for platform CMake switches. The P4X-EYE and P4X-Function-EV-Board enable the ZXing backend and Python barcode methods through their existing ``port/sdkconfig.<board>`` presets.
 
-.. code-block:: cmake
+.. code-block:: text
 
-   set(ESP_VISION_ENABLE_BARCODE OFF)
+   CONFIG_ESP_VISION_LIBS_BARCODE=y
 
 When adding a component, register its source or IDF component and link it to ``usermod_esp_vision_platform``. When removing one, remove the source, include path, compile definition, link dependency, and component-manifest entry as a single change.
 

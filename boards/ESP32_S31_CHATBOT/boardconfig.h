@@ -11,6 +11,9 @@
 #define ESP_VISION_BOARD_TYPE                       "ESP32_S31_CHATBOT"
 #define ESP_VISION_PORT_ESP32                       (1)
 
+// Keep the existing Python method availability on this board.
+#define ESP_VISION_PY_LINE_SEGMENTS                 (0)
+
 #define ESP_VISION_IMLIB_PROFILER_ENABLE            (0)
 #define ESP_VISION_IMLIB_GPU_ENABLE                 (0)
 #define ESP_VISION_IMLIB_JPEG_CODEC_ENABLE          (0)

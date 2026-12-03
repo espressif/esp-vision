@@ -29,7 +29,10 @@
 
 #include "py/obj.h"
 #include "py/runtime.h"
+#include "cmsis_compiler.h"
+#include "py_image_config.h"
 #include "py_helper.h"
+#include "py_libs_io.h"
 #include "py_assert.h"
 #if defined(MODULE_ULAB_ENABLED)
 #include "ndarray.h"
@@ -46,21 +49,12 @@ MP_DEFINE_CONST_FUN_OBJ_KW(py_func_unavailable_obj, 0, py_func_unavailable);
 image_t *py_helper_arg_to_image(const mp_obj_t arg, uint32_t flags) {
     image_t *image = NULL;
     if ((flags & ARG_IMAGE_ALLOC) && MP_OBJ_IS_STR(arg)) {
-        #if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
-        const char *path = mp_obj_str_get_str(arg);
-        file_t fp = {0};
-        image = m_malloc(sizeof(image_t));
-        img_read_settings_t rs;
-        file_guard_t guard;
-        file_guard_begin(&guard, &fp);
-        imlib_read_geometry(&fp, image, path, &rs);
-        file_close(&fp);
-        nlr_pop_jump_callback(false);
-        image_alloc(image, image_size(image));
-        imlib_load_image(image, path);
+        #if ESP_VISION_PY_IMAGE_FILE_IO
+        image = m_new_obj(image_t);
+        py_libs_load_image(image, mp_obj_str_get_str(arg));
         #else
         mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("Image I/O is not supported"));
-        #endif // IMLIB_ENABLE_IMAGE_FILE_IO
+        #endif // ESP_VISION_PY_IMAGE_FILE_IO
     } else {
         image = py_image_cobj(arg);
     }
@@ -138,9 +132,10 @@ rectangle_t py_helper_arg_to_roi(const mp_obj_t arg, const image_t *img) {
         roi.h = mp_obj_get_int(arg_roi[3]);
 
         PY_ASSERT_TRUE_MSG((roi.w >= 1) && (roi.h >= 1), "Invalid ROI dimensions!");
-        rectangle_t bounds = {0, 0, img->w, img->h};
-        PY_ASSERT_TRUE_MSG(rectangle_overlap(&roi, &bounds), "ROI does not overlap on the image!");
-        rectangle_intersected(&roi, &bounds);
+        int left = IM_MAX(roi.x, 0), top = IM_MAX(roi.y, 0);
+        int right = IM_MIN((int)roi.x + roi.w, img->w), bottom = IM_MIN((int)roi.y + roi.h, img->h);
+        PY_ASSERT_TRUE_MSG(left < right && top < bottom, "ROI does not overlap on the image!");
+        roi = (rectangle_t){left, top, right - left, bottom - top};
     }
     return roi;
 }
@@ -243,14 +238,10 @@ void py_helper_keyword_rectangle(image_t *img, size_t n_args, const mp_obj_t *ar
     }
 
     PY_ASSERT_TRUE_MSG((r->w >= 1) && (r->h >= 1), "Invalid ROI dimensions!");
-    rectangle_t temp;
-    temp.x = 0;
-    temp.y = 0;
-    temp.w = img->w;
-    temp.h = img->h;
-
-    PY_ASSERT_TRUE_MSG(rectangle_overlap(r, &temp), "ROI does not overlap on the image!");
-    rectangle_intersected(r, &temp);
+    int left = IM_MAX(r->x, 0), top = IM_MAX(r->y, 0);
+    int right = IM_MIN((int)r->x + r->w, img->w), bottom = IM_MIN((int)r->y + r->h, img->h);
+    PY_ASSERT_TRUE_MSG(left < right && top < bottom, "ROI does not overlap on the image!");
+    *r = (rectangle_t){left, top, right - left, bottom - top};
 }
 
 void py_helper_keyword_rectangle_roi(image_t *img, size_t n_args, const mp_obj_t *args, size_t arg_index,

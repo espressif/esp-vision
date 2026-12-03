@@ -3,7 +3,7 @@ Image Processing
 
 :link_to_translation:`zh_CN:[中文]`
 
-The vision algorithms in the :doc:`../api-reference/image` module come from OpenMV's ``imlib`` library, maintained in this repository as the ``components/imlib`` IDF component. They fall into a few families: point and geometric transforms, neighborhood filters, statistical analysis, and feature detection. This page explains what each family does and when to reach for it.
+The :doc:`../api-reference/image` module calls the shared ``esp_vision_libs`` C API. OpenMV's ``imlib`` algorithms are maintained as a private backend under ``components/esp_vision_libs/src/backends/imlib/``. They fall into a few families: point and geometric transforms, neighborhood filters, statistical analysis, and feature detection. This page explains what each family does and when to reach for it.
 
 A typical processing pipeline
 -----------------------------
@@ -75,8 +75,8 @@ Higher-level detectors find geometric structure:
 
 .. only:: esp32p4
 
-   The current ESP32-P4 board profiles additionally provide :py:meth:`image.Image.find_barcodes` through the ZXing-C++ backend.
+   P4X-EYE and P4X-Function-EV-Board enable the ZXing-C++ barcode backend in their standard firmware. These boards provide :py:meth:`image.Image.find_barcodes`.
 
 .. note::
 
-   GPL-licensed OpenMV code paths are disabled in this build (``OMV_NO_GPL=1``), so a small number of upstream algorithms are intentionally unavailable. The per-board ``imlib_config.h`` selects which optional algorithms are compiled in; a method that is not enabled raises an exception at call time.
+   GPL-licensed OpenMV code paths are disabled in this build (``OMV_NO_GPL=1``), so a small number of upstream algorithms are intentionally unavailable. Libs Kconfig selects the optional native capabilities. Python applies them together with its board policy. Calling a disabled method raises an exception.

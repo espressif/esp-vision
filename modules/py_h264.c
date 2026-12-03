@@ -8,6 +8,7 @@
 #include "py/runtime.h"
 
 #include "py_image.h"
+#include "py_image_view.h"
 
 #include "h264.h"
 
@@ -85,7 +86,9 @@ static mp_obj_t py_h264_encoder_encode(mp_obj_t self_in, mp_obj_t img_obj)
     uint8_t *nal = NULL;
     size_t nal_len = 0;
     int frame_type = ESP_VISION_H264_FRAME_INVALID;
-    esp_err_t ret = esp_vision_h264_encode(self->enc, image, &nal, &nal_len, &frame_type);
+    esp_vision_libs_image_view_t source;
+    esp_err_t ret = py_image_borrow_pixels(image, &source) ?
+                    esp_vision_h264_encode(self->enc, &source, &nal, &nal_len, &frame_type) : ESP_ERR_NOT_SUPPORTED;
     if (ret != ESP_OK) {
         py_h264_raise_esp_err(ret);
     }

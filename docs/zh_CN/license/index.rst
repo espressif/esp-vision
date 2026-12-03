@@ -69,19 +69,27 @@ ESP-VISION 自有代码（``platform/``、大部分 ``modules/``、``boards/`` �
      - 数组与数值计算
      - MIT
    * - `OpenMV v5.0.0 <https://github.com/openmv/openmv/tree/v5.0.0>`__ ``imlib`` 子集
-     - ``components/imlib``
-     - 图像处理与绘制算法
+     - ``components/esp_vision_libs/src/backends/imlib/third_party``；消费者头文件位于 ``modules/image_compat``；冻结的 MIT I/O 夹具位于 ``tools/tests/fixtures/openmv_io_reference``
+     - 共用图像算法与消费者图像存储类型
      - MIT，部分文件单独授权
+   * - OpenMV 图像存储适配
+     - ``modules/py_image_storage.c``, ``modules/py_image_list.c``, ``modules/py_image_alloc.c``, ``modules/py_image_file.c``
+     - 从 MIT imlib 源码提取的消费者图像分配与布局辅助；算法在 Libs 执行
+     - MIT（保留原始头部）
+   * - OpenMV Python 图像兼容
+     - ``modules/image_compat/esp_vision_image_compat.h``，从 OpenMV 的 ``imlib.h`` 裁剪而来
+     - 保留固件存储、像素格式、像素访问宏及 Python 值类型。算法声明和引擎句柄已裁剪。
+     - MIT（保留原始声明）
    * - OpenMV Python 绑定代码
      - ``modules/py_image*``、``modules/py_helper*``
      - OpenMV 风格的 ``image`` API 绑定
      - MIT
    * - OpenMV 软件 JPEG 适配
-     - ``components/imlib/upstream/jpege.c``
+     - ``components/esp_vision_libs/src/backends/imlib/third_party/upstream/jpege.c``
      - 将量化器缓存初值设为无效哨兵，确保首次以质量 100 编码也会初始化量化表；保留 OpenMV 原始 MIT 声明
      - MIT
    * - OpenMV AprilTag 实现
-     - ``components/imlib/upstream/apriltag.c``
+     - ``components/esp_vision_libs/src/backends/imlib/third_party/upstream/apriltag.c``
      - AprilTag 与矩形检测
      - BSD-2-Clause
    * - `ZXing-C++ <https://github.com/zxing-cpp/zxing-cpp>`__ v3.0.2
@@ -100,6 +108,10 @@ ESP-VISION 自有代码（``platform/``、大部分 ``modules/``、``boards/`` �
      - Component Registry
      - 软件 JPEG 编解码
      - Espressif MIT（限乐鑫产品）
+   * - libpng 1.6.59~1 与 zlib 1.4.0
+     - Libs 启用 PNG 解码时由 Component Registry 提供
+     - PNG 图像解码
+     - libpng 与 Zlib 许可证；乐鑫包装代码为 Apache-2.0。分发固件时须附实际链接包的许可证文本与声明。
    * - `esp32-camera <https://github.com/espressif/esp32-camera>`__
      - Component Registry
      - 相机驱动
@@ -135,7 +147,7 @@ ESP-VISION 自有代码（``platform/``、大部分 ``modules/``、``boards/`` �
 OpenMV 与 GPL 代码路径
 ----------------------
 
-OpenMV 上游并非所有可选算法都采用相同许可证。ESP-VISION 在 ``micropython.cmake`` 和 ``components/imlib/CMakeLists.txt`` 中设置 ``OMV_NO_GPL=1``，不编译 OpenMV 中受 GPL 条件控制的代码路径。这个开关只说明当前默认构建排除了这些代码，不应被理解为对任意新增文件许可证的自动判定。
+OpenMV 上游并非所有可选算法都采用相同许可证。ESP-VISION 在 ``micropython.cmake`` 和 ``components/esp_vision_libs/src/image/image.cmake`` 中设置 ``OMV_NO_GPL=1``，不编译 OpenMV 中受 GPL 条件控制的代码路径。这个开关只说明当前默认构建排除了这些代码，不应被理解为对任意新增文件许可证的自动判定。
 
 修改 ``imlib`` 功能开关、同步 OpenMV 上游代码或加入新算法时，必须逐文件检查许可证；不要仅根据文件所在目录推断许可证。
 

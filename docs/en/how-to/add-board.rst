@@ -20,6 +20,8 @@ In ``boards/<BOARD>/port/``:
      - ``IDF_TARGET`` value and ``SDKCONFIG_DEFAULTS`` chain.
    * - ``mpconfigboard.h``
      - MicroPython feature flags and USB strings.
+   * - ``sdkconfig.<board>``
+     - Board-specific ESP-IDF options, including native Libs capability differences.
    * - ``sdkconfig.board``
      - Board-specific ESP-IDF Kconfig overrides.
    * - ``partitions-*.csv``
@@ -39,9 +41,7 @@ In ``boards/<BOARD>/``:
    * - File
      - Purpose
    * - ``boardconfig.h``
-     - Pin assignments and board runtime constants.
-   * - ``imlib_config.h``
-     - OpenMV ``imlib`` feature switches.
+     - Pin assignments, runtime constants and optional Python image policy overrides.
    * - ``manifest.py``
      - Frozen Python modules.
    * - ``camera.c``
@@ -52,6 +52,8 @@ In ``boards/<BOARD>/``:
      - SD card power and card-detect implementation.
 
 ``micropython.cmake`` automatically picks up ``camera.c``, ``display.c``, and ``sdcard.c`` from the board directory when present, and includes the board's optional ``board.cmake``.
+
+The template inherits the firmware's Libs algorithm defaults and sets both Python ImageIO and image file I/O to 0. Set these options for your board as needed.
 
 Build and Flash
 ---------------

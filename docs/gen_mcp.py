@@ -49,8 +49,11 @@ SCHEMA_VERSION = '1.0.0'
 # --------------------------------------------------------------------------- #
 
 
-def _symbol_targets(module: str, kind: str, name: str):
-    return SYMBOL_TARGETS.get(module, {}).get(kind, {}).get(name)
+def _symbol_targets(module: str, kind: str, name: str, inherited: List[str]) -> List[str]:
+    configured = SYMBOL_TARGETS.get(module, {}).get(kind, {}).get(name)
+    if configured is None:
+        return inherited
+    return [target for target in inherited if target in configured]
 
 
 def _extract_espvision_module(module: str) -> dict:
@@ -98,11 +101,13 @@ def _extract_espvision_module(module: str) -> dict:
         if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name):
             comments = gen_api._leading_comments(src_lines, n)
             prose, _ = gen_api._split_doc(comments, [])
-            t = _symbol_targets(module, 'constants', n.target.id)
+            targets = _symbol_targets(module, 'constants', n.target.id, default_targets)
+            if not targets:
+                continue
             symbols.append({
                 'kind': 'constant', 'name': n.target.id, 'signatures': [],
                 'params': [], 'doc': gen_api._join(prose),
-                'targets': list(t) if t else default_targets,
+                'targets': targets,
             })
 
     # Module-level functions.
@@ -116,26 +121,29 @@ def _extract_espvision_module(module: str) -> dict:
     for n in tree.body:
         if not isinstance(n, ast.ClassDef):
             continue
+        class_targets = _symbol_targets(module, 'classes', n.name, default_targets)
+        if not class_targets:
+            continue
         init_nodes = [m for m in n.body
                       if isinstance(m, ast.FunctionDef) and m.name == '__init__']
         class_sigs = ([gen_api._build_signature(n.name, m.args) for m in init_nodes]
                       if init_nodes else [n.name])
         class_comments = gen_api._leading_comments(src_lines, n)
         class_prose, _ = gen_api._split_doc(class_comments, [])
-        ct = _symbol_targets(module, 'classes', n.name)
         symbols.append({
             'kind': 'class', 'name': n.name, 'signatures': class_sigs,
             'params': [], 'doc': gen_api._join(class_prose),
-            'targets': list(ct) if ct else default_targets,
+            'targets': class_targets,
         })
         method_nodes = [m for m in n.body if isinstance(m, ast.FunctionDef)]
         for _mname, mnodes in gen_api._group_overloads(method_nodes):
             if mnodes[0].name in gen_api.SKIP_METHODS:
                 continue
             sym = func_symbol(mnodes, 'method', owner=n.name)
-            mt = _symbol_targets(module, 'methods', sym['name'])
-            sym['targets'] = list(mt) if mt else default_targets
-            symbols.append(sym)
+            targets = _symbol_targets(module, 'methods', sym['name'], class_targets)
+            if targets:
+                sym['targets'] = targets
+                symbols.append(sym)
 
     # Export aliases of public classes and their methods. Type aliases such as
     # TensorInput = object are not runtime API symbols and are left alone.
@@ -524,7 +532,10 @@ def build_capabilities() -> List[dict]:
         'target': t,
         'modules': list(TARGET_CAPABILITIES[t]['modules']),
         'boards': list(TARGET_CAPABILITIES[t]['boards']),
-        'features': {'barcode': bool(TARGET_CAPABILITIES[t]['barcode_boards'])},
+        'features': {
+            'barcode': bool(TARGET_CAPABILITIES[t]['barcode_boards']),
+            'barcodeBoards': list(TARGET_CAPABILITIES[t]['barcode_boards']),
+        },
     } for t in TARGETS]
 
 

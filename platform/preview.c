@@ -13,13 +13,6 @@
 
 #include "esp_check.h"
 #include "esp_timer.h"
-#ifndef CMSIS_MCU_H
-#define CMSIS_MCU_H "cmsis_compiler.h"
-#endif
-
-#ifndef NO_QSTR
-#include "imlib.h"
-#endif
 
 #include "boardconfig.h"
 #include "ev_channel.h"
@@ -43,7 +36,7 @@ static bool esp_vision_preview_is_ready(void)
 
 void esp_vision_preview_deinit(void)
 {
-    esp_vision_jpeg_deinit();
+    esp_vision_jpeg_encode_deinit();
 }
 
 void esp_vision_preview_init0(void)
@@ -53,7 +46,7 @@ void esp_vision_preview_init0(void)
     s_last_usj_flush_ms = 0;
 }
 
-static esp_err_t esp_vision_preview_write_frame(const image_t *img, const uint8_t *jpeg_buf, size_t jpeg_size, bool mux_ready, bool observers_ready)
+static esp_err_t esp_vision_preview_write_frame(uint32_t width, uint32_t height, const uint8_t *jpeg_buf, size_t jpeg_size, bool mux_ready, bool observers_ready)
 {
     const char *route = ev_channel_get(EV_STREAM_USER);
     uint32_t seq = s_preview_seq++;
@@ -64,12 +57,12 @@ static esp_err_t esp_vision_preview_write_frame(const image_t *img, const uint8_
                                 "{\"sid\":\"preview\",\"seq\":%" PRIu32 ",\"channel\":\"preview.frame\","
                                 "\"type\":\"data\",\"encoding\":\"binary\",\"route\":\"%s\","
                                 "\"contentType\":\"image/jpeg\",\"ts_ms\":%" PRIu32 ","
-                                "\"width\":%" PRIi32 ",\"height\":%" PRIi32 "}",
+                                "\"width\":%" PRIu32 ",\"height\":%" PRIu32 "}",
                                 seq,
                                 route,
                                 ts_ms,
-                                img->w,
-                                img->h);
+                                width,
+                                height);
     if ((metadata_len <= 0) || ((size_t)metadata_len >= sizeof(metadata))) {
         return ESP_ERR_INVALID_SIZE;
     }
@@ -80,10 +73,14 @@ static esp_err_t esp_vision_preview_write_frame(const image_t *img, const uint8_
     return mux_ready ? ev_mux_write_lossy(EV_STREAM_USER, metadata, jpeg_buf, jpeg_size) : ESP_OK;
 }
 
-esp_err_t esp_vision_preview_flush(const image_t *img)
+esp_err_t esp_vision_preview_flush(const esp_vision_image_source_t *source)
 {
-    uint8_t *jpeg_buf = NULL;
-    size_t jpeg_size = 0;
+    if (!source) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    uint32_t width = esp_vision_image_source_width(source);
+    uint32_t height = esp_vision_image_source_height(source);
+    esp_vision_libs_bytes_view_t jpeg;
     esp_err_t ret;
 
     uint32_t uvc_epoch = esp_vision_uvc_preview_epoch();
@@ -106,20 +103,17 @@ esp_err_t esp_vision_preview_flush(const image_t *img)
         return ESP_OK;
     }
 
-    ESP_RETURN_ON_ERROR(esp_vision_jpeg_encode(img,
-                                               ESP_VISION_JPEG_QUALITY_LOW,
-                                               &jpeg_buf,
-                                               &jpeg_size),
+    ESP_RETURN_ON_ERROR(esp_vision_jpeg_prepare(source, ESP_VISION_JPEG_QUALITY_LOW, &jpeg),
                         TAG,
                         "failed to encode jpeg");
 
     ret = (mux_ready || observers_ready) ?
-          esp_vision_preview_write_frame(img, jpeg_buf, jpeg_size, mux_ready, observers_ready) : ESP_OK;
+          esp_vision_preview_write_frame(width, height, jpeg.data, jpeg.size_bytes, mux_ready, observers_ready) : ESP_OK;
     if (uvc_epoch != 0) {
         bool accepted;
         // EV-MUX already owns its copy. Wait only for the explicitly bound
         // UVC output to release its own frame before publishing this JPEG.
-        (void)esp_vision_uvc_publish(uvc_epoch, jpeg_buf, jpeg_size, &accepted);
+        (void)esp_vision_uvc_publish(uvc_epoch, jpeg.data, jpeg.size_bytes, &accepted);
     }
     if ((ret == ESP_ERR_INVALID_STATE) || (ret == ESP_ERR_TIMEOUT) ||
             (ret == ESP_ERR_INVALID_SIZE) || (ret == ESP_ERR_NO_MEM)) {

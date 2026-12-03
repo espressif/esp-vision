@@ -10,12 +10,11 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "esp_vision_libs_types.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-typedef struct image image_t;
 
 // Opaque hardware H.264 encoder session. One instance per video stream:
 // open() once, encode() per frame, close() to release.
@@ -40,7 +39,7 @@ esp_err_t esp_vision_h264_open(int width, int height, int fps, int gop,
 // On success *nal points to encoder-owned memory valid until the next
 // encode()/close() call, *nal_len is its length, and *frame_type is one of the
 // ESP_VISION_H264_FRAME_* values.
-esp_err_t esp_vision_h264_encode(esp_vision_h264_enc_t *enc, const image_t *img,
+esp_err_t esp_vision_h264_encode(esp_vision_h264_enc_t *enc, const esp_vision_libs_image_view_t *source,
                                  uint8_t **nal, size_t *nal_len, int *frame_type);
 
 // Release the encoder and its buffers. Safe to call with NULL.

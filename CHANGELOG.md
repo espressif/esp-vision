@@ -12,6 +12,13 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Run USB Serial/JTAG burst and reconnect acceptance on the P4 Vision target runner.
 
+- Extend target acceptance with Python image contracts, model warm reopens and S3 caller-buffer checks. Allow a SHA-256-verified resident model for warm reopens on targets with limited Python heap. Verify that model inference resumes in an acknowledged new VM epoch after a soft reset.
+
+- Offer a dedicated P4 Vision model-reload and soft-reset CI reservation when explicitly selected.
+
+- Add explicit Mosaico media-pressure acceptance with physical touch, host UVC decoding, and fixed replay verification.
+
+- Retain firmware ELF, map and effective SDK configuration for P4X-EYE, S3-EYE and S31 Mosaico validation.
 - Add archive-installed native target tests for model reload and ESPDet workspace budget recovery, with target-specific PSRAM setup, typed detector output checks, independent backend installation checks and an explicit test application partition.
 
 - Add native Libs target scenarios for drawing, filtering and codecs, plus an EAN-13 firmware hardware check gated to the P4 Function board.
@@ -31,14 +38,23 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Record S31 native ESPDet target-test PSRAM peaks and contiguous availability across workspace preparation and inference, including the duplicate preparation result.
 
+- Validate all firmware builds without scheduling hardware jobs when CI explicitly sets `ESP_VISION_TEST_HARDWARE=0`.
+
+- Route firmware image processing, vision tasks and model inference through shared Libs, preserving Python image storage and VFS ownership. Use borrowed image views across camera, LCD and media paths.
+- Restore Mosaico camera, touch and UVC compatibility and preserve caller-owned buffers on S3 capture failure.
+
 - Use the `i2c_master` driver for `machine.I2C` on ESP-IDF 6.0 and later to remove the legacy I2C driver deprecation warning. Report a busy port as `OSError` instead of aborting.
 - Use one lazily allocated UVC application frame buffer and generate the fallback logo at runtime. Keep published UVC APIs and accept application JPEG dimensions independently of the negotiated mode.
 
 ### Fixed
 
+- Report barcode decoding only for the chips and boards with the backend enabled in the API guide and Knowledge MCP.
+
 - Explain that native Libs can fall back from PSRAM to internal RAM when the context permits it.
 
 - Keep legacy EAN-13 enabled on P4 Function after relocating the ZXing submodule.
+
+- Keep the USB Serial/JTAG adaptation entry with the corresponding firmware change in both license inventories.
 
 - Synchronize USB Serial/JTAG receive-ring access across interrupt, transport, and VM consumers.
 - Drain bounded USB Serial/JTAG receive bursts so sustained binary frames can complete while other transports are serviced.

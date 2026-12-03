@@ -13,12 +13,15 @@ MP_REGISTER_ROOT_POINTER(mp_obj_t py_uvc_mode_callback);
 #include <string.h>
 #include "py/mphal.h"
 #include "py_image.h"
+#include "py_image_view.h"
 #include "uvc.h"
 
 static mp_obj_t py_uvc_send(mp_obj_t img, bool fixed)
 {
     bool accepted;
-    esp_err_t err = esp_vision_uvc_write(py_image_cobj(img), fixed, &accepted);
+    esp_vision_image_source_t source;
+    esp_err_t err = py_image_borrow_source(py_image_cobj(img), &source) ?
+                    esp_vision_uvc_write(&source, fixed, &accepted) : ESP_ERR_INVALID_ARG;
     if (err == ESP_ERR_INVALID_SIZE) {
         mp_raise_ValueError(MP_ERROR_TEXT("UVC dimensions or JPEG size invalid"));
     }

@@ -328,6 +328,10 @@ soft_reset_exit:
     #endif
 
     gc_sweep_all();
+    #if CONFIG_ESP_VISION_LIBS_ESPDL || CONFIG_ESP_VISION_LIBS_TFLITE
+    extern void py_libs_models_reset(void);
+    py_libs_models_reset();
+    #endif
     esp_native_code_free_all();
 
     mp_hal_stdout_tx_str("MPY: soft reboot\r\n");

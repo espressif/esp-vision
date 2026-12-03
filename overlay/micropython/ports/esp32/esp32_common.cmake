@@ -184,6 +184,7 @@ list(APPEND IDF_COMPONENTS
     esp_app_format
     esp_mm
     esp_common
+    esp_vision_libs
     esp_eth
     esp_event
     fatfs

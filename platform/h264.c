@@ -13,14 +13,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef CMSIS_MCU_H
-#define CMSIS_MCU_H "cmsis_compiler.h"
-#endif
-
-#ifndef NO_QSTR
-#include "imlib.h"
-#endif
-
 #include "esp_h264_alloc.h"
 #include "esp_h264_enc_single_hw.h"
 #include "ev_memory.h"
@@ -112,7 +104,7 @@ esp_err_t esp_vision_h264_open(int width, int height, int fps, int gop,
     self->raw_size = raw_size;
 
     esp_h264_enc_cfg_hw_t cfg = {
-        .pic_type = ESP_H264_RAW_FMT_RGB565_LE,   // fed straight from image_t (P4 rev >= 3.0)
+        .pic_type = ESP_H264_RAW_FMT_RGB565_LE,   // packed RGB565 (P4 rev >= 3.0)
         .gop = (uint8_t)gop,
         .fps = (uint8_t)fps,
         .res = {
@@ -152,24 +144,26 @@ esp_err_t esp_vision_h264_open(int width, int height, int fps, int gop,
     return ESP_OK;
 }
 
-esp_err_t esp_vision_h264_encode(esp_vision_h264_enc_t *enc, const image_t *img,
+esp_err_t esp_vision_h264_encode(esp_vision_h264_enc_t *enc, const esp_vision_libs_image_view_t *source,
                                  uint8_t **nal, size_t *nal_len, int *frame_type)
 {
-    if ((enc == NULL) || (nal == NULL) || (nal_len == NULL) || (img == NULL) ||
-            (img->pixels == NULL)) {
+    if ((enc == NULL) || (nal == NULL) || (nal_len == NULL) || (source == NULL) ||
+            (source->data == NULL)) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (img->pixfmt != PIXFORMAT_RGB565) {
+    if (source->format != ESP_VISION_LIBS_RGB565_LE) {
         return ESP_ERR_NOT_SUPPORTED;
     }
-    if ((img->w != enc->w) || (img->h != enc->h)) {
+    if ((source->width != (uint32_t)enc->w) || (source->height != (uint32_t)enc->h) ||
+            (source->stride_bytes != (size_t)enc->w * sizeof(uint16_t)) ||
+            (source->size_bytes < enc->raw_size)) {
         return ESP_ERR_INVALID_SIZE;
     }
 
     // The hardware encoder driver does the cache writeback (input) and
     // invalidate (output) around its own DMA internally, so no manual cache
     // maintenance is needed here for these (cacheable PSRAM) buffers.
-    memcpy(enc->in_buf, img->pixels, enc->raw_size);
+    memcpy(enc->in_buf, source->data, enc->raw_size);
 
     esp_h264_enc_in_frame_t in_frame = {
         .raw_data = {

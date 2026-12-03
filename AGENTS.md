@@ -19,6 +19,7 @@ This shared repository contains reviewed project deliverables: source, reproduci
 | Task | Implementation / entry point | Reference |
 | --- | --- | --- |
 | Architecture and boundaries | `platform/`, `modules/`, `host/` | [Architecture](docs/en/architecture/index.rst) |
+| Native Libs | `components/esp_vision_libs/` | [Native C Development Framework](docs/en/native-framework/index.rst), [中文](docs/zh_CN/native-framework/index.rst) |
 | Device Core installation and API | [Package](host/device-core/README.md), `host/device-core/src/index.js` | [SDK guide](docs/en/device-core/index.rst), [API](docs/en/device-core/api.rst), [advanced exports](docs/en/device-core/advanced.rst) |
 | Host CLI and device discovery | `host/device-core/src/cli.js`, `node_inventory.js`, `network_discovery*.js` | [CLI](docs/en/device-core/cli.rst) |
 | EV-MUX, ownership and Python | `platform/ev_*.c`, `host/device-core/src/{evmux,evrepl,device_session}.js` | [Communication reference](docs/en/communication/index.rst) |
@@ -30,7 +31,7 @@ This shared repository contains reviewed project deliverables: source, reproduci
 | Host plugin packaging and marketplace acceptance | `host/esp-vision-plugin/`, `tools/ci/mcp/` | [Plugin maintainer guide](host/esp-vision-plugin/README.md) |
 | Licensing | `LICENSE`, source headers, `host/device-core/NOTICE` | [License inventory](docs/en/license/index.rst) |
 
-Documentation lives in `docs/en/` and `docs/zh_CN/`; update both translations for changed behavior. Device Core's complete documentation belongs in this documentation center; its package README links there.
+The Native C Development Framework is the final chapter of the bilingual programming guide. Native Libs ships native examples under its `examples/` directory. Firmware documentation lives in `docs/en/` and `docs/zh_CN/`; update both translations for changed behavior. Device Core's complete documentation belongs in this documentation center; its package README links there.
 
 ## Implementation rules
 
@@ -38,9 +39,10 @@ Documentation lives in `docs/en/` and `docs/zh_CN/`; update both translations fo
 - Public APIs and advertised capabilities must work end to end. No placeholder methods or simulated success; unsupported hardware/firmware returns explicit errors. EV-MUX v3 clients must use matching older firmware/tools, not compatibility branches inside the v4 SDK.
 - Transport adapters carry bytes. Device Core owns the host protocol/session; firmware owns device arbitration. Discovery and ROM flashing have separate lifecycles. USB-OTG and USB-Serial-JTAG are distinct interfaces; passive enumeration must not reset devices.
 - Keep Python module names OpenMV-compatible (`sensor`, `image`, `display`, `image.ImageIO`). Bindings in `modules/` handle object conversion; heavy work belongs in `platform/` or pure-C components. Use ESP-VISION names outside the upstream imlib headers/sources.
+- Format project-owned native component C/C++ sources and headers with the pinned ESP-IDF AStyle hook (`pre-commit run astyle_py --all-files`). Use separate lines for enum values, distinct declarations, and long parameter lists, with a blank line between public types/functions. Keep vendored and OpenMV-derived files in their upstream style; see the per-file exceptions in `.pre-commit-config.yaml`.
 - Handle allocation, DMA, PSRAM/cache, storage ownership and USB failure paths explicitly. Reuse lifetime-scoped buffers without reserving unused camera/LCD buffers at boot; release resources on failure, reconfiguration and shutdown.
 - Storage faults must keep the REPL/control transports alive. Automatic initialization is authorized only on exact `FR_NO_FILESYSTEM` by independent board policies: `ESP_VISION_STORAGE_FLASH_FORMAT_IF_NO_FILESYSTEM` defaults to `1`, and `ESP_VISION_STORAGE_SD_FORMAT_IF_NO_FILESYSTEM` defaults to `0`. Enabled policies may erase damaged or foreign data; data-preserving products must keep the relevant policy at `0`. Generic I/O/internal errors and missing NVS metadata do not authorize formatting; `storage.retry()` remains mount-only. Explicit recovery requires user confirmation and writer/handle checks. Follow [Storage and data protection](docs/en/storage/index.rst) for backup and Flash/SD interruption limits.
-- Prefer `overlay/micropython/` and `USER_C_MODULES` over modifying the MicroPython submodule. `components/imlib/` holds pure-C vision code; per-board camera backends override the platform defaults. Examples, Python stubs and models live in `example/`, `stubs/` and `models/`.
+- Prefer `overlay/micropython/` and `USER_C_MODULES` over modifying the MicroPython submodule. `components/esp_vision_libs/` owns synchronous image/model/task algorithms and private backends; OpenMV Python-compatible storage, allocation and VFS headers live in `modules/image_compat/` and are private to the bindings. Boards and platform services exchange borrowed Libs image views, writable canvases and encoded byte spans. Per-board camera backends override the platform defaults. Python examples, Python stubs and models live in `example/`, `stubs/` and `models/`.
 
 ## Build and verify
 

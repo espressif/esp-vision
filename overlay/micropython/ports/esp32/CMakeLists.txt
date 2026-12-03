@@ -49,7 +49,8 @@ endif()
 
 # ESP-VISION mounts FAT volumes through ESP-IDF and exposes them to
 # MicroPython through a native VFS bridge.
-list(APPEND SDKCONFIG_DEFAULTS boards/sdkconfig.esp_vision_storage boards/sdkconfig.esp_vision_network)
+list(APPEND SDKCONFIG_DEFAULTS boards/sdkconfig.esp_vision_storage boards/sdkconfig.esp_vision_network
+    boards/sdkconfig.esp_vision_libs)
 if(ESP_VISION_ENABLE_IRISFW)
     list(APPEND SDKCONFIG_DEFAULTS boards/sdkconfig.esp_vision_identity)
 endif()
@@ -79,9 +80,11 @@ set(LOCKFILE_PATH lockfiles/dependencies.lock.${IDF_TARGET})
 idf_build_set_property(DEPENDENCIES_LOCK ${LOCKFILE_PATH})
 
 # Define the project and the public name embedded in the ESP-IDF app descriptor.
-# Keep the legacy image and barcode components until the firmware adopts Libs.
-list(APPEND EXCLUDE_COMPONENTS esp_vision_libs)
 project(esp-vision)
+
+if(NOT CONFIG_ESP_VISION_LIBS_IMAGE OR NOT CONFIG_ESP_VISION_LIBS_CODEC)
+    message(FATAL_ERROR "ESP-VISION firmware requires the Libs IMAGE and CODEC capabilities")
+endif()
 
 if(ESP_VISION_ENABLE_IRISFW)
     if(NOT CONFIG_PARTITION_TABLE_CUSTOM_FILENAME STREQUAL "boards/ESP32_S31_MOSAICO/partitions-16MiB-irisfw.csv"

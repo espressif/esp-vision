@@ -264,6 +264,11 @@ def action_extensions(base_actions: dict[str, Any], project_path: str = os.getcw
         if os.path.isdir(mp_overlay):
             shutil.copytree(mp_overlay, mp_build, dirs_exist_ok=True)
 
+        # Build the ESP-VISION frame allocator from the pinned upstream GC
+        # source without replacing or modifying the MicroPython submodule.
+        frame_gc_patch = os.path.join(root, "overlay", "patches", "micropython-gc-frame.patch")
+        git_run(root, "apply", "--no-index", "--directory", os.path.relpath(mp_build, root), frame_gc_patch)
+
         # Project each board's MicroPython-port files (boards/<board>/port/)
         # onto the prepared port. boards/<board>/ is the single authoring
         # location; the matching ports/esp32/boards/<board>/ is generated here

@@ -143,7 +143,7 @@ Use ``esp_vision_libs_draw_rectangle_workspace()`` before creating a context whe
 
 For GRAY8 Canny, ``esp_vision_libs_image_canny_workspace()`` returns the alignment-safe scratch reservation for the source and ROI. The filter uses caller-owned source and destination pixels and a three-row gradient buffer. It blurs the full destination, writes edge pixels inside the ROI and preserves row padding. Exact in-place operation is supported.
 
-Eligible 3×3 GRAY8 mean, median, mode, midpoint, erosion and dilation calls use the two-row reservation returned by ``esp_vision_libs_image_gray3_workspace()``, with or without a mask. Separate destination pixels need no row workspace for single-pass operations. GRAY1 order filters and GRAY1 and RGB565 morphology use packed rows. Open and close need three rows. GRAY8 and RGB565 hat operations need four rows, while GRAY1 hat operations need three.
+Eligible 3×3 GRAY8 mean, median, mode, midpoint, erosion and dilation calls use the two-row reservation returned by ``esp_vision_libs_image_gray3_workspace()``, with or without a mask. Separate destination pixels need no row workspace for single-pass operations. GRAY1 order filters and GRAY1 and RGB565 morphology use packed rows, including when called from Python. Open and close need three rows. GRAY8 and RGB565 hat operations need four rows, while GRAY1 hat operations need three.
 
 For RGB565 radius-one mean filtering, ``esp_vision_libs_image_rgb565_mean3_workspace()`` gives the two-row in-place workspace for the full image width, including with an ROI or a mask. A disjoint destination needs no row workspace.
 

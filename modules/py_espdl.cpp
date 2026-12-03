@@ -5,483 +5,47 @@
  */
 
 #include <array>
+#include <cstdlib>
 #include <cstring>
-#include <list>
-#include <map>
-#include <new>
-#include <string>
-#include <utility>
-#include <vector>
-
-#include "freertos/FreeRTOS.h"
-#include "freertos/idf_additions.h"
-#include "freertos/semphr.h"
-#include "freertos/task.h"
-
-#include "dl_detect_espdet_postprocessor.hpp"
-#include "dl_detect_pico_postprocessor.hpp"
-#include "dl_detect_yolo11_postprocessor.hpp"
-#include "dl_image_preprocessor.hpp"
-#include "dl_model_base.hpp"
-#include "dl_pose_yolo11_postprocessor.hpp"
-#include "esp_heap_caps.h"
-#include "esp_memory_utils.h"
-#include "ev_memory.h"
-#include "fbs_model.hpp"
-#include "imagenet_cls_postprocessor.hpp"
-#include "nanotrack.hpp"
-
+#include "py_libs.h"
+#include "py_libs_model.h"
+#include "esp_vision_libs/task/detection.h"
+#include "esp_vision_libs/task/pose.h"
+#include "esp_vision_libs/task/classification.h"
 extern "C" {
-#include "extmod/vfs.h"
-#include "py/mperrno.h"
-#include "py/obj.h"
 #include "py/runtime.h"
-#include "py/stream.h"
+#include "py/objstr.h"
 #include "py_image.h"
 }
 
-extern const mp_obj_type_t espdl_espdet_type;
-extern const mp_obj_type_t espdl_pedestrian_detect_type;
-extern const mp_obj_type_t espdl_yolo11_type;
-extern const mp_obj_type_t espdl_yolo11n_pose_type;
-extern const mp_obj_type_t espdl_imagenet_cls_type;
+typedef struct {
+    mp_obj_base_t base;
+    py_libs_owner_t *owner;
+    esp_vision_libs_preprocess_config_t preprocess;
+    int kind, topk;
+    float score_thr, nms_thr;
+    bool softmax;
+} espdl_object_t;
+typedef espdl_object_t espdl_model_obj_t;
 extern const mp_obj_type_t espdl_model_type;
+typedef espdl_object_t espdl_espdet_obj_t;
+extern const mp_obj_type_t espdl_espdet_type;
+typedef espdl_object_t espdl_pedestrian_detect_obj_t;
+extern const mp_obj_type_t espdl_pedestrian_detect_type;
+typedef espdl_object_t espdl_yolo11_obj_t;
+extern const mp_obj_type_t espdl_yolo11_type;
+typedef espdl_object_t espdl_yolo11n_pose_obj_t;
+extern const mp_obj_type_t espdl_yolo11n_pose_type;
+typedef espdl_object_t espdl_imagenet_cls_obj_t;
+extern const mp_obj_type_t espdl_imagenet_cls_type;
 
-typedef struct {
-    uint8_t *data;
-    size_t size;
-} espdl_model_data_t;
-
-typedef struct {
-    mp_obj_base_t base;
-    espdl_model_data_t model_data;
-    dl::Model *model;
-    dl::image::ImagePreprocessor *image_preprocessor;
-} espdl_model_obj_t;
-
-typedef struct {
-    mp_obj_base_t base;
-    espdl_model_data_t model_data;
-    dl::Model *model;
-    dl::image::ImagePreprocessor *image_preprocessor;
-    dl::detect::ESPDetPostProcessor *postprocessor;
-    float score_thr;
-    float nms_thr;
-} espdl_espdet_obj_t;
-
-typedef struct {
-    mp_obj_base_t base;
-    espdl_model_data_t model_data;
-    dl::Model *model;
-    dl::image::ImagePreprocessor *image_preprocessor;
-    dl::detect::PicoPostprocessor *postprocessor;
-    float score_thr;
-    float nms_thr;
-    int topk;
-} espdl_pedestrian_detect_obj_t;
-
-typedef struct {
-    mp_obj_base_t base;
-    espdl_model_data_t model_data;
-    dl::Model *model;
-    dl::image::ImagePreprocessor *image_preprocessor;
-    dl::detect::yolo11PostProcessor *postprocessor;
-    float score_thr;
-    float nms_thr;
-    int topk;
-} espdl_yolo11_obj_t;
-
-typedef struct {
-    mp_obj_base_t base;
-    espdl_model_data_t model_data;
-    dl::Model *model;
-    dl::image::ImagePreprocessor *image_preprocessor;
-    dl::detect::yolo11posePostProcessor *postprocessor;
-    float score_thr;
-    float nms_thr;
-    int topk;
-} espdl_yolo11n_pose_obj_t;
-
-typedef struct {
-    mp_obj_base_t base;
-    espdl_model_data_t model_data;
-    dl::Model *model;
-    dl::image::ImagePreprocessor *image_preprocessor;
-    dl::cls::ImageNetClsPostprocessor *postprocessor;
-    int topk;
-    float score_thr;
-} espdl_imagenet_cls_obj_t;
-
-static void espdl_free_model_data(espdl_model_data_t *model_data)
+// Keep the ESP-DL Python lifecycle contract independent of generic Libs errors.
+static void espdl_ensure_active(const py_libs_owner_t *owner)
 {
-    if (model_data->data == nullptr) {
-        return;
-    }
-
-    heap_caps_free(model_data->data);
-    model_data->data = nullptr;
-    model_data->size = 0;
-}
-
-static void espdl_model_destroy(espdl_model_obj_t *self)
-{
-    delete self->image_preprocessor;
-    self->image_preprocessor = nullptr;
-
-    delete self->model;
-    self->model = nullptr;
-
-    espdl_free_model_data(&self->model_data);
-}
-
-static void espdl_model_ensure_active(espdl_model_obj_t *self)
-{
-    if ((self->model == nullptr) || (self->image_preprocessor == nullptr)) {
-        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("Model object is deinitialized"));
+    if (!owner || (!owner->model && !owner->tracker)) {
+        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("Model is deinitialized"));
     }
 }
-
-static void espdl_espdet_destroy(espdl_espdet_obj_t *self)
-{
-    delete self->postprocessor;
-    self->postprocessor = nullptr;
-
-    delete self->image_preprocessor;
-    self->image_preprocessor = nullptr;
-
-    delete self->model;
-    self->model = nullptr;
-
-    espdl_free_model_data(&self->model_data);
-}
-
-static void espdl_espdet_ensure_active(espdl_espdet_obj_t *self)
-{
-    if ((self->model == nullptr) || (self->image_preprocessor == nullptr) || (self->postprocessor == nullptr)) {
-        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("ESPDet object is deinitialized"));
-    }
-}
-
-static void espdl_pedestrian_detect_destroy(espdl_pedestrian_detect_obj_t *self)
-{
-    delete self->postprocessor;
-    self->postprocessor = nullptr;
-
-    delete self->image_preprocessor;
-    self->image_preprocessor = nullptr;
-
-    delete self->model;
-    self->model = nullptr;
-
-    espdl_free_model_data(&self->model_data);
-}
-
-static void espdl_pedestrian_detect_ensure_active(espdl_pedestrian_detect_obj_t *self)
-{
-    if ((self->model == nullptr) || (self->image_preprocessor == nullptr) || (self->postprocessor == nullptr)) {
-        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("PedestrianDetect object is deinitialized"));
-    }
-}
-
-static void espdl_yolo11_destroy(espdl_yolo11_obj_t *self)
-{
-    delete self->postprocessor;
-    self->postprocessor = nullptr;
-
-    delete self->image_preprocessor;
-    self->image_preprocessor = nullptr;
-
-    delete self->model;
-    self->model = nullptr;
-
-    espdl_free_model_data(&self->model_data);
-}
-
-static void espdl_yolo11_ensure_active(espdl_yolo11_obj_t *self)
-{
-    if ((self->model == nullptr) || (self->image_preprocessor == nullptr) || (self->postprocessor == nullptr)) {
-        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("YOLO11 object is deinitialized"));
-    }
-}
-
-static void espdl_yolo11n_pose_destroy(espdl_yolo11n_pose_obj_t *self)
-{
-    delete self->postprocessor;
-    self->postprocessor = nullptr;
-
-    delete self->image_preprocessor;
-    self->image_preprocessor = nullptr;
-
-    delete self->model;
-    self->model = nullptr;
-
-    espdl_free_model_data(&self->model_data);
-}
-
-static void espdl_yolo11n_pose_ensure_active(espdl_yolo11n_pose_obj_t *self)
-{
-    if ((self->model == nullptr) || (self->image_preprocessor == nullptr) || (self->postprocessor == nullptr)) {
-        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("YOLO11nPose object is deinitialized"));
-    }
-}
-
-static void espdl_imagenet_cls_destroy(espdl_imagenet_cls_obj_t *self)
-{
-    delete self->postprocessor;
-    self->postprocessor = nullptr;
-
-    delete self->image_preprocessor;
-    self->image_preprocessor = nullptr;
-
-    delete self->model;
-    self->model = nullptr;
-
-    espdl_free_model_data(&self->model_data);
-}
-
-static void espdl_imagenet_cls_ensure_active(espdl_imagenet_cls_obj_t *self)
-{
-    if ((self->model == nullptr) || (self->image_preprocessor == nullptr) || (self->postprocessor == nullptr)) {
-        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("ImageNetCls object is deinitialized"));
-    }
-}
-
-static void espdl_raise_file_error(mp_obj_t file, int err)
-{
-    mp_stream_close(file);
-    mp_raise_OSError(err);
-}
-
-static espdl_model_data_t espdl_read_model_from_vfs(mp_obj_t path_obj)
-{
-    mp_obj_t file_args[2] = {
-        path_obj,
-        MP_OBJ_NEW_QSTR(MP_QSTR_rb),
-    };
-    mp_obj_t file = mp_vfs_open(MP_ARRAY_SIZE(file_args), file_args, (mp_map_t *)&mp_const_empty_map);
-
-    int err = 0;
-    mp_off_t file_size = mp_stream_seek(file, 0, MP_SEEK_END, &err);
-    if (file_size < 0) {
-        espdl_raise_file_error(file, err);
-    }
-    if (mp_stream_seek(file, 0, MP_SEEK_SET, &err) < 0) {
-        espdl_raise_file_error(file, err);
-    }
-    if (file_size <= 0) {
-        mp_stream_close(file);
-        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("empty model file"));
-    }
-
-    const size_t size = (size_t)file_size;
-    const size_t aligned_size = (size + 15U) & ~15U;
-    uint8_t *data = (uint8_t *)esp_vision_memory_aligned_alloc(16,
-                                                               aligned_size,
-                                                               MALLOC_CAP_8BIT);
-    if (data == nullptr) {
-        mp_stream_close(file);
-        mp_raise_msg_varg(&mp_type_MemoryError,
-                          MP_ERROR_TEXT("failed to allocate %u bytes for model"),
-                          (unsigned int)aligned_size);
-    }
-
-    mp_uint_t bytes_read = mp_stream_read_exactly(file, data, size, &err);
-    mp_stream_close(file);
-    if (err != 0) {
-        heap_caps_free(data);
-        mp_raise_OSError(err);
-    }
-    if (bytes_read != size) {
-        heap_caps_free(data);
-        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("short model read"));
-    }
-
-    espdl_model_data_t model_data = {
-        .data = data,
-        .size = size,
-    };
-    return model_data;
-}
-
-enum class espdl_model_ready_t {
-    ready,
-    load_failed,
-    tensors_unavailable,
-};
-
-static bool espdl_tensor_data_ready(dl::TensorBase *tensor, bool raw_data)
-{
-    if (tensor == nullptr) {
-        return false;
-    }
-    const int bytes = tensor->get_bytes();
-    void *data = raw_data ? tensor->data : tensor->get_element_ptr();
-    if ((data == nullptr) || (bytes <= 0)) {
-        return false;
-    }
-    const uintptr_t begin = reinterpret_cast<uintptr_t>(data);
-    const uintptr_t tail = static_cast<uintptr_t>(bytes - 1);
-    if (tail > UINTPTR_MAX - begin) {
-        return false;
-    }
-    return esp_ptr_byte_accessible(data) &&
-           esp_ptr_byte_accessible(reinterpret_cast<const void *>(begin + tail));
-}
-
-static espdl_model_ready_t espdl_model_readiness(dl::Model *model, bool image_input)
-{
-    if (model == nullptr) {
-        return espdl_model_ready_t::tensors_unavailable;
-    }
-    if (model->get_fbs_model() == nullptr) {
-        return espdl_model_ready_t::load_failed;
-    }
-    // ESP-DL 3.3.13 keeps the FBS model after arena allocation fails, but only
-    // creates variable tensors when root_alloc succeeds. Inspect the public
-    // maps without copying/allocating containers or assuming NHWC tensor ranks.
-    const auto &inputs = model->get_inputs();
-    const auto &outputs = model->get_outputs();
-    if (inputs.empty() || outputs.empty()) {
-        return espdl_model_ready_t::tensors_unavailable;
-    }
-    for (const auto &entry : inputs) {
-        if (!espdl_tensor_data_ready(entry.second, false)) {
-            return espdl_model_ready_t::tensors_unavailable;
-        }
-    }
-    for (const auto &entry : outputs) {
-        if (!espdl_tensor_data_ready(entry.second, false)) {
-            return espdl_model_ready_t::tensors_unavailable;
-        }
-    }
-    // ImagePreprocessor uses the selected input's raw data, while other model
-    // consumers may legitimately use TensorBase's virtual/cache element view.
-    if (image_input && !espdl_tensor_data_ready(model->get_input(), true)) {
-        return espdl_model_ready_t::tensors_unavailable;
-    }
-    return espdl_model_ready_t::ready;
-}
-
-static dl::Model *espdl_create_model(espdl_model_data_t *model_data, bool image_input)
-{
-    dl::Model *model = new (std::nothrow) dl::Model(reinterpret_cast<const char *>(model_data->data),
-                                                    fbs::MODEL_LOCATION_IN_FLASH_RODATA);
-    const espdl_model_ready_t state = espdl_model_readiness(model, image_input);
-    if (state != espdl_model_ready_t::ready) {
-        // The C++ constructor and readiness helper have returned. Complete all
-        // native destruction before raising through MicroPython's NLR boundary.
-        delete model;
-        espdl_free_model_data(model_data);
-        if (state == espdl_model_ready_t::load_failed) {
-            mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("model load failed"));
-        }
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("model tensor memory unavailable"));
-    }
-    return model;
-}
-
-static dl::mem_info_t espdl_get_mem_info_or_zero(const std::map<std::string, dl::mem_info_t> &info, const char *key)
-{
-    std::map<std::string, dl::mem_info_t>::const_iterator entry = info.find(key);
-    if (entry == info.end()) {
-        dl::mem_info_t zero = {0, 0, 0};
-        return zero;
-    }
-    return entry->second;
-}
-
-static void espdl_print_size(size_t size)
-{
-    if (size == 0) {
-        mp_print_str(MP_PYTHON_PRINTER, "-");
-        return;
-    }
-
-    size_t size_x100 = (size * 100 + 512) / 1024;
-    mp_printf(MP_PYTHON_PRINTER,
-              "%u.%02uKB",
-              (unsigned int)(size_x100 / 100),
-              (unsigned int)(size_x100 % 100));
-}
-
-static void espdl_print_memory_row(const char *name, const dl::mem_info_t &info)
-{
-    mp_printf(MP_PYTHON_PRINTER, "%-16s internal=", name);
-    espdl_print_size(info.internal);
-    mp_print_str(MP_PYTHON_PRINTER, " psram=");
-    espdl_print_size(info.psram);
-    mp_print_str(MP_PYTHON_PRINTER, " flash=");
-    espdl_print_size(info.flash);
-    mp_print_str(MP_PYTHON_PRINTER, "\n");
-}
-
-static void espdl_print_profile(dl::Model *model)
-{
-    mp_print_str(MP_PYTHON_PRINTER, "\nESP-DL memory summary\n");
-    std::map<std::string, dl::mem_info_t> mem_info = model->get_memory_info();
-    espdl_print_memory_row("fbs_model", espdl_get_mem_info_or_zero(mem_info, "fbs_model"));
-    espdl_print_memory_row("parameter", espdl_get_mem_info_or_zero(mem_info, "parameter"));
-    espdl_print_memory_row("parameter_copy", espdl_get_mem_info_or_zero(mem_info, "parameter_copy"));
-    espdl_print_memory_row("variable", espdl_get_mem_info_or_zero(mem_info, "variable"));
-    espdl_print_memory_row("others", espdl_get_mem_info_or_zero(mem_info, "others"));
-    espdl_print_memory_row("total", espdl_get_mem_info_or_zero(mem_info, "total"));
-
-    mp_print_str(MP_PYTHON_PRINTER, "\nESP-DL module summary\n");
-    std::map<std::string, dl::module_info> module_info = model->get_module_info();
-    std::vector<std::pair<std::string, dl::module_info>> modules;
-    modules.reserve(module_info.size());
-    for (const std::pair<const std::string, dl::module_info> &entry : module_info) {
-        if (entry.first != "total") {
-            modules.push_back(entry);
-        }
-    }
-
-    mp_printf(MP_PYTHON_PRINTER, "%-32s %-16s %s\n", "name", "type", "latency");
-    for (const std::pair<std::string, dl::module_info> &entry : modules) {
-        mp_printf(MP_PYTHON_PRINTER,
-                  "%-32s %-16s %uus\n",
-                  entry.first.c_str(),
-                  entry.second.type.c_str(),
-                  (unsigned int)entry.second.latency);
-    }
-
-    std::map<std::string, dl::module_info>::const_iterator total = module_info.find("total");
-    if (total != module_info.end()) {
-        mp_printf(MP_PYTHON_PRINTER,
-                  "%-32s %-16s %uus\n",
-                  total->first.c_str(),
-                  total->second.type.c_str(),
-                  (unsigned int)total->second.latency);
-    }
-    mp_print_str(MP_PYTHON_PRINTER, "\n");
-}
-
-static mp_obj_t espdl_load_model(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args)
-{
-    enum {
-        ARG_path,
-        ARG_profile,
-    };
-    static const mp_arg_t allowed_args[] = {
-        {MP_QSTR_path, MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
-        {MP_QSTR_profile, MP_ARG_KW_ONLY | MP_ARG_BOOL, {.u_bool = false}},
-    };
-
-    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
-    mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
-
-    espdl_model_data_t model_data = espdl_read_model_from_vfs(args[ARG_path].u_obj);
-    dl::Model *model = espdl_create_model(&model_data, false);
-
-    if (args[ARG_profile].u_bool) {
-        espdl_print_profile(model);
-    }
-
-    delete model;
-    espdl_free_model_data(&model_data);
-    return mp_const_true;
-}
-static MP_DEFINE_CONST_FUN_OBJ_KW(espdl_load_model_obj, 1, espdl_load_model);
 
 static float espdl_arg_get_float_or_default(mp_obj_t obj, float default_value)
 {
@@ -530,8 +94,8 @@ static uint8_t espdl_clamp_u8(float value)
 
 static int espdl_validate_topk(mp_int_t topk)
 {
-    if (topk < 1) {
-        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("topk must be >= 1"));
+    if (topk < 1 || (size_t)topk > SIZE_MAX / (17 * sizeof(esp_vision_libs_keypoint_t))) {
+        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("topk exceeds the supported result capacity"));
     }
     return (int)topk;
 }
@@ -549,74 +113,58 @@ static image_t *espdl_get_image(mp_obj_t img_in)
     return img;
 }
 
-static dl::image::pix_type_t espdl_image_pix_type(image_t *img)
+static esp_vision_libs_preprocess_config_t espdl_preprocess(const std::array<float, 3> &mean,
+                                                            const std::array<float, 3> &std, bool letterbox)
 {
-    if (img->pixfmt == PIXFORMAT_RGB565) {
-        return dl::image::DL_IMAGE_PIX_TYPE_RGB565LE;
+    esp_vision_libs_preprocess_config_t config = {};
+    for (size_t i = 0; i < 3; ++i) {
+        config.mean[i] = mean[i];
+        config.std[i] = std[i];
     }
-    if (img->pixfmt == PIXFORMAT_GRAYSCALE) {
-        return dl::image::DL_IMAGE_PIX_TYPE_GRAY;
-    }
-
-    mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("ESP-DL only supports RGB565 or grayscale images"));
+    config.letterbox = letterbox;
+    config.pad = {114, 114, 114};
+    config.interpolation = ESP_VISION_LIBS_NEAREST;
+    return config;
 }
 
-static dl::image::img_t espdl_make_dl_image(image_t *img)
+static esp_vision_libs_detector_config_t detector_config(const espdl_object_t *self)
 {
-    dl::image::img_t dl_img;
-    dl_img.data = img->pixels;
-    dl_img.width = (uint16_t)img->w;
-    dl_img.height = (uint16_t)img->h;
-    dl_img.pix_type = espdl_image_pix_type(img);
-    return dl_img;
+    return {static_cast<esp_vision_libs_detector_profile_t>(self->kind), self->preprocess, size_t(self->topk)};
 }
-
-static std::vector<dl::detect::anchor_point_stage_t> espdl_make_anchor_point_stages(void)
+static esp_vision_libs_pose_task_config_t pose_config(const espdl_object_t *self)
 {
-    const dl::detect::anchor_point_stage_t stage_8 = {8, 8, 4, 4};
-    const dl::detect::anchor_point_stage_t stage_16 = {16, 16, 8, 8};
-    const dl::detect::anchor_point_stage_t stage_32 = {32, 32, 16, 16};
-
-    return {
-        stage_8,
-        stage_16,
-        stage_32,
-    };
+    return {ESP_VISION_LIBS_POSE_COCO17, self->preprocess, size_t(self->topk)};
 }
-
-static mp_obj_t espdl_tensor_shape_to_tuple(dl::TensorBase *tensor)
+static esp_vision_libs_classifier_config_t classifier_config(const espdl_object_t *self)
 {
-    std::vector<mp_obj_t> shape;
-    shape.reserve(tensor->shape.size());
-    for (int dim : tensor->shape) {
-        shape.push_back(mp_obj_new_int(dim));
+    return {ESP_VISION_LIBS_CLASSIFIER_IMAGENET, self->preprocess, size_t(self->topk)};
+}
+static mp_obj_t espdl_deinit(mp_obj_t self_in)
+{
+    auto *self = (espdl_object_t *)MP_OBJ_TO_PTR(self_in);
+    py_libs_check(py_libs_owner_close(&self->owner));
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(espdl_deinit_obj, espdl_deinit);
+
+static void validate_task(espdl_object_t *self)
+{
+    if (self->kind >= 1 && self->kind <= 3) {
+        auto config = detector_config(self);
+        py_libs_check(esp_vision_libs_detector_validate(self->owner->model, &config));
+    } else if (self->kind == 4) {
+        auto config = pose_config(self);
+        py_libs_check(esp_vision_libs_pose_task_validate(self->owner->model, &config, nullptr));
+    } else if (self->kind == 5) {
+        auto config = classifier_config(self);
+        py_libs_check(esp_vision_libs_classifier_validate(self->owner->model, &config, nullptr));
+    } else {
+        esp_vision_libs_model_info_t info;
+        py_libs_check(esp_vision_libs_model_get_info(self->owner->model, &info));
+        if (!info.can_run_image) {
+            mp_raise_ValueError(MP_ERROR_TEXT("Expected an image input model"));
+        }
     }
-    return mp_obj_new_tuple(shape.size(), shape.data());
-}
-
-static mp_obj_t espdl_tensor_info_to_tuple(const std::string &name, dl::TensorBase *tensor, bool with_data)
-{
-    mp_obj_t items[5];
-    items[0] = mp_obj_new_str(name.c_str(), name.size());
-    items[1] = espdl_tensor_shape_to_tuple(tensor);
-    items[2] = mp_obj_new_int((int)tensor->dtype);
-    items[3] = mp_obj_new_int(tensor->get_exponent());
-    if (with_data) {
-        items[4] = mp_obj_new_bytes((const byte *)tensor->get_element_ptr(), tensor->get_bytes());
-    }
-    return mp_obj_new_tuple(with_data ? 5 : 4, items);
-}
-
-static mp_obj_t espdl_tensor_map_info_to_dict(std::map<std::string, dl::TensorBase *> &tensors, bool with_data)
-{
-    mp_obj_t dict = mp_obj_new_dict(tensors.size());
-    for (const std::pair<const std::string, dl::TensorBase *> &entry : tensors) {
-        mp_obj_dict_store(
-            dict,
-            mp_obj_new_str(entry.first.c_str(), entry.first.size()),
-            espdl_tensor_info_to_tuple(entry.first, entry.second, with_data));
-    }
-    return dict;
 }
 
 static mp_obj_t espdl_model_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw, const mp_obj_t *all_args)
@@ -647,163 +195,27 @@ static mp_obj_t espdl_model_make_new(const mp_obj_type_t *type, size_t n_args, s
     std::array<float, 3> pad_values = espdl_arg_get_float3_or_default(args[ARG_pad].u_obj, {114.0f, 114.0f, 114.0f});
     espdl_validate_preprocess_std(std_values);
 
-    espdl_model_obj_t *self = mp_obj_malloc_with_finaliser(espdl_model_obj_t, type);
-    self->base.type = type;
-    self->model_data.data = nullptr;
-    self->model_data.size = 0;
-    self->model = nullptr;
-    self->image_preprocessor = nullptr;
-
-    self->model_data = espdl_read_model_from_vfs(args[ARG_path].u_obj);
-    self->model = espdl_create_model(&self->model_data, true);
-
-    self->model->minimize();
-    self->image_preprocessor = new (std::nothrow) dl::image::ImagePreprocessor(
-        self->model,
-        mean_values,
-        std_values,
-        args[ARG_rgb_swap].u_bool);
-    if (self->image_preprocessor == nullptr) {
-        espdl_model_destroy(self);
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("failed to allocate image preprocessor"));
-    }
-    if (args[ARG_letterbox].u_bool) {
-        self->image_preprocessor->enable_letterbox({
-            espdl_clamp_u8(pad_values[0]),
-            espdl_clamp_u8(pad_values[1]),
-            espdl_clamp_u8(pad_values[2]),
-        });
-    }
-
+    auto *self = mp_obj_malloc_with_finaliser(espdl_object_t, type);
+    self->owner = nullptr;
+    self->kind = 0;
+    self->topk = 10;
+    self->score_thr = 0;
+    self->nms_thr = 0;
+    self->softmax = false;
+    self->preprocess = espdl_preprocess(mean_values, std_values, args[ARG_letterbox].u_bool);
+    self->preprocess.rgb_swap = args[ARG_rgb_swap].u_bool;
+    self->preprocess.pad = {espdl_clamp_u8(pad_values[0]), espdl_clamp_u8(pad_values[1]), espdl_clamp_u8(pad_values[2])};
+    // Raw image inference uses a single row of preprocessing coordinates.
+    // This holds 1024 bilinear coordinates on ESP32, with scalar fallback for
+    // wider tensors. Task wrappers still reserve their candidate workspace.
+    self->owner = py_libs_owner_new(16 * 1024);
+    py_libs_owner_guard_t guard;
+    py_libs_owner_guard(&guard, &self->owner);
+    py_libs_owner_asset(self->owner, 0, mp_obj_str_get_str(args[ARG_path].u_obj));
+    py_libs_owner_load(self->owner, ESP_VISION_LIBS_ESPDL);
+    validate_task(self);
+    nlr_pop_jump_callback(false);
     return MP_OBJ_FROM_PTR(self);
-}
-
-static mp_obj_t espdl_model_predict(mp_obj_t self_in, mp_obj_t img_in)
-{
-    espdl_model_obj_t *self = (espdl_model_obj_t *)MP_OBJ_TO_PTR(self_in);
-    espdl_model_ensure_active(self);
-
-    image_t *img = espdl_get_image(img_in);
-    dl::image::img_t dl_img = espdl_make_dl_image(img);
-
-    self->image_preprocessor->preprocess(dl_img);
-    self->model->run();
-
-    return espdl_tensor_map_info_to_dict(self->model->get_outputs(), true);
-}
-static MP_DEFINE_CONST_FUN_OBJ_2(espdl_model_predict_obj, espdl_model_predict);
-
-static mp_obj_t espdl_model_inputs(mp_obj_t self_in)
-{
-    espdl_model_obj_t *self = (espdl_model_obj_t *)MP_OBJ_TO_PTR(self_in);
-    espdl_model_ensure_active(self);
-
-    return espdl_tensor_map_info_to_dict(self->model->get_inputs(), false);
-}
-static MP_DEFINE_CONST_FUN_OBJ_1(espdl_model_inputs_obj, espdl_model_inputs);
-
-static mp_obj_t espdl_model_outputs(mp_obj_t self_in)
-{
-    espdl_model_obj_t *self = (espdl_model_obj_t *)MP_OBJ_TO_PTR(self_in);
-    espdl_model_ensure_active(self);
-
-    return espdl_tensor_map_info_to_dict(self->model->get_outputs(), false);
-}
-static MP_DEFINE_CONST_FUN_OBJ_1(espdl_model_outputs_obj, espdl_model_outputs);
-
-static mp_obj_t espdl_model_deinit(mp_obj_t self_in)
-{
-    espdl_model_obj_t *self = (espdl_model_obj_t *)MP_OBJ_TO_PTR(self_in);
-    espdl_model_destroy(self);
-    return mp_const_none;
-}
-static MP_DEFINE_CONST_FUN_OBJ_1(espdl_model_deinit_obj, espdl_model_deinit);
-
-static const mp_rom_map_elem_t espdl_model_locals_dict_table[] = {
-    {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&espdl_model_deinit_obj)},
-    {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&espdl_model_deinit_obj)},
-    {MP_ROM_QSTR(MP_QSTR_inputs), MP_ROM_PTR(&espdl_model_inputs_obj)},
-    {MP_ROM_QSTR(MP_QSTR_outputs), MP_ROM_PTR(&espdl_model_outputs_obj)},
-    {MP_ROM_QSTR(MP_QSTR_predict), MP_ROM_PTR(&espdl_model_predict_obj)},
-};
-static MP_DEFINE_CONST_DICT(espdl_model_locals_dict, espdl_model_locals_dict_table);
-
-MP_DEFINE_CONST_OBJ_TYPE(
-    espdl_model_type,
-    MP_QSTR_Model,
-    MP_TYPE_FLAG_NONE,
-    make_new, reinterpret_cast<const void *>(espdl_model_make_new),
-    locals_dict, &espdl_model_locals_dict
-);
-
-static mp_obj_t espdl_detect_results_to_list(std::list<dl::detect::result_t> &results)
-{
-    mp_obj_t detections = mp_obj_new_list(0, nullptr);
-    for (const dl::detect::result_t &result : results) {
-        if (result.box.size() < 4) {
-            continue;
-        }
-
-        int x = result.box[0];
-        int y = result.box[1];
-        int w = result.box[2] - result.box[0] + 1;
-        int h = result.box[3] - result.box[1] + 1;
-        if ((w <= 0) || (h <= 0)) {
-            continue;
-        }
-
-        mp_obj_t tuple[6] = {
-            mp_obj_new_int(x),
-            mp_obj_new_int(y),
-            mp_obj_new_int(w),
-            mp_obj_new_int(h),
-            mp_obj_new_float(result.score),
-            mp_obj_new_int(result.category),
-        };
-        mp_obj_list_append(detections, mp_obj_new_tuple(MP_ARRAY_SIZE(tuple), tuple));
-    }
-
-    return detections;
-}
-
-static mp_obj_t espdl_pose_results_to_list(std::list<dl::detect::result_t> &results)
-{
-    mp_obj_t detections = mp_obj_new_list(0, nullptr);
-    for (const dl::detect::result_t &result : results) {
-        if (result.box.size() < 4) {
-            continue;
-        }
-
-        int x = result.box[0];
-        int y = result.box[1];
-        int w = result.box[2] - result.box[0] + 1;
-        int h = result.box[3] - result.box[1] + 1;
-        if ((w <= 0) || (h <= 0)) {
-            continue;
-        }
-
-        mp_obj_t keypoints = mp_obj_new_list(0, nullptr);
-        for (size_t i = 0; i + 1 < result.keypoint.size(); i += 2) {
-            mp_obj_t keypoint[2] = {
-                mp_obj_new_int(result.keypoint[i]),
-                mp_obj_new_int(result.keypoint[i + 1]),
-            };
-            mp_obj_list_append(keypoints, mp_obj_new_tuple(MP_ARRAY_SIZE(keypoint), keypoint));
-        }
-
-        mp_obj_t tuple[7] = {
-            mp_obj_new_int(x),
-            mp_obj_new_int(y),
-            mp_obj_new_int(w),
-            mp_obj_new_int(h),
-            mp_obj_new_float(result.score),
-            mp_obj_new_int(result.category),
-            keypoints,
-        };
-        mp_obj_list_append(detections, mp_obj_new_tuple(MP_ARRAY_SIZE(tuple), tuple));
-    }
-
-    return detections;
 }
 
 static mp_obj_t espdl_espdet_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw, const mp_obj_t *all_args)
@@ -833,118 +245,24 @@ static mp_obj_t espdl_espdet_make_new(const mp_obj_type_t *type, size_t n_args, 
         espdl_arg_get_float3_or_default(args[ARG_std].u_obj, {255.0f, 255.0f, 255.0f});
     espdl_validate_preprocess_std(std_values);
 
-    espdl_espdet_obj_t *self = mp_obj_malloc_with_finaliser(espdl_espdet_obj_t, type);
-    self->base.type = type;
-    self->model_data.data = nullptr;
-    self->model_data.size = 0;
-    self->model = nullptr;
-    self->image_preprocessor = nullptr;
-    self->postprocessor = nullptr;
+    auto *self = mp_obj_malloc_with_finaliser(espdl_object_t, type);
+    self->owner = nullptr;
+    self->kind = 1;
+    self->topk = 10;
     self->score_thr = score_thr;
     self->nms_thr = nms_thr;
-
-    self->model_data = espdl_read_model_from_vfs(args[ARG_path].u_obj);
-    self->model = espdl_create_model(&self->model_data, true);
-
-    self->model->minimize();
-    self->image_preprocessor =
-        new (std::nothrow) dl::image::ImagePreprocessor(self->model, mean_values, std_values);
-    if (self->image_preprocessor == nullptr) {
-        espdl_espdet_destroy(self);
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("failed to allocate image preprocessor"));
-    }
-    self->image_preprocessor->enable_letterbox({114, 114, 114});
-
-    std::vector<dl::detect::anchor_point_stage_t> espdet_stages = espdl_make_anchor_point_stages();
-
-    self->postprocessor = new (std::nothrow) dl::detect::ESPDetPostProcessor(
-        self->model,
-        self->image_preprocessor,
-        self->score_thr,
-        self->nms_thr,
-        10,
-        espdet_stages);
-    if (self->postprocessor == nullptr) {
-        espdl_espdet_destroy(self);
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("failed to allocate ESPDet postprocessor"));
-    }
-
+    self->softmax = false;
+    self->preprocess = espdl_preprocess(mean_values, std_values, true);
+    self->owner = py_libs_owner_new(0);
+    py_libs_owner_guard_t guard;
+    py_libs_owner_guard(&guard, &self->owner);
+    py_libs_owner_asset(self->owner, 0, mp_obj_str_get_str(args[ARG_path].u_obj));
+    py_libs_owner_load(self->owner, ESP_VISION_LIBS_ESPDL);
+    const auto config = detector_config(self);
+    py_libs_check(esp_vision_libs_espdet_prepare_workspace(self->owner->model, &config));
+    nlr_pop_jump_callback(false);
     return MP_OBJ_FROM_PTR(self);
 }
-
-static mp_obj_t espdl_espdet_detect(mp_obj_t self_in, mp_obj_t img_in)
-{
-    espdl_espdet_obj_t *self = (espdl_espdet_obj_t *)MP_OBJ_TO_PTR(self_in);
-    espdl_espdet_ensure_active(self);
-
-    image_t *img = espdl_get_image(img_in);
-    dl::image::img_t dl_img = espdl_make_dl_image(img);
-
-    self->image_preprocessor->preprocess(dl_img);
-    self->model->run();
-    self->postprocessor->clear_result();
-    self->postprocessor->postprocess();
-
-    std::list<dl::detect::result_t> &results = self->postprocessor->get_result(img->w, img->h);
-    return espdl_detect_results_to_list(results);
-}
-static MP_DEFINE_CONST_FUN_OBJ_2(espdl_espdet_detect_obj, espdl_espdet_detect);
-
-static mp_obj_t espdl_espdet_set_thresholds(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args)
-{
-    enum {
-        ARG_self,
-        ARG_score,
-        ARG_nms,
-    };
-    static const mp_arg_t allowed_args[] = {
-        {MP_QSTR_self, MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
-        {MP_QSTR_score, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
-        {MP_QSTR_nms, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
-    };
-
-    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
-    mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
-
-    espdl_espdet_obj_t *self = (espdl_espdet_obj_t *)MP_OBJ_TO_PTR(args[ARG_self].u_obj);
-    espdl_espdet_ensure_active(self);
-
-    if (args[ARG_score].u_obj != MP_OBJ_NULL) {
-        self->score_thr = mp_obj_get_float_to_f(args[ARG_score].u_obj);
-        self->postprocessor->set_score_thr(self->score_thr);
-    }
-    if (args[ARG_nms].u_obj != MP_OBJ_NULL) {
-        self->nms_thr = mp_obj_get_float_to_f(args[ARG_nms].u_obj);
-        self->postprocessor->set_nms_thr(self->nms_thr);
-    }
-
-    return args[ARG_self].u_obj;
-}
-static MP_DEFINE_CONST_FUN_OBJ_KW(espdl_espdet_set_thresholds_obj, 1, espdl_espdet_set_thresholds);
-
-static mp_obj_t espdl_espdet_deinit(mp_obj_t self_in)
-{
-    espdl_espdet_obj_t *self = (espdl_espdet_obj_t *)MP_OBJ_TO_PTR(self_in);
-    espdl_espdet_destroy(self);
-    return mp_const_none;
-}
-static MP_DEFINE_CONST_FUN_OBJ_1(espdl_espdet_deinit_obj, espdl_espdet_deinit);
-
-static const mp_rom_map_elem_t espdl_espdet_locals_dict_table[] = {
-    {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&espdl_espdet_deinit_obj)},
-    {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&espdl_espdet_deinit_obj)},
-    {MP_ROM_QSTR(MP_QSTR_detect), MP_ROM_PTR(&espdl_espdet_detect_obj)},
-    {MP_ROM_QSTR(MP_QSTR_set_thresholds), MP_ROM_PTR(&espdl_espdet_set_thresholds_obj)},
-};
-static MP_DEFINE_CONST_DICT(espdl_espdet_locals_dict, espdl_espdet_locals_dict_table);
-
-MP_DEFINE_CONST_OBJ_TYPE(
-    espdl_espdet_type,
-    MP_QSTR_ESPDet,
-    MP_TYPE_FLAG_NONE,
-    make_new, reinterpret_cast<const void *>(espdl_espdet_make_new),
-    locals_dict, &espdl_espdet_locals_dict
-);
 
 static mp_obj_t espdl_pedestrian_detect_make_new(
     const mp_obj_type_t *type,
@@ -972,126 +290,24 @@ static mp_obj_t espdl_pedestrian_detect_make_new(
     float nms_thr = espdl_arg_get_float_or_default(args[ARG_nms].u_obj, 0.5f);
     int topk = espdl_validate_topk(args[ARG_topk].u_int);
 
-    espdl_pedestrian_detect_obj_t *self = mp_obj_malloc_with_finaliser(espdl_pedestrian_detect_obj_t, type);
-    self->base.type = type;
-    self->model_data.data = nullptr;
-    self->model_data.size = 0;
-    self->model = nullptr;
-    self->image_preprocessor = nullptr;
-    self->postprocessor = nullptr;
+    std::array<float, 3> mean_values = {0, 0, 0}, std_values = {1, 1, 1};
+    auto *self = mp_obj_malloc_with_finaliser(espdl_object_t, type);
+    self->owner = nullptr;
+    self->kind = 2;
+    self->topk = topk;
     self->score_thr = score_thr;
     self->nms_thr = nms_thr;
-    self->topk = topk;
-
-    self->model_data = espdl_read_model_from_vfs(args[ARG_path].u_obj);
-    self->model = espdl_create_model(&self->model_data, true);
-
-    self->model->minimize();
-    self->image_preprocessor = new (std::nothrow) dl::image::ImagePreprocessor(
-        self->model,
-        std::array<float, 3> {0.0f, 0.0f, 0.0f},
-        std::array<float, 3> {1.0f, 1.0f, 1.0f});
-    if (self->image_preprocessor == nullptr) {
-        espdl_pedestrian_detect_destroy(self);
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("failed to allocate image preprocessor"));
-    }
-
-    std::vector<dl::detect::anchor_point_stage_t> pico_stages = espdl_make_anchor_point_stages();
-    self->postprocessor = new (std::nothrow) dl::detect::PicoPostprocessor(
-        self->model,
-        self->image_preprocessor,
-        self->score_thr,
-        self->nms_thr,
-        self->topk,
-        pico_stages);
-    if (self->postprocessor == nullptr) {
-        espdl_pedestrian_detect_destroy(self);
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("failed to allocate PedestrianDetect postprocessor"));
-    }
-
+    self->softmax = false;
+    self->preprocess = espdl_preprocess(mean_values, std_values, false);
+    self->owner = py_libs_owner_new(1024 * 1024);
+    py_libs_owner_guard_t guard;
+    py_libs_owner_guard(&guard, &self->owner);
+    py_libs_owner_asset(self->owner, 0, mp_obj_str_get_str(args[ARG_path].u_obj));
+    py_libs_owner_load(self->owner, ESP_VISION_LIBS_ESPDL);
+    validate_task(self);
+    nlr_pop_jump_callback(false);
     return MP_OBJ_FROM_PTR(self);
 }
-
-static mp_obj_t espdl_pedestrian_detect_detect(mp_obj_t self_in, mp_obj_t img_in)
-{
-    espdl_pedestrian_detect_obj_t *self = (espdl_pedestrian_detect_obj_t *)MP_OBJ_TO_PTR(self_in);
-    espdl_pedestrian_detect_ensure_active(self);
-
-    image_t *img = espdl_get_image(img_in);
-    dl::image::img_t dl_img = espdl_make_dl_image(img);
-
-    self->image_preprocessor->preprocess(dl_img);
-    self->model->run();
-    self->postprocessor->clear_result();
-    self->postprocessor->postprocess();
-
-    std::list<dl::detect::result_t> &results = self->postprocessor->get_result(img->w, img->h);
-    return espdl_detect_results_to_list(results);
-}
-static MP_DEFINE_CONST_FUN_OBJ_2(espdl_pedestrian_detect_detect_obj, espdl_pedestrian_detect_detect);
-
-static mp_obj_t espdl_pedestrian_detect_set_thresholds(
-    size_t n_args,
-    const mp_obj_t *pos_args,
-    mp_map_t *kw_args)
-{
-    enum {
-        ARG_self,
-        ARG_score,
-        ARG_nms,
-    };
-    static const mp_arg_t allowed_args[] = {
-        {MP_QSTR_self, MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
-        {MP_QSTR_score, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
-        {MP_QSTR_nms, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
-    };
-
-    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
-    mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
-
-    espdl_pedestrian_detect_obj_t *self =
-        (espdl_pedestrian_detect_obj_t *)MP_OBJ_TO_PTR(args[ARG_self].u_obj);
-    espdl_pedestrian_detect_ensure_active(self);
-
-    if (args[ARG_score].u_obj != MP_OBJ_NULL) {
-        self->score_thr = mp_obj_get_float_to_f(args[ARG_score].u_obj);
-        self->postprocessor->set_score_thr(self->score_thr);
-    }
-    if (args[ARG_nms].u_obj != MP_OBJ_NULL) {
-        self->nms_thr = mp_obj_get_float_to_f(args[ARG_nms].u_obj);
-        self->postprocessor->set_nms_thr(self->nms_thr);
-    }
-
-    return args[ARG_self].u_obj;
-}
-static MP_DEFINE_CONST_FUN_OBJ_KW(
-    espdl_pedestrian_detect_set_thresholds_obj,
-    1,
-    espdl_pedestrian_detect_set_thresholds);
-
-static mp_obj_t espdl_pedestrian_detect_deinit(mp_obj_t self_in)
-{
-    espdl_pedestrian_detect_obj_t *self = (espdl_pedestrian_detect_obj_t *)MP_OBJ_TO_PTR(self_in);
-    espdl_pedestrian_detect_destroy(self);
-    return mp_const_none;
-}
-static MP_DEFINE_CONST_FUN_OBJ_1(espdl_pedestrian_detect_deinit_obj, espdl_pedestrian_detect_deinit);
-
-static const mp_rom_map_elem_t espdl_pedestrian_detect_locals_dict_table[] = {
-    {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&espdl_pedestrian_detect_deinit_obj)},
-    {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&espdl_pedestrian_detect_deinit_obj)},
-    {MP_ROM_QSTR(MP_QSTR_detect), MP_ROM_PTR(&espdl_pedestrian_detect_detect_obj)},
-    {MP_ROM_QSTR(MP_QSTR_set_thresholds), MP_ROM_PTR(&espdl_pedestrian_detect_set_thresholds_obj)},
-};
-static MP_DEFINE_CONST_DICT(espdl_pedestrian_detect_locals_dict, espdl_pedestrian_detect_locals_dict_table);
-
-MP_DEFINE_CONST_OBJ_TYPE(
-    espdl_pedestrian_detect_type,
-    MP_QSTR_PedestrianDetect,
-    MP_TYPE_FLAG_NONE,
-    make_new, reinterpret_cast<const void *>(espdl_pedestrian_detect_make_new),
-    locals_dict, &espdl_pedestrian_detect_locals_dict
-);
 
 static mp_obj_t espdl_yolo11_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw, const mp_obj_t *all_args)
 {
@@ -1123,119 +339,23 @@ static mp_obj_t espdl_yolo11_make_new(const mp_obj_type_t *type, size_t n_args, 
         espdl_arg_get_float3_or_default(args[ARG_std].u_obj, {255.0f, 255.0f, 255.0f});
     espdl_validate_preprocess_std(std_values);
 
-    espdl_yolo11_obj_t *self = mp_obj_malloc_with_finaliser(espdl_yolo11_obj_t, type);
-    self->base.type = type;
-    self->model_data.data = nullptr;
-    self->model_data.size = 0;
-    self->model = nullptr;
-    self->image_preprocessor = nullptr;
-    self->postprocessor = nullptr;
+    auto *self = mp_obj_malloc_with_finaliser(espdl_object_t, type);
+    self->owner = nullptr;
+    self->kind = 3;
+    self->topk = topk;
     self->score_thr = score_thr;
     self->nms_thr = nms_thr;
-    self->topk = topk;
-
-    self->model_data = espdl_read_model_from_vfs(args[ARG_path].u_obj);
-    self->model = espdl_create_model(&self->model_data, true);
-
-    self->model->minimize();
-    self->image_preprocessor =
-        new (std::nothrow) dl::image::ImagePreprocessor(self->model, mean_values, std_values);
-    if (self->image_preprocessor == nullptr) {
-        espdl_yolo11_destroy(self);
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("failed to allocate image preprocessor"));
-    }
-    self->image_preprocessor->enable_letterbox({114, 114, 114});
-
-    std::vector<dl::detect::anchor_point_stage_t> yolo11_stages = espdl_make_anchor_point_stages();
-
-    self->postprocessor = new (std::nothrow) dl::detect::yolo11PostProcessor(
-        self->model,
-        self->image_preprocessor,
-        self->score_thr,
-        self->nms_thr,
-        self->topk,
-        yolo11_stages);
-    if (self->postprocessor == nullptr) {
-        espdl_yolo11_destroy(self);
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("failed to allocate YOLO11 postprocessor"));
-    }
-
+    self->softmax = false;
+    self->preprocess = espdl_preprocess(mean_values, std_values, true);
+    self->owner = py_libs_owner_new(1024 * 1024);
+    py_libs_owner_guard_t guard;
+    py_libs_owner_guard(&guard, &self->owner);
+    py_libs_owner_asset(self->owner, 0, mp_obj_str_get_str(args[ARG_path].u_obj));
+    py_libs_owner_load(self->owner, ESP_VISION_LIBS_ESPDL);
+    validate_task(self);
+    nlr_pop_jump_callback(false);
     return MP_OBJ_FROM_PTR(self);
 }
-
-static mp_obj_t espdl_yolo11_detect(mp_obj_t self_in, mp_obj_t img_in)
-{
-    espdl_yolo11_obj_t *self = (espdl_yolo11_obj_t *)MP_OBJ_TO_PTR(self_in);
-    espdl_yolo11_ensure_active(self);
-
-    image_t *img = espdl_get_image(img_in);
-    dl::image::img_t dl_img = espdl_make_dl_image(img);
-
-    self->image_preprocessor->preprocess(dl_img);
-    self->model->run();
-    self->postprocessor->clear_result();
-    self->postprocessor->postprocess();
-
-    std::list<dl::detect::result_t> &results = self->postprocessor->get_result(img->w, img->h);
-    return espdl_detect_results_to_list(results);
-}
-static MP_DEFINE_CONST_FUN_OBJ_2(espdl_yolo11_detect_obj, espdl_yolo11_detect);
-
-static mp_obj_t espdl_yolo11_set_thresholds(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args)
-{
-    enum {
-        ARG_self,
-        ARG_score,
-        ARG_nms,
-    };
-    static const mp_arg_t allowed_args[] = {
-        {MP_QSTR_self, MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
-        {MP_QSTR_score, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
-        {MP_QSTR_nms, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
-    };
-
-    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
-    mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
-
-    espdl_yolo11_obj_t *self = (espdl_yolo11_obj_t *)MP_OBJ_TO_PTR(args[ARG_self].u_obj);
-    espdl_yolo11_ensure_active(self);
-
-    if (args[ARG_score].u_obj != MP_OBJ_NULL) {
-        self->score_thr = mp_obj_get_float_to_f(args[ARG_score].u_obj);
-        self->postprocessor->set_score_thr(self->score_thr);
-    }
-    if (args[ARG_nms].u_obj != MP_OBJ_NULL) {
-        self->nms_thr = mp_obj_get_float_to_f(args[ARG_nms].u_obj);
-        self->postprocessor->set_nms_thr(self->nms_thr);
-    }
-
-    return args[ARG_self].u_obj;
-}
-static MP_DEFINE_CONST_FUN_OBJ_KW(espdl_yolo11_set_thresholds_obj, 1, espdl_yolo11_set_thresholds);
-
-static mp_obj_t espdl_yolo11_deinit(mp_obj_t self_in)
-{
-    espdl_yolo11_obj_t *self = (espdl_yolo11_obj_t *)MP_OBJ_TO_PTR(self_in);
-    espdl_yolo11_destroy(self);
-    return mp_const_none;
-}
-static MP_DEFINE_CONST_FUN_OBJ_1(espdl_yolo11_deinit_obj, espdl_yolo11_deinit);
-
-static const mp_rom_map_elem_t espdl_yolo11_locals_dict_table[] = {
-    {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&espdl_yolo11_deinit_obj)},
-    {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&espdl_yolo11_deinit_obj)},
-    {MP_ROM_QSTR(MP_QSTR_detect), MP_ROM_PTR(&espdl_yolo11_detect_obj)},
-    {MP_ROM_QSTR(MP_QSTR_set_thresholds), MP_ROM_PTR(&espdl_yolo11_set_thresholds_obj)},
-};
-static MP_DEFINE_CONST_DICT(espdl_yolo11_locals_dict, espdl_yolo11_locals_dict_table);
-
-MP_DEFINE_CONST_OBJ_TYPE(
-    espdl_yolo11_type,
-    MP_QSTR_YOLO11,
-    MP_TYPE_FLAG_NONE,
-    make_new, reinterpret_cast<const void *>(espdl_yolo11_make_new),
-    locals_dict, &espdl_yolo11_locals_dict
-);
 
 static mp_obj_t espdl_yolo11n_pose_make_new(
     const mp_obj_type_t *type,
@@ -1271,119 +391,23 @@ static mp_obj_t espdl_yolo11n_pose_make_new(
         espdl_arg_get_float3_or_default(args[ARG_std].u_obj, {255.0f, 255.0f, 255.0f});
     espdl_validate_preprocess_std(std_values);
 
-    espdl_yolo11n_pose_obj_t *self = mp_obj_malloc_with_finaliser(espdl_yolo11n_pose_obj_t, type);
-    self->base.type = type;
-    self->model_data.data = nullptr;
-    self->model_data.size = 0;
-    self->model = nullptr;
-    self->image_preprocessor = nullptr;
-    self->postprocessor = nullptr;
+    auto *self = mp_obj_malloc_with_finaliser(espdl_object_t, type);
+    self->owner = nullptr;
+    self->kind = 4;
+    self->topk = topk;
     self->score_thr = score_thr;
     self->nms_thr = nms_thr;
-    self->topk = topk;
-
-    self->model_data = espdl_read_model_from_vfs(args[ARG_path].u_obj);
-    self->model = espdl_create_model(&self->model_data, true);
-
-    self->model->minimize();
-    self->image_preprocessor =
-        new (std::nothrow) dl::image::ImagePreprocessor(self->model, mean_values, std_values);
-    if (self->image_preprocessor == nullptr) {
-        espdl_yolo11n_pose_destroy(self);
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("failed to allocate image preprocessor"));
-    }
-    self->image_preprocessor->enable_letterbox({114, 114, 114});
-
-    std::vector<dl::detect::anchor_point_stage_t> yolo11_stages = espdl_make_anchor_point_stages();
-
-    self->postprocessor = new (std::nothrow) dl::detect::yolo11posePostProcessor(
-        self->model,
-        self->image_preprocessor,
-        self->score_thr,
-        self->nms_thr,
-        self->topk,
-        yolo11_stages);
-    if (self->postprocessor == nullptr) {
-        espdl_yolo11n_pose_destroy(self);
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("failed to allocate YOLO11nPose postprocessor"));
-    }
-
+    self->softmax = false;
+    self->preprocess = espdl_preprocess(mean_values, std_values, true);
+    self->owner = py_libs_owner_new(1024 * 1024);
+    py_libs_owner_guard_t guard;
+    py_libs_owner_guard(&guard, &self->owner);
+    py_libs_owner_asset(self->owner, 0, mp_obj_str_get_str(args[ARG_path].u_obj));
+    py_libs_owner_load(self->owner, ESP_VISION_LIBS_ESPDL);
+    validate_task(self);
+    nlr_pop_jump_callback(false);
     return MP_OBJ_FROM_PTR(self);
 }
-
-static mp_obj_t espdl_yolo11n_pose_detect(mp_obj_t self_in, mp_obj_t img_in)
-{
-    espdl_yolo11n_pose_obj_t *self = (espdl_yolo11n_pose_obj_t *)MP_OBJ_TO_PTR(self_in);
-    espdl_yolo11n_pose_ensure_active(self);
-
-    image_t *img = espdl_get_image(img_in);
-    dl::image::img_t dl_img = espdl_make_dl_image(img);
-
-    self->image_preprocessor->preprocess(dl_img);
-    self->model->run();
-    self->postprocessor->clear_result();
-    self->postprocessor->postprocess();
-
-    std::list<dl::detect::result_t> &results = self->postprocessor->get_result(img->w, img->h);
-    return espdl_pose_results_to_list(results);
-}
-static MP_DEFINE_CONST_FUN_OBJ_2(espdl_yolo11n_pose_detect_obj, espdl_yolo11n_pose_detect);
-
-static mp_obj_t espdl_yolo11n_pose_set_thresholds(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args)
-{
-    enum {
-        ARG_self,
-        ARG_score,
-        ARG_nms,
-    };
-    static const mp_arg_t allowed_args[] = {
-        {MP_QSTR_self, MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
-        {MP_QSTR_score, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
-        {MP_QSTR_nms, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
-    };
-
-    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
-    mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
-
-    espdl_yolo11n_pose_obj_t *self = (espdl_yolo11n_pose_obj_t *)MP_OBJ_TO_PTR(args[ARG_self].u_obj);
-    espdl_yolo11n_pose_ensure_active(self);
-
-    if (args[ARG_score].u_obj != MP_OBJ_NULL) {
-        self->score_thr = mp_obj_get_float_to_f(args[ARG_score].u_obj);
-        self->postprocessor->set_score_thr(self->score_thr);
-    }
-    if (args[ARG_nms].u_obj != MP_OBJ_NULL) {
-        self->nms_thr = mp_obj_get_float_to_f(args[ARG_nms].u_obj);
-        self->postprocessor->set_nms_thr(self->nms_thr);
-    }
-
-    return args[ARG_self].u_obj;
-}
-static MP_DEFINE_CONST_FUN_OBJ_KW(espdl_yolo11n_pose_set_thresholds_obj, 1, espdl_yolo11n_pose_set_thresholds);
-
-static mp_obj_t espdl_yolo11n_pose_deinit(mp_obj_t self_in)
-{
-    espdl_yolo11n_pose_obj_t *self = (espdl_yolo11n_pose_obj_t *)MP_OBJ_TO_PTR(self_in);
-    espdl_yolo11n_pose_destroy(self);
-    return mp_const_none;
-}
-static MP_DEFINE_CONST_FUN_OBJ_1(espdl_yolo11n_pose_deinit_obj, espdl_yolo11n_pose_deinit);
-
-static const mp_rom_map_elem_t espdl_yolo11n_pose_locals_dict_table[] = {
-    {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&espdl_yolo11n_pose_deinit_obj)},
-    {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&espdl_yolo11n_pose_deinit_obj)},
-    {MP_ROM_QSTR(MP_QSTR_detect), MP_ROM_PTR(&espdl_yolo11n_pose_detect_obj)},
-    {MP_ROM_QSTR(MP_QSTR_set_thresholds), MP_ROM_PTR(&espdl_yolo11n_pose_set_thresholds_obj)},
-};
-static MP_DEFINE_CONST_DICT(espdl_yolo11n_pose_locals_dict, espdl_yolo11n_pose_locals_dict_table);
-
-MP_DEFINE_CONST_OBJ_TYPE(
-    espdl_yolo11n_pose_type,
-    MP_QSTR_YOLO11nPose,
-    MP_TYPE_FLAG_NONE,
-    make_new, reinterpret_cast<const void *>(espdl_yolo11n_pose_make_new),
-    locals_dict, &espdl_yolo11n_pose_locals_dict
-);
 
 static mp_obj_t espdl_imagenet_cls_make_new(
     const mp_obj_type_t *type,
@@ -1419,65 +443,271 @@ static mp_obj_t espdl_imagenet_cls_make_new(
         espdl_arg_get_float3_or_default(args[ARG_std].u_obj, {58.395f, 57.12f, 57.375f});
     espdl_validate_preprocess_std(std_values);
 
-    espdl_imagenet_cls_obj_t *self = mp_obj_malloc_with_finaliser(espdl_imagenet_cls_obj_t, type);
-    self->base.type = type;
-    self->model_data.data = nullptr;
-    self->model_data.size = 0;
-    self->model = nullptr;
-    self->image_preprocessor = nullptr;
-    self->postprocessor = nullptr;
+    auto *self = mp_obj_malloc_with_finaliser(espdl_object_t, type);
+    self->owner = nullptr;
+    self->kind = 5;
     self->topk = topk;
     self->score_thr = score_thr;
-
-    self->model_data = espdl_read_model_from_vfs(args[ARG_path].u_obj);
-    self->model = espdl_create_model(&self->model_data, true);
-
-    self->model->minimize();
-    self->image_preprocessor =
-        new (std::nothrow) dl::image::ImagePreprocessor(self->model, mean_values, std_values);
-    if (self->image_preprocessor == nullptr) {
-        espdl_imagenet_cls_destroy(self);
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("failed to allocate image preprocessor"));
-    }
-
-    self->postprocessor = new (std::nothrow) dl::cls::ImageNetClsPostprocessor(
-        self->model,
-        self->topk,
-        self->score_thr,
-        args[ARG_softmax].u_bool);
-    if (self->postprocessor == nullptr) {
-        espdl_imagenet_cls_destroy(self);
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("failed to allocate ImageNetCls postprocessor"));
-    }
-
+    self->nms_thr = 0;
+    self->softmax = args[ARG_softmax].u_bool;
+    self->preprocess = espdl_preprocess(mean_values, std_values, false);
+    self->owner = py_libs_owner_new(1024 * 1024);
+    py_libs_owner_guard_t guard;
+    py_libs_owner_guard(&guard, &self->owner);
+    py_libs_owner_asset(self->owner, 0, mp_obj_str_get_str(args[ARG_path].u_obj));
+    py_libs_owner_load(self->owner, ESP_VISION_LIBS_ESPDL);
+    validate_task(self);
+    nlr_pop_jump_callback(false);
     return MP_OBJ_FROM_PTR(self);
 }
 
-static mp_obj_t espdl_imagenet_cls_classify(mp_obj_t self_in, mp_obj_t img_in)
+static mp_obj_t tensor_dict(espdl_object_t *self, esp_vision_libs_tensor_direction_t direction,
+                            const esp_vision_libs_tensor_buffer_t *data)
 {
-    espdl_imagenet_cls_obj_t *self = (espdl_imagenet_cls_obj_t *)MP_OBJ_TO_PTR(self_in);
-    espdl_imagenet_cls_ensure_active(self);
+    esp_vision_libs_model_info_t info;
+    py_libs_check(esp_vision_libs_model_get_info(self->owner->model, &info));
+    size_t count = direction == ESP_VISION_LIBS_INPUT ? info.input_count : info.output_count;
+    mp_obj_t dict = mp_obj_new_dict(count);
+    // Preserve the published Python dtype numbers without importing ESP-DL types.
+    const int dtype_numbers[] = {1, 3, 2, 5, 4, 6};
+    for (size_t i = 0; i < count; ++i) {
+        esp_vision_libs_tensor_info_t tensor;
+        py_libs_check(esp_vision_libs_model_get_tensor_info(self->owner->model, direction, i, &tensor));
+        auto *shape = (mp_obj_tuple_t *)MP_OBJ_TO_PTR(mp_obj_new_tuple(tensor.rank, nullptr));
+        for (size_t j = 0; j < tensor.rank; ++j) {
+            shape->items[j] = mp_obj_new_int(tensor.dimensions[j]);
+        }
+        int exponent = tensor.quantization.kind == ESP_VISION_LIBS_QUANT_POWER_OF_TWO ? tensor.quantization.exponents[0] : 0;
+        mp_obj_t name = mp_obj_new_str(tensor.name, std::strlen(tensor.name));
+        mp_obj_t values[5] = {name, MP_OBJ_FROM_PTR(shape), mp_obj_new_int(dtype_numbers[tensor.dtype]), mp_obj_new_int(exponent), mp_const_none};
+        if (data) {
+            values[4] = mp_obj_new_bytes((const byte *)data[i].data, data[i].size_bytes);
+        }
+        mp_obj_dict_store(dict, name, mp_obj_new_tuple(data ? 5 : 4, values));
+    }
+    return dict;
+}
+static mp_obj_t espdl_model_inputs(mp_obj_t self_in)
+{
+    auto *self = (espdl_object_t *)MP_OBJ_TO_PTR(self_in); espdl_ensure_active(self->owner);
+    return tensor_dict(self, ESP_VISION_LIBS_INPUT, nullptr);
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(espdl_model_inputs_obj, espdl_model_inputs);
+static mp_obj_t espdl_model_outputs(mp_obj_t self_in)
+{
+    auto *self = (espdl_object_t *)MP_OBJ_TO_PTR(self_in); espdl_ensure_active(self->owner);
+    return tensor_dict(self, ESP_VISION_LIBS_OUTPUT, nullptr);
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(espdl_model_outputs_obj, espdl_model_outputs);
+static mp_obj_t espdl_model_predict(mp_obj_t self_in, mp_obj_t image_in)
+{
+    auto *self = (espdl_object_t *)MP_OBJ_TO_PTR(self_in); espdl_ensure_active(self->owner);
+    auto image = py_libs_image(espdl_get_image(image_in));
+    esp_vision_libs_model_info_t info;
+    py_libs_check(esp_vision_libs_model_get_info(self->owner->model, &info));
+    auto *outputs = m_new(esp_vision_libs_tensor_buffer_t, info.output_count);
+    for (size_t i = 0; i < info.output_count; ++i) {
+        esp_vision_libs_tensor_info_t tensor;
+        py_libs_check(esp_vision_libs_model_get_tensor_info(self->owner->model, ESP_VISION_LIBS_OUTPUT, i, &tensor));
+        outputs[i] = {m_new(uint8_t, tensor.size_bytes), tensor.size_bytes, 0, 0};
+    }
+    py_libs_check(esp_vision_libs_model_run_image(self->owner->model, &image, &self->preprocess, outputs, info.output_count, nullptr));
+    return tensor_dict(self, ESP_VISION_LIBS_OUTPUT, outputs);
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(espdl_model_predict_obj, espdl_model_predict);
 
-    image_t *img = espdl_get_image(img_in);
-    dl::image::img_t dl_img = espdl_make_dl_image(img);
+static mp_obj_t detection_tuple(const esp_vision_libs_detection_t &value, mp_obj_t keypoints)
+{
+    mp_obj_t items[7] = {mp_obj_new_int(value.box.x), mp_obj_new_int(value.box.y),
+                         mp_obj_new_int(value.box.width), mp_obj_new_int(value.box.height), mp_obj_new_float(value.score),
+                         mp_obj_new_int(value.class_id), keypoints
+                        };
+    return mp_obj_new_tuple(keypoints == MP_OBJ_NULL ? 6 : 7, items);
+}
+static mp_obj_t espdl_detect(mp_obj_t self_in, mp_obj_t image_in)
+{
+    auto *self = (espdl_object_t *)MP_OBJ_TO_PTR(self_in); espdl_ensure_active(self->owner);
+    auto image = py_libs_image(espdl_get_image(image_in));
+    mp_obj_t results = mp_obj_new_list(0, nullptr);
+    if (self->kind == 4) {
+        auto config = pose_config(self);
+        esp_vision_libs_pose_config_t options = {self->score_thr, self->nms_thr, 0.5f, size_t(self->topk)};
+        esp_vision_libs_pose_buffer_t poses = {m_new(esp_vision_libs_pose_t, self->topk), size_t(self->topk), 0, 0};
+        esp_vision_libs_keypoint_buffer_t points = {m_new(esp_vision_libs_keypoint_t, self->topk * 17), size_t(self->topk) * 17, 0, 0};
+        py_libs_check(esp_vision_libs_pose_task_run(self->owner->model, &image, &config, &options, &poses, &points));
+        for (size_t i = 0; i < poses.count; ++i) {
+            mp_obj_t keypoints = mp_obj_new_list(0, nullptr);
+            auto range = poses.items[i].keypoints;
+            for (size_t j = 0; j < range.count; ++j) {
+                auto &point = points.items[range.offset + j];
+                mp_obj_t xy[2] = {mp_obj_new_int(int(point.x)), mp_obj_new_int(int(point.y))};
+                mp_obj_list_append(keypoints, mp_obj_new_tuple(2, xy));
+            }
+            mp_obj_list_append(results, detection_tuple(poses.items[i].detection, keypoints));
+        }
+    } else {
+        auto config = detector_config(self);
+        esp_vision_libs_detect_config_t options = {self->score_thr, self->nms_thr, size_t(self->topk)};
+        esp_vision_libs_detection_t local[10];
+        const size_t capacity = self->topk;
+        auto *items = capacity <= MP_ARRAY_SIZE(local) ? local : m_new(esp_vision_libs_detection_t, capacity);
+        esp_vision_libs_detection_buffer_t detections = {items, capacity, 0, 0};
+        py_libs_check(esp_vision_libs_detector_run(self->owner->model, &image, &config, &options, &detections));
+        for (size_t i = 0; i < detections.count; ++i) {
+            mp_obj_list_append(results, detection_tuple(detections.items[i], MP_OBJ_NULL));
+        }
+    }
+    return results;
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(espdl_detect_obj, espdl_detect);
+static mp_obj_t espdl_classify(mp_obj_t self_in, mp_obj_t image_in)
+{
+    auto *self = (espdl_object_t *)MP_OBJ_TO_PTR(self_in); espdl_ensure_active(self->owner);
+    auto image = py_libs_image(espdl_get_image(image_in));
+    auto config = classifier_config(self);
+    esp_vision_libs_classifier_validation_info_t metadata;
+    py_libs_check(esp_vision_libs_classifier_validate(self->owner->model, &config, &metadata));
+    esp_vision_libs_classify_config_t options = {self->score_thr, size_t(self->topk), self->softmax};
+    esp_vision_libs_classification_buffer_t out = {m_new(esp_vision_libs_classification_t, self->topk), size_t(self->topk), 0, 0};
+    py_libs_check(esp_vision_libs_classifier_run(self->owner->model, &image, &config, &options, &out));
+    mp_obj_t results = mp_obj_new_list(0, nullptr);
+    for (size_t i = 0; i < out.count; ++i) {
+        const auto &item = out.items[i];
+        // Python historically excludes scores equal to the threshold.
+        if (item.score <= self->score_thr) {
+            continue;
+        }
+        const char *label = item.class_id >= 0 && size_t(item.class_id) < metadata.label_count ? metadata.labels[item.class_id] : "";
+        mp_obj_t values[2] = {mp_obj_new_str(label, std::strlen(label)), mp_obj_new_float(item.score)};
+        mp_obj_list_append(results, mp_obj_new_tuple(2, values));
+    }
+    return results;
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(espdl_classify_obj, espdl_classify);
 
-    self->image_preprocessor->preprocess(dl_img);
-    self->model->run();
+static mp_obj_t espdl_espdet_set_thresholds(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args)
+{
+    enum {
+        ARG_self,
+        ARG_score,
+        ARG_nms,
+    };
+    static const mp_arg_t allowed_args[] = {
+        {MP_QSTR_self, MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
+        {MP_QSTR_score, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
+        {MP_QSTR_nms, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
+    };
 
-    std::vector<dl::cls::result_t> &results = self->postprocessor->postprocess();
-    mp_obj_t classifications = mp_obj_new_list(0, nullptr);
-    for (const dl::cls::result_t &result : results) {
-        const char *cat_name = result.cat_name == nullptr ? "" : result.cat_name;
-        mp_obj_t tuple[2] = {
-            mp_obj_new_str(cat_name, std::strlen(cat_name)),
-            mp_obj_new_float(result.score),
-        };
-        mp_obj_list_append(classifications, mp_obj_new_tuple(MP_ARRAY_SIZE(tuple), tuple));
+    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+    mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
+
+    espdl_espdet_obj_t *self = (espdl_espdet_obj_t *)MP_OBJ_TO_PTR(args[ARG_self].u_obj);
+    espdl_ensure_active(self->owner);
+
+    if (args[ARG_score].u_obj != MP_OBJ_NULL) {
+        self->score_thr = mp_obj_get_float_to_f(args[ARG_score].u_obj);
+    }
+    if (args[ARG_nms].u_obj != MP_OBJ_NULL) {
+        self->nms_thr = mp_obj_get_float_to_f(args[ARG_nms].u_obj);
     }
 
-    return classifications;
+    return args[ARG_self].u_obj;
 }
-static MP_DEFINE_CONST_FUN_OBJ_2(espdl_imagenet_cls_classify_obj, espdl_imagenet_cls_classify);
+static MP_DEFINE_CONST_FUN_OBJ_KW(espdl_espdet_set_thresholds_obj, 1, espdl_espdet_set_thresholds);
+
+static mp_obj_t espdl_pedestrian_detect_set_thresholds(
+    size_t n_args,
+    const mp_obj_t *pos_args,
+    mp_map_t *kw_args)
+{
+    enum {
+        ARG_self,
+        ARG_score,
+        ARG_nms,
+    };
+    static const mp_arg_t allowed_args[] = {
+        {MP_QSTR_self, MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
+        {MP_QSTR_score, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
+        {MP_QSTR_nms, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
+    };
+
+    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+    mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
+
+    espdl_pedestrian_detect_obj_t *self =
+        (espdl_pedestrian_detect_obj_t *)MP_OBJ_TO_PTR(args[ARG_self].u_obj);
+    espdl_ensure_active(self->owner);
+
+    if (args[ARG_score].u_obj != MP_OBJ_NULL) {
+        self->score_thr = mp_obj_get_float_to_f(args[ARG_score].u_obj);
+    }
+    if (args[ARG_nms].u_obj != MP_OBJ_NULL) {
+        self->nms_thr = mp_obj_get_float_to_f(args[ARG_nms].u_obj);
+    }
+
+    return args[ARG_self].u_obj;
+}
+static MP_DEFINE_CONST_FUN_OBJ_KW(espdl_pedestrian_detect_set_thresholds_obj, 1, espdl_pedestrian_detect_set_thresholds);
+
+static mp_obj_t espdl_yolo11_set_thresholds(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args)
+{
+    enum {
+        ARG_self,
+        ARG_score,
+        ARG_nms,
+    };
+    static const mp_arg_t allowed_args[] = {
+        {MP_QSTR_self, MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
+        {MP_QSTR_score, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
+        {MP_QSTR_nms, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
+    };
+
+    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+    mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
+
+    espdl_yolo11_obj_t *self = (espdl_yolo11_obj_t *)MP_OBJ_TO_PTR(args[ARG_self].u_obj);
+    espdl_ensure_active(self->owner);
+
+    if (args[ARG_score].u_obj != MP_OBJ_NULL) {
+        self->score_thr = mp_obj_get_float_to_f(args[ARG_score].u_obj);
+    }
+    if (args[ARG_nms].u_obj != MP_OBJ_NULL) {
+        self->nms_thr = mp_obj_get_float_to_f(args[ARG_nms].u_obj);
+    }
+
+    return args[ARG_self].u_obj;
+}
+static MP_DEFINE_CONST_FUN_OBJ_KW(espdl_yolo11_set_thresholds_obj, 1, espdl_yolo11_set_thresholds);
+
+static mp_obj_t espdl_yolo11n_pose_set_thresholds(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args)
+{
+    enum {
+        ARG_self,
+        ARG_score,
+        ARG_nms,
+    };
+    static const mp_arg_t allowed_args[] = {
+        {MP_QSTR_self, MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
+        {MP_QSTR_score, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
+        {MP_QSTR_nms, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
+    };
+
+    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+    mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
+
+    espdl_yolo11n_pose_obj_t *self = (espdl_yolo11n_pose_obj_t *)MP_OBJ_TO_PTR(args[ARG_self].u_obj);
+    espdl_ensure_active(self->owner);
+
+    if (args[ARG_score].u_obj != MP_OBJ_NULL) {
+        self->score_thr = mp_obj_get_float_to_f(args[ARG_score].u_obj);
+    }
+    if (args[ARG_nms].u_obj != MP_OBJ_NULL) {
+        self->nms_thr = mp_obj_get_float_to_f(args[ARG_nms].u_obj);
+    }
+
+    return args[ARG_self].u_obj;
+}
+static MP_DEFINE_CONST_FUN_OBJ_KW(espdl_yolo11n_pose_set_thresholds_obj, 1, espdl_yolo11n_pose_set_thresholds);
 
 static mp_obj_t espdl_imagenet_cls_set_thresholds(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args)
 {
@@ -1496,33 +726,105 @@ static mp_obj_t espdl_imagenet_cls_set_thresholds(size_t n_args, const mp_obj_t 
     mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
 
     espdl_imagenet_cls_obj_t *self = (espdl_imagenet_cls_obj_t *)MP_OBJ_TO_PTR(args[ARG_self].u_obj);
-    espdl_imagenet_cls_ensure_active(self);
+    espdl_ensure_active(self->owner);
 
     if (args[ARG_topk].u_obj != MP_OBJ_NULL) {
         self->topk = espdl_validate_topk(mp_obj_get_int(args[ARG_topk].u_obj));
-        self->postprocessor->set_topk(self->topk);
+
     }
     if (args[ARG_score].u_obj != MP_OBJ_NULL) {
         self->score_thr = mp_obj_get_float_to_f(args[ARG_score].u_obj);
-        self->postprocessor->set_score_thr(self->score_thr);
     }
 
     return args[ARG_self].u_obj;
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(espdl_imagenet_cls_set_thresholds_obj, 1, espdl_imagenet_cls_set_thresholds);
 
-static mp_obj_t espdl_imagenet_cls_deinit(mp_obj_t self_in)
-{
-    espdl_imagenet_cls_obj_t *self = (espdl_imagenet_cls_obj_t *)MP_OBJ_TO_PTR(self_in);
-    espdl_imagenet_cls_destroy(self);
-    return mp_const_none;
-}
-static MP_DEFINE_CONST_FUN_OBJ_1(espdl_imagenet_cls_deinit_obj, espdl_imagenet_cls_deinit);
+static const mp_rom_map_elem_t espdl_model_locals_dict_table[] = {
+    {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&espdl_deinit_obj)},
+    {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&espdl_deinit_obj)},
+    {MP_ROM_QSTR(MP_QSTR_inputs), MP_ROM_PTR(&espdl_model_inputs_obj)},
+    {MP_ROM_QSTR(MP_QSTR_outputs), MP_ROM_PTR(&espdl_model_outputs_obj)},
+    {MP_ROM_QSTR(MP_QSTR_predict), MP_ROM_PTR(&espdl_model_predict_obj)},
+};
+static MP_DEFINE_CONST_DICT(espdl_model_locals_dict, espdl_model_locals_dict_table);
+
+MP_DEFINE_CONST_OBJ_TYPE(
+    espdl_model_type,
+    MP_QSTR_Model,
+    MP_TYPE_FLAG_NONE,
+    make_new, reinterpret_cast<const void *>(espdl_model_make_new),
+    locals_dict, &espdl_model_locals_dict
+);
+
+static const mp_rom_map_elem_t espdl_espdet_locals_dict_table[] = {
+    {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&espdl_deinit_obj)},
+    {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&espdl_deinit_obj)},
+    {MP_ROM_QSTR(MP_QSTR_detect), MP_ROM_PTR(&espdl_detect_obj)},
+    {MP_ROM_QSTR(MP_QSTR_set_thresholds), MP_ROM_PTR(&espdl_espdet_set_thresholds_obj)},
+};
+static MP_DEFINE_CONST_DICT(espdl_espdet_locals_dict, espdl_espdet_locals_dict_table);
+
+MP_DEFINE_CONST_OBJ_TYPE(
+    espdl_espdet_type,
+    MP_QSTR_ESPDet,
+    MP_TYPE_FLAG_NONE,
+    make_new, reinterpret_cast<const void *>(espdl_espdet_make_new),
+    locals_dict, &espdl_espdet_locals_dict
+);
+
+static const mp_rom_map_elem_t espdl_pedestrian_detect_locals_dict_table[] = {
+    {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&espdl_deinit_obj)},
+    {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&espdl_deinit_obj)},
+    {MP_ROM_QSTR(MP_QSTR_detect), MP_ROM_PTR(&espdl_detect_obj)},
+    {MP_ROM_QSTR(MP_QSTR_set_thresholds), MP_ROM_PTR(&espdl_pedestrian_detect_set_thresholds_obj)},
+};
+static MP_DEFINE_CONST_DICT(espdl_pedestrian_detect_locals_dict, espdl_pedestrian_detect_locals_dict_table);
+
+MP_DEFINE_CONST_OBJ_TYPE(
+    espdl_pedestrian_detect_type,
+    MP_QSTR_PedestrianDetect,
+    MP_TYPE_FLAG_NONE,
+    make_new, reinterpret_cast<const void *>(espdl_pedestrian_detect_make_new),
+    locals_dict, &espdl_pedestrian_detect_locals_dict
+);
+
+static const mp_rom_map_elem_t espdl_yolo11_locals_dict_table[] = {
+    {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&espdl_deinit_obj)},
+    {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&espdl_deinit_obj)},
+    {MP_ROM_QSTR(MP_QSTR_detect), MP_ROM_PTR(&espdl_detect_obj)},
+    {MP_ROM_QSTR(MP_QSTR_set_thresholds), MP_ROM_PTR(&espdl_yolo11_set_thresholds_obj)},
+};
+static MP_DEFINE_CONST_DICT(espdl_yolo11_locals_dict, espdl_yolo11_locals_dict_table);
+
+MP_DEFINE_CONST_OBJ_TYPE(
+    espdl_yolo11_type,
+    MP_QSTR_YOLO11,
+    MP_TYPE_FLAG_NONE,
+    make_new, reinterpret_cast<const void *>(espdl_yolo11_make_new),
+    locals_dict, &espdl_yolo11_locals_dict
+);
+
+static const mp_rom_map_elem_t espdl_yolo11n_pose_locals_dict_table[] = {
+    {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&espdl_deinit_obj)},
+    {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&espdl_deinit_obj)},
+    {MP_ROM_QSTR(MP_QSTR_detect), MP_ROM_PTR(&espdl_detect_obj)},
+    {MP_ROM_QSTR(MP_QSTR_set_thresholds), MP_ROM_PTR(&espdl_yolo11n_pose_set_thresholds_obj)},
+};
+static MP_DEFINE_CONST_DICT(espdl_yolo11n_pose_locals_dict, espdl_yolo11n_pose_locals_dict_table);
+
+MP_DEFINE_CONST_OBJ_TYPE(
+    espdl_yolo11n_pose_type,
+    MP_QSTR_YOLO11nPose,
+    MP_TYPE_FLAG_NONE,
+    make_new, reinterpret_cast<const void *>(espdl_yolo11n_pose_make_new),
+    locals_dict, &espdl_yolo11n_pose_locals_dict
+);
 
 static const mp_rom_map_elem_t espdl_imagenet_cls_locals_dict_table[] = {
-    {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&espdl_imagenet_cls_deinit_obj)},
-    {MP_ROM_QSTR(MP_QSTR_classify), MP_ROM_PTR(&espdl_imagenet_cls_classify_obj)},
-    {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&espdl_imagenet_cls_deinit_obj)},
+    {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&espdl_deinit_obj)},
+    {MP_ROM_QSTR(MP_QSTR_classify), MP_ROM_PTR(&espdl_classify_obj)},
+    {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&espdl_deinit_obj)},
     {MP_ROM_QSTR(MP_QSTR_set_thresholds), MP_ROM_PTR(&espdl_imagenet_cls_set_thresholds_obj)},
 };
 static MP_DEFINE_CONST_DICT(espdl_imagenet_cls_locals_dict, espdl_imagenet_cls_locals_dict_table);
@@ -1535,52 +837,79 @@ MP_DEFINE_CONST_OBJ_TYPE(
     locals_dict, &espdl_imagenet_cls_locals_dict
 );
 
+static void espdl_print_profile(esp_vision_libs_model_t model)
+{
+    esp_vision_libs_model_profile_t profile;
+    esp_vision_libs_module_profile_buffer_t modules = {};
+    auto status = esp_vision_libs_model_get_profile(model, &profile, &modules);
+    if (status == ESP_VISION_LIBS_BUFFER_TOO_SMALL) {
+        modules.capacity = modules.required_count;
+        modules.items = m_new(esp_vision_libs_module_profile_t, modules.capacity);
+        status = esp_vision_libs_model_get_profile(model, &profile, &modules);
+    }
+    py_libs_check(status);
+    const char *names[] = {"fbs_model", "parameter", "parameter_copy", "variable", "others", "total"};
+    const esp_vision_libs_profile_memory_t values[] = {profile.fbs_model, profile.parameter, profile.parameter_copy,
+                                                       profile.variable, profile.others, profile.total
+                                                      };
+    mp_print_str(MP_PYTHON_PRINTER, "\nESP-DL memory summary\n");
+    for (size_t i = 0; i < 6; ++i) {
+        mp_printf(MP_PYTHON_PRINTER, "%s internal=%u psram=%u flash=%u\n", names[i],
+                  (unsigned)values[i].internal_bytes, (unsigned)values[i].psram_bytes, (unsigned)values[i].flash_bytes);
+    }
+    mp_print_str(MP_PYTHON_PRINTER, "\nESP-DL module summary\n");
+    for (size_t i = 0; i < modules.count; ++i) {
+        auto &item = modules.items[i];
+        mp_printf(MP_PYTHON_PRINTER, "%s %s %uus\n", item.name, item.type, (unsigned)item.latency_us);
+    }
+}
+
+static mp_obj_t espdl_load_model(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args)
+{
+    enum {
+        ARG_path,
+        ARG_profile,
+    };
+    static const mp_arg_t allowed_args[] = {
+        {MP_QSTR_path, MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
+        {MP_QSTR_profile, MP_ARG_KW_ONLY | MP_ARG_BOOL, {.u_bool = false}},
+    };
+
+    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+    mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
+
+    py_libs_owner_t *owner = py_libs_owner_new(0);
+    py_libs_owner_guard_t guard;
+    py_libs_owner_guard(&guard, &owner);
+    py_libs_owner_asset(owner, 0, mp_obj_str_get_str(args[ARG_path].u_obj));
+    py_libs_owner_load(owner, ESP_VISION_LIBS_ESPDL);
+    if (args[ARG_profile].u_bool) {
+        espdl_print_profile(owner->model);
+    }
+    py_libs_check(py_libs_owner_close(&owner));
+    nlr_pop_jump_callback(false);
+    return mp_const_true;
+}
+static MP_DEFINE_CONST_FUN_OBJ_KW(espdl_load_model_obj, 1, espdl_load_model);
+
 typedef struct {
     mp_obj_base_t base;
+    py_libs_owner_t *owner;
     mp_obj_t template_path;
-    espdl_model_data_t data[3];
-    dl::Model *models[3];
-    esp_vision::NanoTrack *tracker;
+    bool initialized;
 } espdl_nanotrack_obj_t;
 
 typedef struct {
     nlr_jump_callback_node_t callback;
-    espdl_nanotrack_obj_t *self;
-} espdl_nanotrack_cleanup_t;
+    py_libs_owner_t *owner;
+} espdl_template_guard_t;
 
-static void espdl_nanotrack_release_slot(espdl_nanotrack_obj_t *self, int index)
+static void espdl_nanotrack_release_template(void *opaque)
 {
-    delete self->models[index];
-    self->models[index] = nullptr;
-    espdl_free_model_data(&self->data[index]);
-}
-
-static void espdl_nanotrack_destroy(void *ctx)
-{
-    auto *self = static_cast<espdl_nanotrack_obj_t *>(ctx);
-    delete self->tracker;
-    self->tracker = nullptr;
-    for (int i = 0; i < 3; ++i) {
-        espdl_nanotrack_release_slot(self, i);
-    }
-}
-
-static void espdl_nanotrack_release_template(void *ctx)
-{
-    auto *cleanup = static_cast<espdl_nanotrack_cleanup_t *>(ctx);
-    espdl_nanotrack_release_slot(cleanup->self, 2);
-}
-
-static void espdl_nanotrack_cleanup(void *ctx)
-{
-    espdl_nanotrack_destroy(static_cast<espdl_nanotrack_cleanup_t *>(ctx)->self);
-}
-
-static void espdl_nanotrack_load(espdl_nanotrack_obj_t *self, int index, mp_obj_t path)
-{
-    self->data[index] = espdl_read_model_from_vfs(path);
-    self->models[index] = espdl_create_model(&self->data[index], false);
-    self->models[index]->minimize();
+    auto *owner = static_cast<espdl_template_guard_t *>(opaque)->owner;
+    free(owner->assets[0]);
+    owner->assets[0] = nullptr;
+    owner->asset_sizes[0] = 0;
 }
 
 static mp_obj_t espdl_nanotrack_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw,
@@ -1595,104 +924,67 @@ static mp_obj_t espdl_nanotrack_make_new(const mp_obj_type_t *type, size_t n_arg
     mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
     mp_arg_parse_all_kw_array(n_args, n_kw, all_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
     auto *self = mp_obj_malloc_with_finaliser(espdl_nanotrack_obj_t, type);
+    self->owner = nullptr;
     self->template_path = args[ARG_template].u_obj;
-    self->tracker = nullptr;
-    for (int i = 0; i < 3; ++i) {
-        self->models[i] = nullptr;
-        self->data[i] = {nullptr, 0};
-    }
-    espdl_nanotrack_cleanup_t cleanup = {};
-    cleanup.self = self;
-    nlr_push_jump_callback(&cleanup.callback, espdl_nanotrack_cleanup);
-    espdl_nanotrack_load(self, 0, args[ARG_search].u_obj);
-    espdl_nanotrack_load(self, 1, args[ARG_head].u_obj);
-    self->tracker = new (std::nothrow) esp_vision::NanoTrack(self->models[0], self->models[1]);
-    if (self->tracker == nullptr) {
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("failed to allocate NanoTrack state"));
-    }
-    if (!self->tracker->valid()) {
-        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("expected NanoTrack V2 INT8 NHWC models"));
-    }
+    self->initialized = false;
+    self->owner = py_libs_owner_new(256 * 1024);
+    py_libs_owner_guard_t guard;
+    py_libs_owner_guard(&guard, &self->owner);
+    esp_vision_libs_tracker_config_t config = {};
+    config.algorithm = ESP_VISION_LIBS_TRACKER_NANOTRACK;
+    config.template_model.kind = ESP_VISION_LIBS_MEMORY_BORROW;
+    config.search_model = py_libs_owner_asset(self->owner, 1, mp_obj_str_get_str(args[ARG_search].u_obj));
+    config.head_model = py_libs_owner_asset(self->owner, 2, mp_obj_str_get_str(args[ARG_head].u_obj));
+    config.arena_limit_bytes = 16 * 1024 * 1024;
+    py_libs_check(esp_vision_libs_tracker_create(self->owner->context, &config, &self->owner->tracker));
     nlr_pop_jump_callback(false);
     return MP_OBJ_FROM_PTR(self);
 }
-
-static espdl_nanotrack_obj_t *espdl_nanotrack_active(mp_obj_t obj)
+static mp_obj_t espdl_nanotrack_init(mp_obj_t self_in, mp_obj_t image_in, mp_obj_t roi_in)
 {
-    auto *self = static_cast<espdl_nanotrack_obj_t *>(MP_OBJ_TO_PTR(obj));
-    if (self->tracker == nullptr) {
-        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("NanoTrack object is deinitialized"));
-    }
-    return self;
-}
-
-static mp_obj_t espdl_nanotrack_init(mp_obj_t self_in, mp_obj_t img_in, mp_obj_t roi_in)
-{
-    auto *self = espdl_nanotrack_active(self_in);
-    image_t *image = espdl_get_image(img_in);
-    mp_obj_t *items;
-    mp_obj_get_array_fixed_n(roi_in, 4, &items);
-    mp_int_t x = mp_obj_get_int(items[0]), y = mp_obj_get_int(items[1]);
-    mp_int_t w = mp_obj_get_int(items[2]), h = mp_obj_get_int(items[3]);
-    // Validate before narrowing to imlib's int16_t rectangle fields.
-    if (x < 0 || y < 0 || w < 10 || h < 10 || x >= image->w || y >= image->h
-            || w > image->w - x || h > image->h - y
-            || x > INT16_MAX || y > INT16_MAX || w > INT16_MAX || h > INT16_MAX) {
-        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("roi must be inside the image and at least 10x10"));
-    }
-    rectangle_t roi = {static_cast<int16_t>(x), static_cast<int16_t>(y),
-                       static_cast<int16_t>(w), static_cast<int16_t>(h)
-                      };
-    espdl_nanotrack_cleanup_t cleanup = {};
-    cleanup.self = self;
-    nlr_push_jump_callback(&cleanup.callback, espdl_nanotrack_release_template);
-    espdl_nanotrack_load(self, 2, self->template_path);
-    esp_err_t err = self->tracker->init(image, roi, self->models[2]);
+    auto *self = (espdl_nanotrack_obj_t *)MP_OBJ_TO_PTR(self_in); espdl_ensure_active(self->owner);
+    auto image = py_libs_image(espdl_get_image(image_in));
+    mp_obj_t *items; mp_obj_get_array_fixed_n(roi_in, 4, &items);
+    esp_vision_libs_rect_t roi = {mp_obj_get_int(items[0]), mp_obj_get_int(items[1]), mp_obj_get_int(items[2]), mp_obj_get_int(items[3])};
+    espdl_template_guard_t template_guard{};
+    template_guard.owner = self->owner;
+    nlr_push_jump_callback(&template_guard.callback, espdl_nanotrack_release_template);
+    auto source = py_libs_owner_asset(self->owner, 0, mp_obj_str_get_str(self->template_path));
+    auto status = esp_vision_libs_tracker_init_with_template(self->owner->tracker, &image, &roi, &source);
     nlr_pop_jump_callback(true);
-    if (err != ESP_OK) {
-        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("invalid image or NanoTrack INT8 template model"));
-    }
+    py_libs_check(status);
+    self->initialized = true;
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_3(espdl_nanotrack_init_obj, espdl_nanotrack_init);
-
 static mp_obj_t espdl_nanotrack_track(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args)
 {
-    enum { ARG_threshold };
-    static const mp_arg_t allowed_args[] = {
-        {MP_QSTR_threshold, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}},
-    };
-    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
-    mp_arg_parse_all(n_args - 2, pos_args + 2, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
-    auto *self = espdl_nanotrack_active(pos_args[0]);
-    if (!self->tracker->ready()) {
+    const mp_arg_t allowed_args[] = {{MP_QSTR_threshold, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL}}};
+    mp_arg_val_t args[1]; mp_arg_parse_all(n_args - 2, pos_args + 2, kw_args, 1, allowed_args, args);
+    auto *self = (espdl_nanotrack_obj_t *)MP_OBJ_TO_PTR(pos_args[0]); espdl_ensure_active(self->owner);
+    if (!self->initialized) {
         mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("call NanoTrack.init before track"));
     }
-    float threshold = espdl_arg_get_float_or_default(args[ARG_threshold].u_obj, 0.5f);
-    esp_vision::nanotrack::Box box = {};
-    bool found = false;
-    esp_err_t err = self->tracker->track(espdl_get_image(pos_args[1]), threshold, box, found);
-    if (err != ESP_OK) {
-        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("invalid threshold or image format/size changed"));
-    }
-    if (!found) {
+    auto image = py_libs_image(espdl_get_image(pos_args[1]));
+    esp_vision_libs_track_config_t config = {espdl_arg_get_float_or_default(args[0].u_obj, 0.5f)};
+    esp_vision_libs_track_result_t out;
+    py_libs_check(esp_vision_libs_tracker_update(self->owner->tracker, &image, &config, &out));
+    if (!out.valid) {
         return mp_const_none;
     }
-    mp_obj_t result[] = {mp_obj_new_int(static_cast<int>(box.x)), mp_obj_new_int(static_cast<int>(box.y)),
-                         mp_obj_new_int(static_cast<int>(box.w)), mp_obj_new_int(static_cast<int>(box.h)),
-                         mp_obj_new_float(box.score)
+    mp_obj_t result[] = {mp_obj_new_int(out.box.x), mp_obj_new_int(out.box.y), mp_obj_new_int(out.box.width),
+                         mp_obj_new_int(out.box.height), mp_obj_new_float(out.score)
                         };
-    return mp_obj_new_tuple(MP_ARRAY_SIZE(result), result);
+    return mp_obj_new_tuple(5, result);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(espdl_nanotrack_track_obj, 2, espdl_nanotrack_track);
-
 static mp_obj_t espdl_nanotrack_deinit(mp_obj_t self_in)
 {
-    espdl_nanotrack_destroy(MP_OBJ_TO_PTR(self_in));
+    auto *self = (espdl_nanotrack_obj_t *)MP_OBJ_TO_PTR(self_in);
+    py_libs_check(py_libs_owner_close(&self->owner)); self->initialized = false;
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(espdl_nanotrack_deinit_obj, espdl_nanotrack_deinit);
-
 static const mp_rom_map_elem_t espdl_nanotrack_locals_table[] = {
     {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&espdl_nanotrack_deinit_obj)},
     {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&espdl_nanotrack_deinit_obj)},

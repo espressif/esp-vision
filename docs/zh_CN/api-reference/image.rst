@@ -7,7 +7,7 @@ image -- 图像处理
 
 .. only:: esp32p4
 
-   当前 ESP32-P4 板级配置还会启用 ZXing-C++ 条形码后端和 :py:meth:`image.Image.find_barcodes`\ 。
+   :py:meth:`image.Image.find_barcodes` 需要 ZXing-C++ 条形码后端。P4X-EYE 和 P4X-Function-EV-Board 的标准固件已启用该后端。各板支持情况见 :doc:`板型支持表 <../target-support/index>`\ 。
 
 绘图与颜色色块追踪
 ------------------
@@ -75,6 +75,28 @@ RGB565 阈值包含六个 LAB 范围值：``(L_min, L_max, A_min, A_max, B_min, 
 
 ``find_lines()`` 和 ``find_circles()`` 使用霍夫累加器阈值。``find_line_segments()`` 使用 Edge Drawing Lines 检测器，其中 ``threshold`` 是用于产生并追踪边缘的最小 Sobel 梯度幅值，``merge_distance`` 用于合并邻近线段。提高阈值可减少较弱的检测结果；限制半径范围、ROI 或图像分辨率可以降低计算量，并通常能够提升稳定性。
 
+当一条边的梯度样本不足以细化时，\``find_rects()`` 保留原始角点。两个候选重叠时，优先保留所有边均完成细化的候选。
+
+复用目标图像
+------------
+
+对重复的灰度或 RGB565 变换，可以先分配一个目标图像。``to_grayscale()``、``to_rgb565()``、``copy()``、``crop()`` 和 ``scale()`` 的 ``out`` 参数会直接写入并返回该目标图像。提供 ``out`` 时，以它指定输出位置。
+
+.. code-block:: python
+
+   import image
+
+   gray = image.Image(rgb.width(), rgb.height(), image.GRAYSCALE)
+   rgb.to_grayscale(out=gray)
+
+源和目标的像素区间必须分离。目标必须可写，且尺寸和像素格式与结果一致。该路径支持最近邻裁剪、缩放及紧密排列的灰度与 RGB565 转换，通道、透明度和调色板须使用默认值。每次调用会更新同一目标的像素。也可通过 ``Image(width, height, pixel_format, buffer=pixels)`` 提供自己的缓冲区，图像使用期间请保持该缓冲区大小不变。
+
+输入为不缩放的灰度图或二值图时，``to_rgb565(color_palette=palette, out=destination)`` 可以直接写入预分配的 RGB565 目标。调色板须为 256 像素的 RGB565 图像，目标尺寸须匹配所选 ROI，并使用默认通道和透明度。
+
+对于左右边缘均位于源图像内部且不缩放的 Bayer 裁剪，``to_rgb565(roi=roi, out=destination)`` 直接写入按 16 位对齐的 RGB565 目标。请使用最近邻插值、默认通道和透明度，并关闭调色板、镜像和转置。
+
+普通整帧灰度与 RGB565 转换在 ``copy=True`` 时拥有独立的像素缓冲区。图像释放后，其 ``bytearray()`` 和内存视图仍能保留这份像素。等长写入会更新共享像素。改变该 bytearray 的长度会使它与图像分离。
+
 编码并保存图像
 --------------
 
@@ -88,6 +110,10 @@ RGB565 阈值包含六个 LAB 范围值：``(L_min, L_max, A_min, A_max, B_min, 
    print("encoded bytes:", jpg.size())
 
 JPEG quality 用于权衡编码体积与图像细节，4:2:0 色度抽样通常可以得到更小的彩色图像。保存图像前，目标文件系统必须已经挂载且可写。
+
+``Image(path)`` 可以将基线和渐进式 JPEG 载入为压缩图像，并保留原始编码字节。需要访问解码像素的操作要求 JPEG 模式受固件解码器支持。``Image.save(path)`` 支持将二值、灰度、RGB565、Bayer 和 YUV422 图像保存为 JPEG。
+
+JPEG 转换为灰度或查找调色板时使用 JPEG 解码得到的亮度值。指定 ``rgb_channel`` 时，从解码后的彩色图像中提取相应通道。
 
 大多数原地操作的方法会返回图像本身，因此可以链式调用： ``img.to_grayscale().gaussian(1).binary([(128, 255)])``\ 。
 

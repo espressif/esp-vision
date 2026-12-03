@@ -23,8 +23,8 @@
  *
  * Image I/O Python module.
  */
-#include "imlib_config.h"
-#if defined(IMLIB_ENABLE_IMAGE_IO)
+#include "py_image_config.h"
+#if ESP_VISION_PY_IMAGEIO
 
 #include "py/obj.h"
 #include "py/nlr.h"
@@ -36,12 +36,12 @@
 #include "py_image.h"
 #include "py_imageio.h"
 
-#if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+#if ESP_VISION_PY_IMAGE_FILE_IO
 #include "file_utils.h"
 #endif
 #include "omv_boardconfig.h"
-
-void framebuffer_update_preview(image_t *src);
+#include "omv_common.h"
+#include "cmsis_compiler.h"
 
 #ifndef __WFI
 #if defined(CONFIG_IDF_TARGET_ARCH_RISCV)
@@ -69,9 +69,16 @@ void framebuffer_update_preview(image_t *src);
 
 #define IMAGE_ALIGNMENT         OMV_CACHE_LINE_SIZE
 
-#define IMAGE_T_SIZE_ALIGNED    (((sizeof(uint32_t) + sizeof(image_t) + (IMAGE_ALIGNMENT) -1) \
-                                  / (IMAGE_ALIGNMENT))                                        \
-                                 * (IMAGE_ALIGNMENT))
+// A memory slot owns its payload. Only values are recorded, never GC pointers.
+typedef struct {
+    uint32_t elapsed_ms;
+    int32_t width;
+    int32_t height;
+    uint32_t pixformat;
+    uint32_t compressed_size;
+} image_io_memory_frame_t;
+
+#define MEMORY_HEADER_SIZE OMV_ALIGN_TO(sizeof(image_io_memory_frame_t), IMAGE_ALIGNMENT)
 
 typedef enum image_io_stream_type {
     IMAGE_IO_FILE_STREAM,
@@ -86,7 +93,7 @@ typedef struct py_imageio_obj {
     uint32_t offset;
     uint32_t ms;
     union {
-        #if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+        #if ESP_VISION_PY_IMAGE_FILE_IO
         struct {
             file_t fp;
             int version;
@@ -95,6 +102,7 @@ typedef struct py_imageio_obj {
         struct {
             uint32_t size;
             uint8_t *buffer;
+            uint8_t *buffer_owner;
         };
     };
 } py_imageio_obj_t;
@@ -117,13 +125,13 @@ static void py_imageio_print(const mp_print_t *print, mp_obj_t self, mp_print_ki
               stream->closed ? "\"true\"" : "\"false\"",
               stream->count,
               stream->offset,
-              #if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+              #if ESP_VISION_PY_IMAGE_FILE_IO
               (stream->type == IMAGE_IO_FILE_STREAM)  ? stream->version : 0,
               #else
               0,
               #endif
               (stream->type == IMAGE_IO_FILE_STREAM) ? 0 : stream->size,
-              #if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+              #if ESP_VISION_PY_IMAGE_FILE_IO
               (stream->type == IMAGE_IO_FILE_STREAM) ? file_size(&stream->fp) : (stream->count * stream->size));
               #else
               stream->count * stream->size);
@@ -154,7 +162,7 @@ static mp_obj_t py_imageio_offset(mp_obj_t self) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(py_imageio_offset_obj, py_imageio_offset);
 
-#if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+#if ESP_VISION_PY_IMAGE_FILE_IO
 static mp_obj_t py_imageio_version(mp_obj_t self) {
     py_imageio_obj_t *stream = MP_OBJ_TO_PTR(self);
     return (stream->type == IMAGE_IO_FILE_STREAM) ?  mp_obj_new_int(stream->version) : mp_const_none;
@@ -165,20 +173,20 @@ static MP_DEFINE_CONST_FUN_OBJ_1(py_imageio_version_obj, py_imageio_version);
 static mp_obj_t py_imageio_buffer_size(mp_obj_t self) {
     py_imageio_obj_t *stream = MP_OBJ_TO_PTR(self);
 
-    #if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+    #if ESP_VISION_PY_IMAGE_FILE_IO
     if (stream->type == IMAGE_IO_FILE_STREAM) {
         return mp_const_none;
     }
     #endif
 
-    return mp_obj_new_int(stream->size - IMAGE_T_SIZE_ALIGNED);
+    return mp_obj_new_int(stream->size - MEMORY_HEADER_SIZE);
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(py_imageio_buffer_size_obj, py_imageio_buffer_size);
 
 static mp_obj_t py_imageio_size(mp_obj_t self) {
     py_imageio_obj_t *stream = MP_OBJ_TO_PTR(self);
 
-    #if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+    #if ESP_VISION_PY_IMAGE_FILE_IO
     if (stream->type == IMAGE_IO_FILE_STREAM) {
         return mp_obj_new_int(file_size(&stream->fp));
     }
@@ -188,6 +196,17 @@ static mp_obj_t py_imageio_size(mp_obj_t self) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(py_imageio_size_obj, py_imageio_size);
 
+static size_t py_imageio_memory_payload_size(image_t *image) {
+    if (image->w <= 0 || image->h <= 0 || !IMLIB_PIXFORMAT_IS_VALID(image->pixfmt)) {
+        return 0;
+    }
+    if (image->is_compressed) {
+        return image->size;
+    }
+    size_t row_bytes = image_line_size(image);
+    return row_bytes <= SIZE_MAX / (size_t)image->h ? row_bytes * (size_t)image->h : 0;
+}
+
 static mp_obj_t py_imageio_write(mp_obj_t self, mp_obj_t img_obj) {
     py_imageio_obj_t *stream = py_imageio_obj(self);
     image_t *image = py_image_cobj(img_obj);
@@ -196,7 +215,7 @@ static mp_obj_t py_imageio_write(mp_obj_t self, mp_obj_t img_obj) {
     stream->ms = ms;
 
     if (0) {
-    #if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+    #if ESP_VISION_PY_IMAGE_FILE_IO
     } else if (stream->type == IMAGE_IO_FILE_STREAM) {
         file_t *fp = &stream->fp;
 
@@ -246,15 +265,18 @@ static mp_obj_t py_imageio_write(mp_obj_t self, mp_obj_t img_obj) {
             mp_raise_msg(&mp_type_EOFError, MP_ERROR_TEXT("End of stream"));
         }
 
-        uint32_t size = image_size(image);
-
-        if (stream->size < size) {
+        size_t size = py_imageio_memory_payload_size(image);
+        if (!size || size > stream->size - MEMORY_HEADER_SIZE || !image->data) {
             mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Invalid frame size"));
         }
 
-        *((uint32_t *) (stream->buffer + (stream->offset * stream->size))) = elapsed_ms;
-        memcpy(stream->buffer + (stream->offset * stream->size) + sizeof(uint32_t), image, sizeof(image_t));
-        memcpy(stream->buffer + (stream->offset * stream->size) + IMAGE_T_SIZE_ALIGNED, image->data, size);
+        uint8_t *slot = stream->buffer + (size_t)stream->offset * stream->size;
+        const image_io_memory_frame_t header = {
+            .elapsed_ms = elapsed_ms, .width = image->w, .height = image->h,
+            .pixformat = image->pixfmt, .compressed_size = image->size,
+        };
+        memcpy(slot, &header, sizeof(header));
+        memcpy(slot + MEMORY_HEADER_SIZE, image->data, size);
     }
 
     stream->offset += 1;
@@ -264,15 +286,15 @@ static mp_obj_t py_imageio_write(mp_obj_t self, mp_obj_t img_obj) {
 static MP_DEFINE_CONST_FUN_OBJ_2(py_imageio_write_obj, py_imageio_write);
 
 static void int_py_imageio_pause(py_imageio_obj_t *stream, bool pause) {
-    uint32_t elapsed_ms;
+    uint32_t elapsed_ms = 0;
 
     if (0) {
-    #if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+    #if ESP_VISION_PY_IMAGE_FILE_IO
     } else if (stream->type == IMAGE_IO_FILE_STREAM) {
         file_read(&stream->fp, &elapsed_ms, 4);
     #endif
     } else if (stream->type == IMAGE_IO_MEMORY_STREAM) {
-        elapsed_ms = *((uint32_t *) (stream->buffer + (stream->offset * stream->size)));
+        memcpy(&elapsed_ms, stream->buffer + (size_t)stream->offset * stream->size, sizeof(elapsed_ms));
     }
 
     while (pause && ((mp_hal_ticks_ms() - stream->ms) < elapsed_ms)) {
@@ -282,7 +304,7 @@ static void int_py_imageio_pause(py_imageio_obj_t *stream, bool pause) {
     stream->ms += elapsed_ms;
 }
 
-#if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+#if ESP_VISION_PY_IMAGE_FILE_IO
 static void int_py_imageio_read_chunk(py_imageio_obj_t *stream, image_t *image, bool pause) {
     file_t *fp = &stream->fp;
 
@@ -340,9 +362,11 @@ static mp_obj_t py_imageio_read(size_t n_args, const mp_obj_t *pos_args, mp_map_
     mp_arg_parse_all(n_args - 1, pos_args + 1, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
 
     image_t image = { 0 };
+    const uint8_t *memory_payload = NULL;
+    size_t size = 0;
 
     if (0) {
-    #if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+    #if ESP_VISION_PY_IMAGE_FILE_IO
     } else if (stream->type == IMAGE_IO_FILE_STREAM) {
         file_t *fp = &stream->fp;
 
@@ -362,17 +386,27 @@ static mp_obj_t py_imageio_read(size_t n_args, const mp_obj_t *pos_args, mp_map_
         }
 
         int_py_imageio_read_chunk(stream, &image, args[ARG_pause].u_bool);
+        size = image_size(&image);
     #endif
     } else if (stream->type == IMAGE_IO_MEMORY_STREAM) {
         if (stream->offset == stream->count) {
             mp_raise_msg(&mp_type_EOFError, MP_ERROR_TEXT("End of stream"));
         }
 
+        const uint8_t *slot = stream->buffer + (size_t)stream->offset * stream->size;
+        image_io_memory_frame_t header;
+        memcpy(&header, slot, sizeof(header));
+        image.w = header.width;
+        image.h = header.height;
+        image.pixfmt = header.pixformat;
+        image.size = header.compressed_size;
+        size = py_imageio_memory_payload_size(&image);
+        if (!size || size > stream->size - MEMORY_HEADER_SIZE) {
+            mp_raise_msg(&mp_type_EOFError, MP_ERROR_TEXT("No frame in slot"));
+        }
         int_py_imageio_pause(stream, args[ARG_pause].u_bool);
-        memcpy(&image, stream->buffer + (stream->offset * stream->size) + sizeof(uint32_t), sizeof(image_t));
+        memory_payload = slot + MEMORY_HEADER_SIZE;
     }
-
-    uint32_t size = image_size(&image);
 
     if (args[ARG_copy_to_fb].u_bool) {
         py_helper_set_to_framebuffer(&image);
@@ -381,7 +415,7 @@ static mp_obj_t py_imageio_read(size_t n_args, const mp_obj_t *pos_args, mp_map_
     }
 
     if (0) {
-    #if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+    #if ESP_VISION_PY_IMAGE_FILE_IO
     } else if (stream->type == IMAGE_IO_FILE_STREAM) {
         file_t *fp = &stream->fp;
         file_read(fp, image.data, size);
@@ -410,7 +444,7 @@ static mp_obj_t py_imageio_read(size_t n_args, const mp_obj_t *pos_args, mp_map_
         }
     #endif
     } else if (stream->type == IMAGE_IO_MEMORY_STREAM) {
-        memcpy(image.data, stream->buffer + (stream->offset * stream->size) + IMAGE_T_SIZE_ALIGNED, size);
+        memcpy(image.data, memory_payload, size);
     }
 
     stream->offset += 1;
@@ -418,7 +452,7 @@ static mp_obj_t py_imageio_read(size_t n_args, const mp_obj_t *pos_args, mp_map_
     py_helper_update_framebuffer(&image);
 
     if (args[ARG_copy_to_fb].u_bool) {
-        framebuffer_update_preview(&image);
+        py_image_flush_preview(&image);
     }
     return py_image_from_struct(&image);
 }
@@ -432,7 +466,7 @@ static mp_obj_t py_imageio_seek(mp_obj_t self, mp_obj_t offs) {
         mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Invalid stream offset"));
     }
 
-    #if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+    #if ESP_VISION_PY_IMAGE_FILE_IO
     if (stream->type == IMAGE_IO_FILE_STREAM) {
         file_t *fp = &stream->fp;
         file_seek(fp, MAGIC_SIZE); // skip past the file header
@@ -462,7 +496,7 @@ static mp_obj_t py_imageio_seek(mp_obj_t self, mp_obj_t offs) {
 static MP_DEFINE_CONST_FUN_OBJ_2(py_imageio_seek_obj, py_imageio_seek);
 
 static mp_obj_t py_imageio_sync(mp_obj_t self) {
-    #if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+    #if ESP_VISION_PY_IMAGE_FILE_IO
     py_imageio_obj_t *stream = py_imageio_obj(self);
 
     if (stream->type == IMAGE_IO_FILE_STREAM) {
@@ -483,12 +517,13 @@ static mp_obj_t py_imageio_close(mp_obj_t self) {
     }
 
     if (0) {
-    #if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+    #if ESP_VISION_PY_IMAGE_FILE_IO
     } else if (stream->type == IMAGE_IO_FILE_STREAM) {
         file_close(&stream->fp);
     #endif
     } else if (stream->type == IMAGE_IO_MEMORY_STREAM) {
-        fb_alloc_free_till_mark_past_mark_permanent();
+        m_free(stream->buffer_owner);
+        stream->buffer_owner = stream->buffer = NULL;
     }
 
     stream->closed = true;
@@ -503,7 +538,7 @@ static mp_obj_t py_imageio_make_new(const mp_obj_type_t *type, size_t n_args, si
     stream->closed = false;
 
     if (0) {
-    #if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+    #if ESP_VISION_PY_IMAGE_FILE_IO
     } else if (mp_obj_is_str(args[0])) {
         // File Stream I/O
         file_t *fp = &stream->fp;
@@ -540,6 +575,7 @@ static mp_obj_t py_imageio_make_new(const mp_obj_type_t *type, size_t n_args, si
     } else if (mp_obj_is_type(args[0], &mp_type_tuple)) {
         // Memory Stream I/O
         stream->type = IMAGE_IO_MEMORY_STREAM;
+        stream->buffer_owner = stream->buffer = NULL;
 
         mp_obj_t *image_info;
         mp_obj_get_array_fixed_n(args[0], 3, &image_info);
@@ -552,19 +588,33 @@ static mp_obj_t py_imageio_make_new(const mp_obj_type_t *type, size_t n_args, si
         }
 
         image_t image = {.w = w, .h = h, .pixfmt = pixfmt};
-
-        // Estimate that the compressed image will fit in less than 2 bits per pixel.
+        if (w <= 0 || h <= 0) {
+            mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Invalid frame size"));
+        }
+        // Keep the compressed memory-stream capacity estimate of 2 bits per pixel.
         if (image.is_compressed) {
-            image.h *= 2; // double calculated image size
+            if (h > INT32_MAX / 2) {
+                mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("ImageIO buffer too large"));
+            }
+            image.h *= 2;
             image.pixfmt = PIXFORMAT_BINARY;
         }
+        size_t payload_size = py_imageio_memory_payload_size(&image);
+        if (!payload_size || payload_size > UINT32_MAX - MEMORY_HEADER_SIZE - IMAGE_ALIGNMENT + 1) {
+            mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("ImageIO buffer too large"));
+        }
 
-        stream->count = mp_obj_get_int(args[1]);
-        stream->size = IMAGE_T_SIZE_ALIGNED + OMV_ALIGN_TO(image_size(&image), IMAGE_ALIGNMENT);
-
-        fb_alloc_mark();
-        stream->buffer = fb_alloc(stream->count * stream->size, FB_ALLOC_PREFER_SIZE | FB_ALLOC_CACHE_ALIGN);
-        fb_alloc_mark_permanent();
+        mp_int_t count = mp_obj_get_int(args[1]);
+        stream->size = MEMORY_HEADER_SIZE + OMV_ALIGN_TO(payload_size, IMAGE_ALIGNMENT);
+        if (count < 0 || (size_t)count > (SIZE_MAX - IMAGE_ALIGNMENT + 1) / stream->size) {
+            mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("ImageIO buffer too large"));
+        }
+        stream->count = count;
+        stream->buffer_owner = m_new(uint8_t, (size_t)stream->count * stream->size + IMAGE_ALIGNMENT - 1);
+        stream->buffer = (uint8_t *)(((uintptr_t)stream->buffer_owner + IMAGE_ALIGNMENT - 1) & ~(uintptr_t)(IMAGE_ALIGNMENT - 1));
+        for (uint32_t i = 0; i < stream->count; ++i) {
+            memset(stream->buffer + (size_t)i * stream->size, 0, sizeof(image_io_memory_frame_t));
+        }
     } else {
         mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Invalid stream type"));
     }
@@ -584,7 +634,7 @@ static const mp_rom_map_elem_t py_imageio_locals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR_is_closed),       MP_ROM_PTR(&py_imageio_is_closed_obj)   },
     { MP_ROM_QSTR(MP_QSTR_count),           MP_ROM_PTR(&py_imageio_count_obj)       },
     { MP_ROM_QSTR(MP_QSTR_offset),          MP_ROM_PTR(&py_imageio_offset_obj)      },
-    #if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+    #if ESP_VISION_PY_IMAGE_FILE_IO
     { MP_ROM_QSTR(MP_QSTR_version),         MP_ROM_PTR(&py_imageio_version_obj)     },
     #else
     { MP_ROM_QSTR(MP_QSTR_version),         MP_ROM_PTR(&py_func_unavailable_obj)    },
@@ -608,4 +658,4 @@ MP_DEFINE_CONST_OBJ_TYPE(
     make_new, py_imageio_make_new,
     locals_dict, &py_imageio_locals_dict
     );
-#endif // IMLIB_ENABLE_IMAGE_IO
+#endif // ESP_VISION_PY_IMAGEIO

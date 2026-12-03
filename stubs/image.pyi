@@ -498,6 +498,7 @@ class Image:
     #: rgb_channel: extract a single RGB channel (0, 1, or 2; -1 for all).
     #: alpha: blend alpha from 0 to 255.
     #: copy: True returns a new image; False converts in place.
+    #: out: Reuse and return a separate GRAYSCALE or RGB565 destination for nearest-neighbor transforms.
     def copy(
         self,
         *,
@@ -510,6 +511,7 @@ class Image:
         alpha_palette: Any | None = None,
         hint: int = 0,
         copy: bool = True,
+        out: Image | None = None,
     ) -> Image: ...
     #: Crop/scale the image to a region of interest. Same options as copy().
     def crop(
@@ -520,6 +522,7 @@ class Image:
         y_scale: float | None = None,
         hint: int = 0,
         copy: bool = False,
+        out: Image | None = None,
     ) -> Image: ...
     #: Scale the image by x_scale/y_scale (alias of crop in this build).
     def scale(
@@ -530,6 +533,7 @@ class Image:
         roi: RectLike | None = None,
         hint: int = 0,
         copy: bool = False,
+        out: Image | None = None,
     ) -> Image: ...
     #: Compress the image to JPEG in place (alias of to_jpeg).
     #: quality: JPEG quality from 1 to 100.
@@ -538,13 +542,28 @@ class Image:
     #: Convert to a 1-bpp bitmap.
     def to_bitmap(self, *, copy: bool = False, roi: RectLike | None = None) -> Image: ...
     #: Convert to grayscale.
-    def to_grayscale(self, *, copy: bool = False, roi: RectLike | None = None) -> Image: ...
-    #: Convert to RGB565.
-    def to_rgb565(self, *, copy: bool = False, roi: RectLike | None = None) -> Image: ...
-    #: Apply the rainbow palette and convert to RGB565.
-    def to_rainbow(self, *, copy: bool = False, roi: RectLike | None = None) -> Image: ...
-    #: Apply the ironbow thermal palette and convert to RGB565.
-    def to_ironbow(self, *, copy: bool = False, roi: RectLike | None = None) -> Image: ...
+    #: out: Reuse and return a separate writable destination of the requested size and format.
+    def to_grayscale(
+        self, *, copy: bool = False, roi: RectLike | None = None, out: Image | None = None,
+    ) -> Image: ...
+    #: Convert to RGB565, optionally applying a caller-supplied 256-pixel RGB565 palette.
+    #: out: Reuse and return a separate writable destination of the requested size and format.
+    def to_rgb565(
+        self,
+        *,
+        copy: bool = False,
+        roi: RectLike | None = None,
+        color_palette: Image | None = None,
+        out: Image | None = None,
+    ) -> Image: ...
+    #: Apply a caller-supplied RGB565 palette. The predefined rainbow palette is disabled.
+    def to_rainbow(
+        self, *, copy: bool = False, roi: RectLike | None = None, color_palette: Image, out: Image | None = None,
+    ) -> Image: ...
+    #: Apply a caller-supplied RGB565 palette. The predefined ironbow palette is disabled.
+    def to_ironbow(
+        self, *, copy: bool = False, roi: RectLike | None = None, color_palette: Image, out: Image | None = None,
+    ) -> Image: ...
     #: Encode to JPEG.
     #: quality: JPEG quality from 1 to 100.
     #: subsampling: one of the JPEG_SUBSAMPLING_* constants.
@@ -1037,7 +1056,7 @@ class Image:
     #: Find and decode QR codes.
     #: roi: region of interest.
     def find_qrcodes(self, *, roi: RectLike | None = None) -> list[qrcode]: ...
-    #: Find and decode 1D/2D barcodes (requires the barcode backend).
+    #: Find and decode barcodes. Requires a board build with the ZXing-C++ backend enabled.
     #: roi: region of interest.
     def find_barcodes(self, *, roi: RectLike | None = None) -> list[barcode]: ...
     #: Find and decode AprilTags, optionally estimating 6-DoF pose.

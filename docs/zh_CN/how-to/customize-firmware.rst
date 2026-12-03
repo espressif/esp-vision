@@ -30,16 +30,9 @@ ESP-VISION 将面向应用的模块、图像算法、标准 MicroPython 功能�
 客制化图像算法
 --------------
 
-每块开发板的 ``boards/<BOARD>/imlib_config.h`` 用于选择可选的 ``imlib`` 算法。删除某个 ``IMLIB_ENABLE_*`` 定义可排除不使用的算法，增加受支持的定义可启用其他算法。常见功能组包括滤波、几何检测、二维码和 AprilTag。
+原生能力由 Libs Kconfig 选项控制。发布固件读取 ``port/`` 中已有的板级预设，再追加共用的 ``sdkconfig.esp_vision_libs`` 默认值。板级 Libs 差异写入现有的 ``port/sdkconfig.<board>``。图像操作和平台 JPEG 需要 ``IMAGE`` 与 ``CODEC``。关闭 ``FEATURES`` 可裁剪传统检测和模板匹配；Python 方法名仍保留，调用时会抛出异常。修改组件配置后，应测量固件体积。
 
-.. code-block:: c
-
-   #define IMLIB_ENABLE_MEAN
-   #define IMLIB_ENABLE_GAUSSIAN
-   #define IMLIB_ENABLE_QRCODES
-   #define IMLIB_ENABLE_APRILTAGS
-
-部分 Python 方法在后端关闭后仍会保留在绑定层中，并在调用时抛出异常。应确保 API 文档、示例和自动生成的开发板支持表与所选算法保持一致。未经许可证审查，不应移除 ``OMV_NO_GPL``。
+在板卡的 ``boardconfig.h`` 中设置 Python 专属覆盖。``ESP_VISION_PY_IMAGEIO`` 控制流类型（含内存流），``ESP_VISION_PY_IMAGE_FILE_IO`` 控制图像加载、保存与文件流，``ESP_VISION_PY_LINE_SEGMENTS`` 控制有 Libs 能力时是否向 Python 开放线段检测。默认值在 ``modules/py_image_config.h`` 中定义。继续禁用 OpenMV 的 GPL 条件路径。
 
 客制化标准 MicroPython 功能
 ---------------------------
@@ -78,11 +71,11 @@ ESP-VISION 将面向应用的模块、图像算法、标准 MicroPython 功能�
 客制化板级服务与可选组件
 ------------------------
 
-板级摄像头、显示和 SD 卡实现位于 ``boards/<BOARD>/``。存在 ``camera.c``、``display.c`` 和 ``sdcard.c`` 时，``micropython.cmake`` 会自动选用。板级 CMake 开关应放在 ``boards/<BOARD>/board.cmake`` 中，例如当前 P4 开发板通过 ``ESP_VISION_ENABLE_BARCODE`` 启用可选的 ZXing 条码后端。
+板级摄像头、显示和 SD 卡实现位于 ``boards/<BOARD>/``。存在 ``camera.c``、``display.c`` 和 ``sdcard.c`` 时，``micropython.cmake`` 会自动选用。平台 CMake 开关放在 ``boards/<BOARD>/board.cmake``。P4X-EYE 和 P4X-Function-EV-Board 通过各板已有的 ``port/sdkconfig.<board>`` 启用 ZXing 后端及 Python 条码方法。
 
-.. code-block:: cmake
+.. code-block:: text
 
-   set(ESP_VISION_ENABLE_BARCODE OFF)
+   CONFIG_ESP_VISION_LIBS_BARCODE=y
 
 增加组件时，应注册其源码或 IDF 组件，并将其链接到 ``usermod_esp_vision_platform``；移除组件时，应一次性移除源码、头文件路径、编译定义、链接依赖和组件清单条目。
 
