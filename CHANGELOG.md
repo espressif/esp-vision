@@ -86,6 +86,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Fixed
 
+- Do not expose `WIFI_AUTH_UNKNOWN` on ESP-IDF 6.0, where the native Wi-Fi enum does not define it (`WIFI_AUTH_MAX` remains 17). Enable it from ESP-IDF 6.1, where the constant exists.
+
 - Prevent large EV-MUX previews from being replaced repeatedly during CRC calculation. Use ROM CRC32 and resume USB output on transfer completion. EV-MUX previews omit payload CRC32 by default on all transports, including TCP observers. Set `ESP_VISION_PREVIEW_CRC32_ENABLE` to `1` in `boards/<BOARD>/boardconfig.h` to restore checksums for all previews on that board.
 
 - Report unmounted USB MSC slots as not ready for load and eject while preserving writer state. Report disk capacity only for ready media, preserve active board-side storage leases during host requests, and scope EV-MUX session invalidation to leases.
