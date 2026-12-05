@@ -278,7 +278,7 @@ class FirmwarePublicationGateTests(unittest.TestCase):
 
         check_registry = (ROOT / "host/device-core/tests/device-checks.mjs").read_text()
         for check in ("camera_display_lifecycle", "image_copy_to_fb", "image_transform_argument",
-                      "sensor_snapshot_buffer", "memory_policy", "espdl_inference"):
+                      "sensor_snapshot_buffer", "memory_policy", "espdl_inference", "ean13"):
             with self.subTest(check=check):
                 self.assertIn(f"'{check}'", check_registry)
                 self.assertIn(check, checks)
@@ -296,14 +296,16 @@ class FirmwarePublicationGateTests(unittest.TestCase):
         function_args = arguments_for("target_test_p4x_function_ev_board_idf5.5.6")
         function_checks = function_args[function_args.index("--checks") + 1].split(",")
         self.assertIn("--screen-output", function_args)
+        self.assertEqual(len(function_checks), 24)
+        self.assertIn("ean13", function_checks)
         self.assertTrue({"discovery", "communication", "reconnect", "modules", "ulab"} <= set(function_checks))
         self.assertIn("--verify-flash", function_args)
         self.assertIn("--junit", function_args)
         self.assertEqual(hil[".target_test_base"]["artifacts"]["reports"]["junit"], "logs/*-target-test.xml")
         profiles = (
             ("target_test_p4x_vision_idf5.5.6",
-             {"ipa_stats", "display", "display_stream", "camera_display_lifecycle"}, ("usj_burst", "usj_reconnect"), 21, False),
-            ("target_test_s31_korvo_idf6.1", {"ipa_stats", "espdl_inference"}, (), 21, True),
+             {"ipa_stats", "display", "display_stream", "camera_display_lifecycle", "ean13"}, ("usj_burst", "usj_reconnect"), 21, False),
+            ("target_test_s31_korvo_idf6.1", {"ipa_stats", "espdl_inference", "ean13"}, (), 21, True),
         )
         for name, omitted, extra, count, screen in profiles:
             with self.subTest(job=name):

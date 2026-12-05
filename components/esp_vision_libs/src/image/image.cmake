@@ -1,0 +1,75 @@
+# SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+# SPDX-License-Identifier: Apache-2.0
+# Canonical source manifest shared by native IDF and host contract consumers.
+set(EVL_IMAGE_SOURCES
+    src/image/image_statistics.c
+    src/backends/imlib/image/image_statistics.c
+    src/image/image_math.c
+    src/image/image_pointwise.c
+    src/backends/imlib/image/image_math.c
+    src/image/image_drawing.c
+    src/backends/imlib/image/image_drawing.c
+    src/image/image_transform.c
+    src/backends/imlib/image/image_transform.c
+    src/image/image_filters.c
+    src/image/image_neighborhood.c
+    src/backends/imlib/image/image_filters.c
+    src/backends/imlib/port/image_bridge.c
+    src/image/image_pixels.c
+    src/image/image_layout.c
+    src/backends/imlib/image/image_color.c
+    src/backends/imlib/port/allocator.c
+    src/backends/imlib/third_party/upstream/imlib.c
+    src/backends/imlib/third_party/upstream/draw.c
+    src/backends/imlib/third_party/upstream/binary.c
+    src/backends/imlib/third_party/upstream/mathop.c
+    src/backends/imlib/third_party/upstream/filter.c
+    src/backends/imlib/third_party/upstream/stats.c
+    src/backends/imlib/third_party/upstream/edge.c
+    src/backends/imlib/third_party/upstream/bayer.c
+    src/backends/imlib/third_party/upstream/yuv.c
+    src/backends/imlib/third_party/upstream/collections.c
+    src/backends/imlib/third_party/upstream/fmath.c
+    src/backends/imlib/third_party/upstream/fsort.c
+    src/backends/imlib/third_party/upstream/font.c
+    src/backends/imlib/third_party/upstream/point.c
+    src/backends/imlib/third_party/upstream/rectangle.c
+    src/backends/imlib/third_party/upstream/line.c
+    src/backends/imlib/third_party/tables/array.c
+    src/backends/imlib/third_party/tables/lab_table.c
+    src/backends/imlib/third_party/tables/sincos_table.c
+    src/backends/imlib/third_party/tables/unaligned_memcpy.c
+)
+set(EVL_FEATURES_SOURCES
+    src/task/image_blobs.c
+    src/backends/imlib/task/image_blobs.c
+    src/task/image_features.c
+    src/task/image_template.c
+    src/backends/imlib/task/image_features.c
+    src/backends/imlib/third_party/upstream/hough.c
+    src/backends/imlib/third_party/upstream/edl.c
+    src/backends/imlib/third_party/upstream/blob.c
+    src/backends/imlib/third_party/upstream/integral.c
+    src/backends/imlib/third_party/upstream/template.c
+    src/backends/imlib/third_party/upstream/eye.c
+    src/backends/imlib/third_party/upstream/qrcode.c
+    src/backends/imlib/third_party/upstream/apriltag.c
+)
+set(EVL_CODEC_SOURCES
+    src/image/jpeg_validate.c
+    src/image/image_codec.c
+    src/backends/imlib/codec/image_codec.c
+    src/backends/imlib/third_party/upstream/jpegd.c
+    src/backends/imlib/third_party/upstream/jpege.c
+    src/backends/imlib/third_party/upstream/bmp.c
+    src/backends/imlib/third_party/upstream/ppm.c
+)
+set(EVL_IMAGE_INCLUDE_DIRS
+    src/backends/imlib/port
+    src/image
+    src/task
+    src/backends/imlib/third_party/upstream
+    src/backends/imlib/third_party/include
+)
+set(EVL_IMAGE_DEFINITIONS ESP_VISION_IMLIB_NATIVE=1 OMV_NO_GPL=1 CMSIS_MCU_H=\"cmsis_compiler.h\")
+set(EVL_IMAGE_FORCE_INCLUDE src/backends/imlib/port/evl_imlib_symbols.h)

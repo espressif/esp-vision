@@ -79,6 +79,8 @@ set(LOCKFILE_PATH lockfiles/dependencies.lock.${IDF_TARGET})
 idf_build_set_property(DEPENDENCIES_LOCK ${LOCKFILE_PATH})
 
 # Define the project and the public name embedded in the ESP-IDF app descriptor.
+# Keep the legacy image and barcode components until the firmware adopts Libs.
+list(APPEND EXCLUDE_COMPONENTS esp_vision_libs)
 project(esp-vision)
 
 if(ESP_VISION_ENABLE_IRISFW)

@@ -284,7 +284,7 @@ list(APPEND MICROPY_CPP_DEF_EXTRA
 # its boards/<board>/board.cmake) and requires the zxing-cpp submodule. Keep
 # this condition in sync with components/zxing/CMakeLists.txt.
 if(ESP_VISION_ENABLE_BARCODE
-        AND EXISTS "${ESP_VISION_ROOT}/lib/zxing-cpp/core/CMakeLists.txt")
+        AND EXISTS "${ESP_VISION_ROOT}/components/esp_vision_libs/src/backends/zxing/third_party/zxing-cpp/core/CMakeLists.txt")
     target_compile_definitions(usermod_esp_vision_platform INTERFACE
         ESP_VISION_ENABLE_ZXING_1D=1
     )

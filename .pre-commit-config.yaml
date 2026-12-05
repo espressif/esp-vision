@@ -7,6 +7,10 @@ exclude: |
     build/|
     dist/|
     components/imlib/|
+    components/esp_vision_libs/src/backends/imlib/third_party/|
+    components/esp_vision_libs/src/backends/zxing/third_party/|
+    components/esp_vision_libs/src/task/image_blobs\.c$|
+    components/esp_vision_libs/src/backends/imlib/task/image_blobs\.c$|
     lib/micropython/|
     lib/ulab/|
     overlay/micropython/|
@@ -67,5 +71,6 @@ repos:
     rev: v1.1.0
     hooks:
       - id: astyle_py
+        require_serial: true
         args: ['--astyle-version=3.4.7', '--rules=tools/ci/astyle-rules.yml']
         exclude: ^platform/main\.c$

@@ -1,0 +1,39 @@
+# Native integration
+
+This directory contains the OpenMV-derived algorithms used by the standalone `esp_vision_libs` component. The existing firmware integration retains its own OpenMV sources until it is migrated to this component.
+
+Each file retains its original license notice. The AprilTag implementation is BSD-2-Clause; the OpenMV QR adapter also retains an embedded quirc ISC notice. Other retained OpenMV algorithm files and ESP-VISION compatibility tables carry MIT notices. `OMV_NO_GPL=1` remains mandatory for both builds.
+
+The native build uses `ESP_VISION_IMLIB_NATIVE` and the source manifest in `../../../image/image.cmake`. Its private configuration and allocator are in `../port`. Exported native algorithm symbols are prefixed through the force-included symbol header so a firmware image can link both consumers during migration. Public applications include `esp_vision_libs.h` for enabled operations or `esp_vision_libs_context.h` for context and shared types.
+
+Native adaptations are conditional; the firmware compilation keeps its existing paths:
+
+- `imlib.h`, `imlib.c`, and `tables/array.c` select the native allocation and polling contracts without MicroPython headers. Array erasure uses `memmove` for its overlapping pointer ranges in both builds; the previous `memcpy` was undefined for interior deletions.
+- `draw.c` uses 64-bit integer AREA sums and area to avoid overflow on large inputs. Native direct YUV conversion marks the decoded row with its actual pixel format, and native transpose iterates relative to the source ROI. It accepts counted text bytes, rejects compressed internal source images at the native drawing boundary, and uses 64-bit ellipse accumulators to avoid overflow. Native packed 16-bit pixel operands use unsigned shifts; native binary bit masks and stored pixel values also use an unsigned one, including pixel 31. Public codec calls use their own explicit encoded-byte boundary. Bicubic second-pass coefficients multiply signed intermediate samples by two and four instead of left-shifting potentially negative values in both builds; this preserves the interpolation arithmetic while removing undefined behavior. Each intermediate is a signed 32-bit result shifted right by 16, so these coefficient products and sums fit in signed 32-bit arithmetic.
+- `yuv.c` retains luminance and uses neutral chroma for a one-pixel native YUV source.
+- `simd.h` initializes both 16-bit lanes together in the scalar `vpkhbt_ror8` fallback. This preserves pixel packing and avoids a GCC 15 uninitialized-vector diagnostic in the ESP32-S31 Bayer build.
+- `stats.c` computes Otsu prefix sums in constant stack space while preserving the original accumulation and comparison order. Native regression widens centroid accumulators and saturates the limiting magnitude of an exact line instead of converting infinity to an integer.
+- `eye.c` reports an invalid center when the ROI contains no usable gradients. The displacement vector uses a designated initializer for its two coordinates to preserve zero initialization of the remaining members under GCC 15.
+- `blob.c` widens signed margin arithmetic before saturating the merge rectangle.
+- `blob.c` uses the conditional unsigned-one macro for threshold code bits. This keeps the 32nd threshold's `0x80000000` bit defined in the native build while retaining the original firmware macro type.
+- `apriltag.c` retains one corner candidate for a contiguous equal-valued maximum when both adjacent slopes are lower. The original strict-neighbor test could discard both pixels of a raster-aligned corner and leave fewer than four candidates; floating-point differences made this platform-dependent. Ordinary strict peaks, thresholds, the input image, and the firmware compilation remain unchanged. The native scan is linear and adds no allocation. The pointer-array callback declares its `void *` argument explicitly for C23.
+- `apriltag.c` keeps the initial quad when edge refinement has fewer than two gradient samples on any edge. Rectangle overlap suppression prefers a fully refined fit to an overlapping coarse fit.
+- `fmath.c` handles vertical axes in the function's existing `[0, 2*pi)` angular range. The original axis case returned pi for a positive vertical vector; that discarded horizontal Hough lines. Native positive and negative vertical axes return pi/2 and 3*pi/2 respectively.
+- `bmp.c`, `ppm.c`, and `jpegd.c` use bounded memory streams and native error unwinding instead of VM exceptions. The native PNM reader rejects truncated numeric fields and integer overflow.
+- `jpege.c` checks remaining buffer length before reading or skipping JPEG marker fields. Native JPEG decoding also validates bounded JPEG structure before entering the decoder. Native marker/EXIF loads, Huffman table stores, and packed pixel stores permit unaligned byte addresses. Huffman prefix checks first verify the code is long enough before shifting. JPEG buffer compaction uses `memmove` for overlapping ranges in both builds.
+
+All temporary allocations are charged to the caller's context. Framebuffer scratch is backed by its reserved workspace. Callback markers are separate charged metadata so a marker can be installed after an algorithm consumes the remaining framebuffer reserve. Heap and UMM allocations are tracked and released before the global algorithm lock is dropped, including error unwinding. UMM teardown releases only its own allocations, preserving result lists until the public adapter finishes copying them into caller-owned buffers.
+
+The public drawing adapter clips off-canvas strokes with their thickness and uses a canvas-bounded geometric scan when radii, axes, marker sizes, or thickness exceed the native rasterizer's safe/work-bounded range. Ordinary visible geometry retains the upstream rasterizer. The RGB888 adapter resamples eight-bit planes with the canonical scalar resampler, then applies a single pixel luminance/channel palette index and alpha to all three channels; it does not quantize the source through RGB565.
+
+Native scaling initializes sampling relative to the selected ROI and uses 64-bit coordinate accumulators. Palette/channel preprocessing copies the selected ROI before resampling. Native resize uses the caller's exact destination dimensions rather than recomputing them from the rounded scale; its iteration indices are clamped at the ROI's final edge. The native transform adapter uses the same Q16 coordinates for source masks. The non-native drawing path retains its upstream behavior.
+
+Native clipped drawing constructs the initial Q16 phase using a widened destination offset instead of wrapping the offset in a 32-bit shift. Its public adapter checks the effective aspect-scaled geometry before acquiring computation locks.
+
+Native fractional AREA sampling uses 64-bit weighted accumulators for binary, grayscale, and RGB565 while preserving the two-stage rounding and the binary threshold rule. Public transform and drawing adapters check effective AREA steps and sampled endpoints before locking; configurations which fall back to nearest-neighbor do not use the AREA preflight.
+
+Native polling checks elapsed work within the serialized call scope and yields at most once per 10 ms of work. The timestamp resets on entry and after a yield; per-row and per-pixel polling does not force one scheduler delay per iteration.
+
+CPU framebuffer scratch with an internal-memory preference uses internal RAM only when the context reserves an internal workspace. With only a PSRAM workspace, it uses that workspace; these CPU hints impose no DMA requirement. The choice is fixed before allocation and does not change when a pool is exhausted.
+
+Framebuffer and UMM pool selection uses the configured PSRAM reserve, not its changing remaining capacity. Exhaustion is handled by the context allocator and obeys its fallback flag; it never silently changes the initial pool to internal RAM.

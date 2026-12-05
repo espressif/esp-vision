@@ -49,7 +49,7 @@
     - mkdir -p logs
     - |
       python3 tools/ci/flash_and_test.py --board "$BOARD" \
-        --checks identity,discovery,communication,reconnect,modules,ulab,memory,camera,framesizes,pixformats,orientation,ipa_stats,snapshot_rate,preview,image_ops,display,display_stream,camera_display_lifecycle,image_copy_to_fb,image_transform_argument,sensor_snapshot_buffer,memory_policy,espdl_inference \
+        --checks identity,discovery,communication,reconnect,modules,ulab,memory,camera,framesizes,pixformats,orientation,ipa_stats,snapshot_rate,preview,image_ops,display,display_stream,camera_display_lifecycle,image_copy_to_fb,image_transform_argument,sensor_snapshot_buffer,memory_policy,espdl_inference,ean13 \
         --require-all --verify-flash \
         --junit "logs/$BOARD-$IDF_LABEL-target-test.xml" \
         --log "logs/$BOARD-$IDF_LABEL-target-test.log" \

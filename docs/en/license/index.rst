@@ -85,7 +85,7 @@ The following table lists the direct dependencies most relevant to redistributio
      - AprilTag and rectangle detection
      - BSD-2-Clause
    * - `ZXing-C++ <https://github.com/zxing-cpp/zxing-cpp>`__ v3.0.2
-     - ``lib/zxing-cpp``
+     - ``components/esp_vision_libs/src/backends/zxing/third_party/zxing-cpp``
      - 1D barcode reader backend
      - Apache-2.0
    * - `ESP-DL <https://github.com/espressif/esp-dl>`__

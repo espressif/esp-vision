@@ -20,6 +20,8 @@ ignore:
     - 'build/**/*'
     - 'dist/**/*'
     - 'components/imlib/**/*'
+    - 'components/esp_vision_libs/src/backends/imlib/third_party/**/*'
+    - 'components/esp_vision_libs/src/backends/zxing/third_party/**/*'
     - 'lib/micropython/**/*'
     - 'lib/ulab/**/*'
     - 'overlay/micropython/**/*'

@@ -1,0 +1,4 @@
+# SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+# SPDX-License-Identifier: Apache-2.0
+CONFIG_ESP_VISION_LIBS_IMAGE=y
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
