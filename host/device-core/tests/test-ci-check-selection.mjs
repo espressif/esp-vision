@@ -19,7 +19,7 @@ test('CI keeps its qualified hardware suite explicit while manual ISP checks rem
     'camera_display_lifecycle', 'image_copy_to_fb', 'image_transform_argument',
     'sensor_snapshot_buffer', 'memory_policy', 'espdl_inference']
   const visionUnsupported = ['ipa_stats', 'display', 'display_stream', 'camera_display_lifecycle']
-  const expectedByJob = [expected, expected.filter(name => !visionUnsupported.includes(name)),
+  const expectedByJob = [expected, [...expected.filter(name => !visionUnsupported.includes(name)), 'usj_burst', 'usj_reconnect'],
     expected.filter(name => !['ipa_stats', 'espdl_inference'].includes(name))]
   for (const [index, command] of commands.entries()) {
     const selections = [...command.matchAll(/(?:^|\s)--checks\s+(\S+)/g)]
@@ -28,6 +28,7 @@ test('CI keeps its qualified hardware suite explicit while manual ISP checks rem
     const screenOutput = /(?:^|\s)--screen-output(?:\s|$)/.test(command)
     assert.equal(screenOutput, index !== 1)
     const role = command.match(/(?:^|\s)--role\s+(\S+)/)?.[1] ?? 'usj'
+    if (index === 1) assert.match(command, /(?:^|\s)--role usj(?:\s|$)/)
     if (index === 2) {
       assert.equal(role, 'uart')
       assert.match(command, /--port "\$ESPPORT"/)

@@ -48,6 +48,10 @@ The following table lists the direct dependencies most relevant to redistributio
      - ``overlay/micropython/shared/runtime/pyexec.c``, ``overlay/micropython/ports/esp32/mpthreadport.c``
      - Session origin capture and inheritance based on the pinned upstream files; original copyright and license headers retained
      - MIT
+   * - MicroPython serial receive adaptations
+     - ``overlay/micropython/ports/esp32/usb_serial_jtag.c`` and ``mphalport.c`` (v1.28.0 baseline)
+     - Preserve framed input, synchronize USB Serial/JTAG ring access and use full-width TX stores without consuming RX data; original headers retained
+     - MIT
    * - MicroPython composite USB descriptor adaptation
      - ``overlay/micropython/shared/tinyusb/mp_usbd_descriptor.c`` (v1.28.0 baseline)
      - Built-in CDC/MSC/UVC descriptors and speed variants; original upstream header preserved

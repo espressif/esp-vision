@@ -51,6 +51,10 @@
 #include "ev_cdc_rx.h"
 #include "ev_stdio.h"
 
+#if MICROPY_HW_ESP_USB_SERIAL_JTAG
+extern int usb_serial_jtag_rx_chr(void);
+#endif
+
 #if MICROPY_PY_STRING_TX_GIL_THRESHOLD < 0
 #error "MICROPY_PY_STRING_TX_GIL_THRESHOLD must be positive"
 #endif
@@ -172,7 +176,10 @@ int mp_hal_stdin_rx_chr(void) {
         #if MICROPY_HW_USB_CDC
         mp_usbd_cdc_poll_interfaces(0);
         #endif
-        int c = ringbuf_get(&stdin_ringbuf);
+        int c = -1;
+        #if MICROPY_HW_ESP_USB_SERIAL_JTAG
+        c = usb_serial_jtag_rx_chr();
+        #endif
         if (c == -1) {
             c = ringbuf_get(&cdc_stdin_ringbuf);
         }

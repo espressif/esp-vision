@@ -20,7 +20,7 @@ class UartBaudTest(unittest.TestCase):
         start = source.index("static void ev_control_transport_pump(void)\n{")
         end = source.index("\nstatic void ev_control_transport_task(", start)
         defines = "\n".join(re.findall(
-            r"^#define EV_CONTROL_(?:RX_CHUNK_MAX|UART_RX_CHUNKS) .*", source, re.MULTILINE))
+            r"^#define EV_CONTROL_(?:RX_CHUNK_MAX|USJ_RX_CHUNKS|UART_RX_CHUNKS) .*", source, re.MULTILINE))
         prelude = r'''
 #include <assert.h>
 #include <stdbool.h>

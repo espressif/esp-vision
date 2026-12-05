@@ -45,6 +45,13 @@ int ringbuf_get(ringbuf_t *ringbuf)
     return -1;
 }
 
+static unsigned s_rx_calls;
+int usb_serial_jtag_rx_chr(void)
+{
+    ++s_rx_calls;
+    return -1;
+}
+
 size_t usb_serial_jtag_tx_some(const char *str, size_t len)
 {
     (void)str;
@@ -216,6 +223,11 @@ static void test_tcp_vectors_reject_stale_generation_before_backend(void)
 int main(void)
 {
     assert(ev_transport_init0() == ESP_OK);
+    ev_link_ref_t rx;
+    uint8_t byte;
+    assert(ev_transport_link_ref(EV_TRANSPORT_USJ, 0, &rx));
+    assert(ev_transport_read(&rx, &byte, 1).status == EV_IO_WOULD_BLOCK);
+    assert(s_rx_calls == 1);
     run_paused_write_mutation(MUTATE_CLOSE);
 
     ev_link_ref_t reopened;

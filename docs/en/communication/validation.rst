@@ -73,7 +73,7 @@ Use Node.js 22. Serial mode uses npm native bindings; no host Python is required
    npm --prefix host/device-core run test:hardware -- --serial <USB-OTG-port> --role usb --checks identity,camera,display
    npm --prefix host/device-core run test:hardware -- --tcp <device-ipv4>:3232 --checks identity,memory,camera
 
-``--checks`` accepts ``all`` or comma-separated check names. Camera/display checks include ``identity``, ``memory``, ``camera``, ``framesizes``, ``pixformats``, ``orientation``, ``ipa_stats``, ``snapshot_rate``, ``preview``, ``image_ops``, ``display``, ``display_stream``, ``camera_display_lifecycle``, ``image_copy_to_fb``, ``image_transform_argument``, ``sensor_snapshot_buffer``, ``memory_policy``, ``espdl_inference``, ``isp_ccm_frames`` and ``isp_lsc_display``. ``all`` selects the full suite, not a promise that every board has the required hardware. Reports must distinguish passes, failures and unsupported-capability skips; a skip is not a pass. During experimentation test only the current hardware; run the full firmware matrix in CI for final submission.
+``--checks`` accepts ``all`` or comma-separated check names. Camera/display checks include ``identity``, ``memory``, ``camera``, ``framesizes``, ``pixformats``, ``orientation``, ``ipa_stats``, ``snapshot_rate``, ``preview``, ``image_ops``, ``display``, ``display_stream``, ``camera_display_lifecycle``, ``image_copy_to_fb``, ``image_transform_argument``, ``sensor_snapshot_buffer``, ``memory_policy``, ``espdl_inference``, ``isp_ccm_frames`` and ``isp_lsc_display``. ``all`` selects the standard suite. Individual boards may lack some required hardware. Reports must distinguish passes, failures and unsupported-capability skips; a skip is not a pass. During experimentation test only the current hardware; run the full firmware matrix in CI for final submission.
 
 ISP image and allocation checks
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -87,6 +87,17 @@ Use a stationary illuminated target and select the exact board and installed fir
 ``isp_ccm_frames`` writes each controlled red/grey CCM matrix once and records eight consecutive rendered-frame samples with frame numbers, elapsed time, RGB sums and mean saturation. It deliberately includes a two-second sleep before one grey sequence: the first buffer may still be old, while continued consumption must reveal the new output within the bounded sequence. It also verifies that IPA rejects manual writes and that rewriting an identity CCM preserves explicit ISP white-balance gains in both readback and rendered RGB ratios. These ratios require a stationary target; they do not measure or freeze the sensor's internal automatic white balance. Fewer than sixteen sufficiently bright samples fails the check as unobservable, rather than treating a dark frame as proof that CCM works.
 
 ``isp_lsc_display`` uses QVGA RGB565, the reported LSC gain-table size, the report's 1.0-to-0.5 quadratic ramp, and a centered camera image drawn onto a full-panel canvas before ``lcd.write()``. After warming both LSC table banks and display staging, it runs at least eighty frames (``--frames`` raises that count), writes CCM twice per frame, and toggles LSC every twenty frames. Reports include free and largest-block DMA/internal/PSRAM heaps, invalid-table rejection followed by a successful display write, resource release and a fresh camera/LCD lifetime. Heap history retains at most ten samples so observation storage stays bounded. A bounded heap tolerance allows small unrelated allocations; inspect the recorded series for trends during longer runs. This is software-frame and resource evidence. Compare the actual LCD while LSC switches to establish whether the physical panel is free of corruption; a passing check or software screenshot cannot establish that alone. A pass on current firmware does not retroactively identify the root cause of an older firmware report.
+
+USB Serial/JTAG stress checks
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Select ``usj_burst`` and ``usj_reconnect`` explicitly on an ESP32-P4 port with the USB Serial/JTAG descriptor 303a:1001. After each connection, the firmware must report USB Serial/JTAG as the session owner. The first check verifies 100 commands by sequence, SHA-256 or ordered stream output, including input at the negotiated REPL limit. The second opens ten fresh connections after bounded Python output and verifies the original VM state survives. Both use the public SDK and RAM-only test data.
+
+.. code-block:: console
+
+   npm --prefix host/device-core run test:hardware -- --serial <USJ-port> --role usj --checks usj_burst,usj_reconnect --expect-board ESP32_P4X_EYE --expect-firmware-version <installed-version> --require-all
+
+On a target runner with this interface, pass the same check names, explicit port and role, candidate build and ``--verify-flash`` to ``tools/ci/flash_and_test.py`` to collect JUnit results. These opt-in checks require explicit selection, including when using ``--checks all``.
 
 CI target-test contract
 ~~~~~~~~~~~~~~~~~~~~~~~

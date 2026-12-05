@@ -73,7 +73,7 @@
    npm --prefix host/device-core run test:hardware -- --serial <USB-OTG-port> --role usb --checks identity,camera,display
    npm --prefix host/device-core run test:hardware -- --tcp <device-ipv4>:3232 --checks identity,memory,camera
 
-``--checks`` 接受 ``all`` 或逗号分隔的检查名。摄像头/显示检查包括 ``identity``、``memory``、``camera``、``framesizes``、``pixformats``、``orientation``、``ipa_stats``、``snapshot_rate``、``preview``、``image_ops``、``display``、``display_stream``、``camera_display_lifecycle``、``image_copy_to_fb``、``image_transform_argument``、``sensor_snapshot_buffer``、``memory_policy``、``espdl_inference``、``isp_ccm_frames`` 和 ``isp_lsc_display``。``all`` 选择完整检查集，不表示所有板卡都具备对应硬件；报告应明确区分通过、失败与缺少能力的跳过，不能将跳过算作已通过。初次实验只测试当前硬件，最终提交才由 CI 运行完整固件矩阵。
+``--checks`` 接受 ``all`` 或逗号分隔的检查名。摄像头/显示检查包括 ``identity``、``memory``、``camera``、``framesizes``、``pixformats``、``orientation``、``ipa_stats``、``snapshot_rate``、``preview``、``image_ops``、``display``、``display_stream``、``camera_display_lifecycle``、``image_copy_to_fb``、``image_transform_argument``、``sensor_snapshot_buffer``、``memory_policy``、``espdl_inference``、``isp_ccm_frames`` 和 ``isp_lsc_display``。``all`` 选择标准检查集。部分板卡可能缺少相关硬件，报告须分别记录通过、失败和因缺少能力而跳过的项目。初次实验只测试当前硬件，最终提交才由 CI 运行完整固件矩阵。
 
 ISP 图像与内存检查
 ~~~~~~~~~~~~~~~~~~
@@ -87,6 +87,17 @@ ISP 图像与内存检查
 ``isp_ccm_frames`` 对受控的红色/灰度 CCM 矩阵各单写一次，记录连续八张实际图像的帧序号、耗时、RGB 总和及平均饱和度。其中一次灰度采集故意在写入后休眠两秒：第一张仍可能来自旧缓冲，但持续消费后应在有限序列内看到新效果。检查还验证 IPA 占用时拒绝手动写入，以及重写单位 CCM 后显式 ISP 白平衡增益的读回值和实际 RGB 比例保持一致。比例对照要求目标静止，不测量或冻结传感器内部自动白平衡。亮度足够的采样点少于十六个时，检查会以效果不可观测失败，不将暗图当作 CCM 生效证据。
 
 ``isp_lsc_display`` 使用 QVGA RGB565、驱动报告的 LSC 表长度和原报告从 1.0 到 0.5 的二次增益曲线，将摄像头图像居中绘制到全屏 canvas 后调用 ``lcd.write()``。预热两个 LSC 表存储区和显示暂存区后至少执行八十帧（``--frames`` 可增加帧数），每帧双写 CCM，每二十帧切换 LSC。报告包含 DMA/内部/PSRAM 的空闲量与最大连续块、非法表被拒绝后恢复显示、资源释放及新一轮摄像头/LCD 初始化。内存历史最多保留十个采样点，避免观测记录持续增长。小幅内存容差允许无关分配；长时间测试应结合完整序列检查趋势。这属于软件图像与资源证据；判断物理面板是否仍花屏，需要在 LSC 切换时观察真实 LCD，检查通过或软件截图均不能单独证明。当前固件通过也不等于已经查明旧固件报告的根因。
+
+USB Serial/JTAG 压力测试
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+在具有 303a:1001 USB Serial/JTAG 描述符的 ESP32-P4 端口上，显式选择 ``usj_burst`` 和 ``usj_reconnect``。每次连接都必须由固件报告 USB Serial/JTAG 持有会话。首项验证 100 条命令的序号、SHA-256 或有序流输出，覆盖协商的 REPL 输入上限。第二项在每轮有界 Python 输出完成后重新连接，共 10 轮，并校验原 VM 状态。两项均使用公开 SDK 和 RAM 测试数据。
+
+.. code-block:: console
+
+   npm --prefix host/device-core run test:hardware -- --serial <USJ-port> --role usj --checks usj_burst,usj_reconnect --expect-board ESP32_P4X_EYE --expect-firmware-version <installed-version> --require-all
+
+在接有该接口的 target runner 上，可将相同测试名、明确的端口和角色、候选构建和 ``--verify-flash`` 一起传给 ``tools/ci/flash_and_test.py`` 生成 JUnit 回执。即使使用 ``--checks all``，这两项仍需显式选择。
 
 CI target test 契约
 ~~~~~~~~~~~~~~~~~~~

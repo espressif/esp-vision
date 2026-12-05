@@ -6,6 +6,10 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Added
 
+- Run USB Serial/JTAG burst and reconnect acceptance on the P4 Vision target runner.
+
+- Add opt-in USB Serial/JTAG hardware acceptance for sustained REPL traffic, firmware session ownership and VM state across reconnects.
+
 - Prepare the ESP-VISION Codex listing with approved public links and describe how to turn an idea into a lightweight vision application on ESP32.
 - Release Knowledge MCP 0.3.0 with the archived firmware 2026.11.14 snapshot and advance the explicit latest firmware pointer. Preserve all three historical snapshots and exact-version queries for the already published Plugin 0.2.0.
 - Add opt-in board-specific UVC mode tables and an optional VM callback for negotiated host modes.
@@ -17,6 +21,10 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Use one lazily allocated UVC application frame buffer and generate the fallback logo at runtime. Keep published UVC APIs and accept application JPEG dimensions independently of the negotiated mode.
 
 ### Fixed
+
+- Synchronize USB Serial/JTAG receive-ring access across interrupt, transport, and VM consumers.
+- Drain bounded USB Serial/JTAG receive bursts so sustained binary frames can complete while other transports are serviced.
+- Write the USB Serial/JTAG TX FIFO without consuming concurrent RX bytes.
 
 - Advertise accurate Knowledge MCP tool behavior hints, including the conditional write to internal aggregate statistics, in Knowledge MCP 0.3.1.
 - Generate the UVC idle logo as a color MJPEG frame so hosts can start decoding color before the first camera frame.

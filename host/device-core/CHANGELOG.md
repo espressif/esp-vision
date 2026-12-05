@@ -4,6 +4,10 @@ Device Core uses independent npm versions. Unreleased entries describe the next 
 
 ## [Unreleased]
 
+### Added
+
+- Add opt-in `usj_burst` and `usj_reconnect` hardware checks with USB Serial/JTAG descriptor, firmware session owner and VM continuity validation.
+
 ## 0.8.1
 
 ### Added

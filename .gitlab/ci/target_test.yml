@@ -91,11 +91,12 @@ target_test_p4x_function_ev_board_idf5.5.6:
     BOARD: ESP32_P4X_VISION
   # SC101IOT DVP has no IPA statistics API; this board has no LCD backend.
   # Keep the supported checks strict and omit screen capture entirely.
+  # The runner enumerates a physical ESP USB Serial/JTAG endpoint.
   script:
     - mkdir -p logs
     - |
-      python3 tools/ci/flash_and_test.py --board "$BOARD" \
-        --checks identity,discovery,communication,reconnect,modules,ulab,memory,camera,framesizes,pixformats,orientation,snapshot_rate,preview,image_ops,image_copy_to_fb,image_transform_argument,sensor_snapshot_buffer,memory_policy,espdl_inference \
+      python3 tools/ci/flash_and_test.py --board "$BOARD" --role usj \
+        --checks identity,discovery,communication,reconnect,modules,ulab,memory,camera,framesizes,pixformats,orientation,snapshot_rate,preview,image_ops,image_copy_to_fb,image_transform_argument,sensor_snapshot_buffer,memory_policy,espdl_inference,usj_burst,usj_reconnect \
         --require-all --verify-flash \
         --junit "logs/$BOARD-$IDF_LABEL-target-test.xml" \
         --log "logs/$BOARD-$IDF_LABEL-target-test.log" \

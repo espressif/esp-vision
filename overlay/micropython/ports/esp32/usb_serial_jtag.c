@@ -24,9 +24,8 @@
  * THE SOFTWARE.
  */
 
-// ESP-VISION overlay: identical to the upstream v1.28.0 file except that the
-// mp_interrupt_char interception is disabled while EV-MUX owns the byte
-// stream (0x03 may be framed repl.signal payload).
+// ESP-VISION overlay: preserve binary EV-MUX input, synchronize RX consumers
+// with ISR/task producers, and provide bounded TX operations.
 
 #include "py/runtime.h"
 #include "py/mphal.h"
@@ -60,6 +59,17 @@ static DRAM_ATTR portMUX_TYPE rx_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint8_t rx_buf[USB_SERIAL_JTAG_PACKET_SZ_BYTES];
 static volatile bool terminal_connected = false;
 
+// EP1 reads consume RX bytes; writes enqueue TX bytes. Some P4 IDF LL
+// implementations use read/modify/write here, silently consuming concurrent
+// RX traffic for every TX byte. A full-width store needs no register read.
+static size_t usb_serial_jtag_write_txfifo(const uint8_t *data, size_t length) {
+    size_t written = 0;
+    while (written < length && usb_serial_jtag_ll_txfifo_writable()) {
+        USB_SERIAL_JTAG.ep1.val = (uint32_t)data[written++];
+    }
+    return written;
+}
+
 static void usb_serial_jtag_handle_rx(void) {
     if (xPortInIsrContext()) {
         portENTER_CRITICAL_ISR(&rx_mux);
@@ -86,6 +96,16 @@ static void usb_serial_jtag_handle_rx(void) {
     } else {
         portEXIT_CRITICAL(&rx_mux);
     }
+}
+
+// The EV-MUX task can run on a different core from the interrupt. The
+// upstream ring indices are not atomic; both sides need the same lock and
+// memory ordering, including the raw-REPL consumer during ownership changes.
+int usb_serial_jtag_rx_chr(void) {
+    portENTER_CRITICAL(&rx_mux);
+    int value = ringbuf_get(&stdin_ringbuf);
+    portEXIT_CRITICAL(&rx_mux);
+    return value;
 }
 
 static void usb_serial_jtag_isr_handler(void *arg) {
@@ -159,7 +179,7 @@ size_t usb_serial_jtag_tx_strn_count(const char *str, size_t len) {
             }
         }
         terminal_connected = true;
-        l = usb_serial_jtag_ll_write_txfifo((const uint8_t *)str, l);
+        l = usb_serial_jtag_write_txfifo((const uint8_t *)str, l);
         str += l;
         len -= l;
         usb_serial_jtag_ll_ena_intr_mask(USB_SERIAL_JTAG_INTR_SERIAL_IN_EMPTY);
@@ -179,7 +199,7 @@ size_t usb_serial_jtag_tx_some(const char *str, size_t len) {
         len = USB_SERIAL_JTAG_PACKET_SZ_BYTES;
     }
     terminal_connected = true;
-    size_t written = usb_serial_jtag_ll_write_txfifo((const uint8_t *)str, len);
+    size_t written = usb_serial_jtag_write_txfifo((const uint8_t *)str, len);
     if (written != 0) {
         usb_serial_jtag_ll_txfifo_flush();
         usb_serial_jtag_ll_ena_intr_mask(USB_SERIAL_JTAG_INTR_SERIAL_IN_EMPTY);
