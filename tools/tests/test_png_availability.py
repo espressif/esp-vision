@@ -131,7 +131,7 @@ class PngAvailabilityTests(unittest.TestCase):
         compiler = shutil.which('cc')
         if not compiler:
             self.skipTest('native C compiler unavailable')
-        source = (ROOT / 'components/imlib/upstream/png.c').read_text()
+        source = (ROOT / 'tools/tests/fixtures/openmv_io_reference/png.c').read_text()
         functions = '\n'.join(function(source, signature) for signature in (
             'void png_read_geometry(', 'void png_read_pixels(', 'void png_read(', 'void png_write(',
         ))
@@ -149,17 +149,6 @@ class PngAvailabilityTests(unittest.TestCase):
                                     *flags, str(path / 'test.c'), '-o', str(path / 'test')],
                                    check=True, capture_output=True, text=True)
                     subprocess.run([str(path / 'test')], check=True, capture_output=True, text=True)
-
-    def test_python_file_operations_use_exception_safe_framebuffer_scope(self):
-        source = (ROOT / 'modules/py_image.c').read_text()
-        for signature, operation in (
-            ('mp_obj_t py_image_make_new(', 'imlib_read_geometry('),
-            ('static mp_obj_t py_image_save(', 'imlib_save_image('),
-        ):
-            body = function(source, signature)
-            self.assertLess(body.index('py_image_alloc_cleanup_begin(&cleanup, false)'), body.index(operation))
-            self.assertLess(body.index(operation), body.index('nlr_pop_jump_callback(true)'))
-
 
 if __name__ == '__main__':
     unittest.main()

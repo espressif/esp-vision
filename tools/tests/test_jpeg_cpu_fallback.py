@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
 # SPDX-License-Identifier: Apache-2.0
-"""Run production JPEG allocation/fallback paths with the real imlib encoder."""
+"""Run production JPEG allocation/fallback paths through the public Libs codec and real encoder."""
 import ctypes
 import io
 from pathlib import Path
@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_jpeg_validation import function
+from test_jpeg_validation import function, header_segments
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).with_name('jpeg_cpu_stubs')
@@ -22,7 +22,9 @@ HARNESS = r'''
 #include <string.h>
 #include "imlib.h"
 #include "jpeg_validate.h"
+#include "esp_vision_libs/image/codec.h"
 typedef int esp_err_t;
+#define ESP_VISION_JPEG_CPU_MAX_OUTPUT (1024UL * 1024UL)
 #define ESP_OK 0
 #define ESP_ERR_INVALID_ARG 1
 #define ESP_ERR_INVALID_SIZE 2
@@ -41,6 +43,10 @@ typedef int esp_err_t;
 #define JPEG_ENCODE_IN_FORMAT_GRAY 1
 #define JPEG_DOWN_SAMPLING_YUV422 2
 #define JPEG_DOWN_SAMPLING_GRAY 1
+#define JPEG_DOWN_SAMPLING_YUV444 3
+#define JPEG_DOWN_SAMPLING_YUV420 4
+#define ESP_VISION_JPEG_DMA_MAX_DIMENSION ((1U << 14) - 1)
+#define ESP_VISION_JPEG_DMA_MAX_OUTPUT ((1U << 28) - 1)
 typedef int jpeg_enc_input_format_t,jpeg_down_sampling_type_t;
 typedef struct {int buffer_direction;} jpeg_encode_memory_alloc_cfg_t;
 typedef struct {uint32_t width,height;int src_type,sub_sample,image_quality;} jpeg_encode_cfg_t;
@@ -55,6 +61,7 @@ static size_t requested[64];
 static uint64_t fail_mask;
 static int scratch_fail,cpu_fault,hardware_result,vm_task=1,shrink_mode,single_block;
 static uintptr_t old_scratch,new_cache;
+// Decoder contexts are outside this encoder-only harness and are never created.
 static void test_log(const char *tag,const char *fmt,...) {(void)tag;(void)fmt;}
 #define ESP_LOGW(...) test_log(__VA_ARGS__)
 #define ESP_LOGD(...) test_log(__VA_ARGS__)
@@ -63,6 +70,17 @@ static size_t heap_caps_get_free_size(uint32_t caps) {assert(caps==MALLOC_CAP_8B
 static const uint8_t *source_pixels;
 static uint8_t *result_pixels;
 static size_t result_size;
+static bool direct;
+static const uint8_t *dma_start, *dma_end;
+static uint8_t *direct_output;
+static size_t direct_capacity;
+static size_t growing_fallback_calls, reserve_calls;
+static int fallback_quality, fallback_sampling;
+typedef struct {void *raw;int mode;} test_reservation_t;
+static bool esp_ptr_dma_ext_capable(const void *address) {
+    return dma_start && (uintptr_t)address >= (uintptr_t)dma_start &&
+           (uintptr_t)address < (uintptr_t)dma_end;
+}
 typedef struct {void *raw;uint8_t *data;size_t size;} allocation_t;
 static allocation_t allocations[32];
 static void checked_guards(const allocation_t *allocation) {
@@ -83,7 +101,7 @@ static void *tracked_alloc(size_t size) {
     }
     abort();
 }
-static void tracked_free(void *data) {
+void tracked_free(void *data) {
     if(!data)return;
     for(size_t i=0;i<32;i++) if(allocations[i].data==data) {
         checked_guards(&allocations[i]);
@@ -93,8 +111,9 @@ static void tracked_free(void *data) {
     abort();
 }
 static void *jpeg_alloc_encoder_mem(size_t size,const jpeg_encode_memory_alloc_cfg_t *cfg,size_t *actual) {
-    assert(!s_jpeg.cpu_buf && !s_jpeg.cpu_buf_size);
+    assert(direct || (!s_jpeg.cpu_buf && !s_jpeg.cpu_buf_size));
     assert(cfg->buffer_direction==0 || cfg->buffer_direction==1);
+    assert(!direct || cfg->buffer_direction==JPEG_ENC_ALLOC_OUTPUT_BUFFER);
     idf_calls++;assert(idf_calls<64);requested[idf_calls]=size;
     *actual=(size+63)&~(size_t)63;
     if(fail_mask & ((uint64_t)1<<idf_calls))return NULL;
@@ -104,10 +123,37 @@ static void *jpeg_alloc_encoder_mem(size_t size,const jpeg_encode_memory_alloc_c
         // dirty even though DMA will replace their backing memory.
         memset(result,0,*actual);output_dirty=1;
     }
+    if(direct) {direct_output=result;direct_capacity=*actual;}
     return result;
 }
+static esp_vision_libs_status_t reserve_jpeg(void *user,size_t size,void **data,size_t *capacity) {
+    assert(direct_output && live_bytes>=direct_capacity);
+    test_reservation_t *buffer=user;
+    reserve_calls++;
+    if(buffer->mode>0)return (esp_vision_libs_status_t)buffer->mode;
+    if(buffer->mode==-3 || buffer->mode==-4) {
+        *data=buffer->mode==-3 ? (void *)source_pixels : direct_output;
+        *capacity=size;
+        return ESP_VISION_LIBS_OK;
+    }
+    buffer->raw=tracked_alloc(size);
+    *data=buffer->raw;
+    *capacity=buffer->mode==-2 ? size-1 : size;
+    return ESP_VISION_LIBS_OK;
+}
+esp_vision_libs_status_t evl_imlib_jpeg_encode_growing(const esp_vision_libs_image_view_t *source,
+    const esp_vision_libs_rect_t *roi,const esp_vision_libs_transform_config_t *transform,
+    const esp_vision_libs_encode_config_t *config,esp_vision_libs_jpeg_reserve_fn reserve,void *user,
+    esp_vision_libs_bytes_buffer_t *out) {
+    (void)roi;(void)transform;(void)reserve;(void)user;(void)out;
+    assert(source->data==source_pixels);
+    fallback_quality=config->quality;
+    fallback_sampling=config->subsampling;
+    growing_fallback_calls++;
+    return ESP_VISION_LIBS_BUSY;
+}
 static void *esp_vision_memory_malloc(size_t size,uint32_t caps) {
-    assert(size>=1024 && size<=JPEG_MAX_ALLOC_SIZE && size<=native_largest-64 && caps==MALLOC_CAP_8BIT);
+    assert(size>=1024 && size<=ESP_VISION_JPEG_CPU_MAX_OUTPUT && size<=native_largest-64 && caps==MALLOC_CAP_8BIT);
     assert(!s_jpeg.input_buf && !s_jpeg.jpeg_buf && !s_jpeg.cpu_buf);
     assert(!s_jpeg.input_buf_size && !s_jpeg.jpeg_buf_size && !s_jpeg.cpu_buf_size);
     scratch_capacity=size;scratch_calls++;return scratch_fail ? NULL : tracked_alloc(size);
@@ -141,10 +187,11 @@ static void *esp_vision_memory_realloc(void *data,size_t size,uint32_t caps) {
     abort();
 }
 static int esp_cache_msync(void *address,size_t size,int flags) {
-    assert(address==s_jpeg.jpeg_buf && size==s_jpeg.jpeg_buf_size);
+    assert(address==(direct ? direct_output : s_jpeg.jpeg_buf));
+    assert(size==(direct ? direct_capacity : s_jpeg.jpeg_buf_size));
     assert(((uintptr_t)address%64)==0 && size%64==0);
     assert(flags==(ESP_CACHE_MSYNC_FLAG_DIR_C2M|ESP_CACHE_MSYNC_FLAG_INVALIDATE));
-    assert(!s_jpeg.cpu_buf && !s_jpeg.cpu_buf_size);
+    assert(direct || (!s_jpeg.cpu_buf && !s_jpeg.cpu_buf_size));
     cache_calls++;
     if(cache_result!=ESP_OK)return cache_result;
     output_dirty=0;return ESP_OK;
@@ -155,17 +202,33 @@ static int jpeg_del_encoder_engine(void *engine) {assert(engine);return ESP_OK;}
 extern bool imlib_jpeg_compress(image_t *,image_t *,int,bool,jpeg_subsampling_t);
 static int jpeg_encoder_process(void *engine,const jpeg_encode_cfg_t *cfg,const uint8_t *input,
                                 uint32_t input_size,uint8_t *output,uint32_t capacity,uint32_t *length) {
-    assert(engine && cfg && input==s_jpeg.input_buf && output==s_jpeg.jpeg_buf && capacity==s_jpeg.jpeg_buf_size);
+    assert(engine && cfg && input==(direct ? source_pixels : s_jpeg.input_buf));
+    assert(output==(direct ? direct_output : s_jpeg.jpeg_buf));
+    assert(capacity==(direct ? direct_capacity : s_jpeg.jpeg_buf_size));
     assert(memcmp(input,source_pixels,input_size)==0);
-    assert(!s_jpeg.cpu_buf && !s_jpeg.cpu_buf_size);
-    assert(((uintptr_t)input%64)==0 && ((uintptr_t)output%64)==0);
+    assert(direct || (!s_jpeg.cpu_buf && !s_jpeg.cpu_buf_size));
+    assert(((uintptr_t)input%(direct ? 16 : 64))==0 && ((uintptr_t)output%64)==0);
+    if(!direct) {
+        assert(cfg->sub_sample==(cfg->src_type==JPEG_ENCODE_IN_FORMAT_RGB565 ?
+                                 JPEG_DOWN_SAMPLING_YUV422 : JPEG_DOWN_SAMPLING_GRAY));
+    }
     hardware_calls++;*length=0;
     if(hardware_result==ESP_OK) {
         image_t src={.w=(int)cfg->width,.h=(int)cfg->height,
                      .pixfmt=cfg->src_type==JPEG_ENCODE_IN_FORMAT_RGB565 ? PIXFORMAT_RGB565 : PIXFORMAT_GRAYSCALE,
                      .pixels=(uint8_t *)input};
         image_t dst={.w=src.w,.h=src.h,.pixfmt=PIXFORMAT_JPEG,.size=capacity,.pixels=output};
-        assert(!imlib_jpeg_compress(&src,&dst,cfg->image_quality,false,JPEG_SUBSAMPLING_AUTO));
+        jpeg_subsampling_t sampling=JPEG_SUBSAMPLING_AUTO;
+        if(direct) {
+            switch(cfg->sub_sample) {
+                case JPEG_DOWN_SAMPLING_GRAY: assert(!src.is_color); break;
+                case JPEG_DOWN_SAMPLING_YUV444: sampling=JPEG_SUBSAMPLING_444; break;
+                case JPEG_DOWN_SAMPLING_YUV422: sampling=JPEG_SUBSAMPLING_422; break;
+                case JPEG_DOWN_SAMPLING_YUV420: sampling=JPEG_SUBSAMPLING_420; break;
+                default: abort();
+            }
+        }
+        assert(!imlib_jpeg_compress(&src,&dst,cfg->image_quality,false,sampling));
         *length=dst.size;
         if(inject_eviction && output_dirty) {
             // Model dirty calloc cache lines evicting after the payload DMA
@@ -181,30 +244,51 @@ static int jpeg_encoder_process(void *engine,const jpeg_encode_cfg_t *cfg,const 
     }
     return hardware_result;
 }
-static bool intercepted_jpeg_compress(image_t *src,image_t *dst,int quality,bool grow,jpeg_subsampling_t sampling) {
-    assert(dst->pixels && dst->size==scratch_capacity && !grow && sampling==JPEG_SUBSAMPLING_422);
+static esp_vision_libs_status_t intercepted_libs_encode(const esp_vision_libs_image_view_t *src,
+    int quality,esp_vision_libs_subsampling_t sampling,esp_vision_libs_bytes_buffer_t *dst) {
+    assert(dst->data && dst->capacity_bytes==scratch_capacity && sampling==ESP_VISION_LIBS_JPEG_422);
     cpu_calls++;
-    if(cpu_fault==1)return true;
-    bool overflow=imlib_jpeg_compress(src,dst,quality,grow,sampling);
-    if(cpu_fault==2 && dst->size)dst->pixels[dst->size-1]=0;
-    if(cpu_fault==3)dst->size=0;
-    if(cpu_fault==4)dst->size=scratch_capacity+1;
-    if(cpu_fault==5)dst->pixels++;
-    return overflow;
+    if(cpu_fault==1)return ESP_VISION_LIBS_BUFFER_TOO_SMALL;
+    esp_vision_libs_status_t status=esp_vision_libs_jpeg_encode_into(src,quality,sampling,dst);
+    if(cpu_fault==2 && dst->size_bytes)dst->data[dst->size_bytes-1]=0;
+    if(cpu_fault==3)dst->size_bytes=0;
+    if(cpu_fault==4)dst->size_bytes=scratch_capacity+1;
+    if(cpu_fault==5)dst->data++;
+    return status;
 }
 #define free tracked_free
-#define jpeg_compress intercepted_jpeg_compress
+#define esp_vision_libs_jpeg_encode_into intercepted_libs_encode
+'''
+
+GROWING_HARNESS = r'''
+#include "codec_backend.h"
+#include "validation_image.h"
+#include <limits.h>
+#include <stdlib.h>
+#define ESP_PLATFORM 1
+void tracked_free(void *data);
+#define free tracked_free
+static void *allocate_pixels(size_t count) {(void)count;abort();}
+void evl_port_free(void *data) {(void)data;abort();}
+esp_vision_libs_status_t esp_vision_libs_image_transform(esp_vision_libs_context_t context,
+    const esp_vision_libs_image_view_t *source,const esp_vision_libs_rect_t *roi,
+    const esp_vision_libs_transform_config_t *config,esp_vision_libs_image_buffer_t *out) {
+    (void)context;(void)source;(void)roi;(void)config;(void)out;abort();
+}
 '''
 
 WRAPPERS = r'''
 void fallback_reset(void) {
-    esp_vision_jpeg_deinit();assert(live_bytes==0);
+    esp_vision_jpeg_encode_deinit();assert(live_bytes==0);
     idf_calls=scratch_calls=cpu_calls=hardware_calls=peak_bytes=shrink_calls=engine_calls=0;engine_result=ESP_OK;
     memset(requested,0,sizeof(requested));fail_mask=0;scratch_fail=cpu_fault=0;vm_task=1;
     hardware_result=ESP_ERR_TIMEOUT;result_pixels=NULL;result_size=0;
     native_largest=2u<<20;scratch_capacity=0;
     shrink_mode=single_block=0;old_scratch=new_cache=0;
     cache_calls=0;cache_result=ESP_OK;output_dirty=inject_eviction=0;
+    direct=false;dma_start=dma_end=NULL;direct_output=NULL;direct_capacity=0;
+    growing_fallback_calls=reserve_calls=0;
+    fallback_quality=fallback_sampling=0;
 }
 void fallback_engine(int result) {engine_result=result;}
 void fallback_cache(int result,int evict) {cache_result=result;inject_eviction=evict;}
@@ -216,10 +300,48 @@ void fallback_config(uint64_t failures,int scratch,int fault,int hardware,int vm
 }
 int fallback_encode(uint8_t *pixels,int width,int height,int color,int quality) {
     source_pixels=pixels;
-    image_t image={.w=width,.h=height,.pixfmt=color ? PIXFORMAT_RGB565 : PIXFORMAT_GRAYSCALE,
-                   .size=(uint32_t)(width*height*(color ? 2 : 1)),.pixels=pixels};
+    size_t stride=(size_t)width*(color ? 2 : 1);
+    esp_vision_libs_image_view_t image={.width=width,.height=height,.stride_bytes=stride,
+        .format=color ? ESP_VISION_LIBS_RGB565_LE : ESP_VISION_LIBS_GRAY8,.size_bytes=stride*height,.data=pixels};
     result_pixels=(uint8_t *)(uintptr_t)1;result_size=123;
     return esp_vision_jpeg_encode(&image,quality,&result_pixels,&result_size);
+}
+int direct_encode(uint8_t *pixels,uint32_t width,uint32_t height,int color,int quality,int sampling,
+                  size_t size,size_t padding,size_t dma_size,int reserve_mode) {
+    source_pixels=pixels;
+    size_t stride=(size_t)width*(color ? 2 : 1);
+    esp_vision_libs_image_view_t image={.width=width,.height=height,.stride_bytes=stride+padding,
+        .format=color ? ESP_VISION_LIBS_RGB565_LE : ESP_VISION_LIBS_GRAY8,.size_bytes=size,.data=pixels};
+    result_pixels=(uint8_t *)(uintptr_t)1;result_size=123;
+    direct=true;dma_start=pixels;dma_end=pixels+dma_size;
+    int result;
+    if(reserve_mode != -1) {
+        test_reservation_t buffer={.mode=reserve_mode};
+        uint8_t untouched=0x42;
+        esp_vision_libs_bytes_buffer_t output={&untouched,1,1,1};
+        esp_vision_libs_encode_config_t config={.quality=quality,.subsampling=sampling};
+        result=esp_vision_libs_jpeg_encode_growing(&image,NULL,NULL,&config,reserve_jpeg,&buffer,&output);
+        if(result==ESP_VISION_LIBS_OK) {
+            assert(buffer.raw==output.data && output.data!=direct_output);
+            assert(output.size_bytes==output.required_bytes && output.size_bytes==output.capacity_bytes);
+            result_pixels=output.data;result_size=output.size_bytes;
+        } else {
+            assert(output.data==&untouched && untouched==0x42 && output.capacity_bytes==1 &&
+                   output.size_bytes==1 && output.required_bytes==1);
+            free(buffer.raw);
+            result_pixels=NULL;result_size=0;
+        }
+    } else {
+        result=esp_vision_jpeg_encode_direct(&image,quality,sampling,&result_pixels,&result_size);
+        if(result_pixels)assert(result_pixels==direct_output);
+    }
+    direct=false;
+    return result;
+}
+void direct_free(void) {
+    free(result_pixels);
+    result_pixels=NULL;
+    result_size=0;
 }
 void *fallback_output(void) {return result_pixels;}
 size_t fallback_value(int field) {
@@ -231,6 +353,10 @@ size_t fallback_value(int field) {
       case 10:return s_jpeg.cpu_buf_size;case 11:return shrink_calls;
       case 12:return old_scratch;case 13:return new_cache;case 14:return engine_calls;
       case 15:return cache_calls;
+      case 16:return growing_fallback_calls;
+      case 17:return reserve_calls;
+      case 18:return fallback_quality;
+      case 19:return fallback_sampling;
       default:abort();
     }
 }
@@ -251,27 +377,67 @@ class JpegCpuFallbackTests(unittest.TestCase):
         production = '\n'.join(function(source, signature) for signature in (
             'static void esp_vision_jpeg_free_cpu_buffer(',
             'static void esp_vision_jpeg_free_buffers(',
-            'void esp_vision_jpeg_deinit(',
+            'void esp_vision_jpeg_encode_deinit(',
             'static size_t esp_vision_jpeg_capacity(',
             'static esp_err_t esp_vision_jpeg_ensure_buffers(',
             'static esp_err_t esp_vision_jpeg_image_format(',
+            'static esp_err_t esp_vision_jpeg_process(',
             'static esp_err_t esp_vision_jpeg_encode_cpu(',
-            'esp_err_t esp_vision_jpeg_encode('))
+            'esp_err_t esp_vision_jpeg_encode(',
+            'static bool esp_vision_jpeg_direct_sampling(',
+            'static esp_err_t esp_vision_jpeg_encode_direct(',
+            'bool evl_port_jpeg_encode_direct('))
         harness = cls.path / 'fallback.c'
         harness.write_text(HARNESS + production + WRAPPERS)
         # The real codec retains its original file/header; host shims only make
         # RGB565/GRAY and forbidden MicroPython allocation entry points linkable.
         codec = cls.path / 'jpege.c'
-        codec_source = (ROOT / 'components/imlib/upstream/jpege.c').read_text()
+        native = ROOT / 'components/esp_vision_libs'
+        image_codec = (native / 'src/image/image_codec.c').read_text()
+        growing = cls.path / 'libs_growing.c'
+        hook = image_codec.index('extern bool evl_port_jpeg_encode_direct(')
+        growing.write_text(GROWING_HARNESS + image_codec[hook:image_codec.index(';', hook) + 1] +
+                           '\n' + '\n'.join(function(image_codec, signature) for signature in (
+                               'bool evl_jpeg_reserve_output_valid(',
+                               'static esp_vision_libs_status_t evl_jpeg_copy_encoded(',
+                               'static esp_vision_libs_status_t evl_jpeg_encode_growing(',
+                               'esp_vision_libs_status_t esp_vision_libs_jpeg_encode_growing(')))
+        codec_source = (native / 'src/backends/imlib/third_party/upstream/jpege.c').read_text()
         end = '#endif // (OMV_JPEG_CODEC_ENABLE == 0)'
         codec.write_text(codec_source[:codec_source.index(end) + len(end)] + '\n')
+        # Use the production direct Libs call chain, including admission and
+        # the backend guard; omit unrelated codecs and their device dependencies.
+        direct = cls.path / 'libs_direct.c'
+        pieces = [r'#include "imlib.h"', r'#include "esp_vision_libs/image/codec.h"',
+                  r'#include "validation_image.h"', r'#include <stdatomic.h>',
+                  'static atomic_flag imlib_busy = ATOMIC_FLAG_INIT;']
+        for relative, signatures in (
+            ('src/image/image_layout.c', ('size_t evl_image_row_bytes(',)),
+            ('src/backends/imlib/port/image_bridge.c', ('pixformat_t evl_image_pixformat(',)),
+            ('src/backends/imlib/port/imlib_scope.c', ('bool evl_imlib_try_lock(', 'void evl_imlib_unlock(')),
+            ('src/backends/imlib/codec/image_codec.c', ('static jpeg_subsampling_t jpeg_subsampling(',
+                                                     'esp_vision_libs_status_t evl_imlib_jpeg_encode_into(')),
+            ('src/image/image_codec.c', ('static bool evl_api_jpeg_encode_into(',
+                                        'esp_vision_libs_status_t esp_vision_libs_jpeg_encode_into(')),
+        ):
+            text = (native / relative).read_text()
+            pieces.extend(function(text, signature) for signature in signatures)
+        direct.write_text('\n'.join(pieces) + '\n')
         command = [compiler, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-sign-compare',
-                   '-shared', '-fPIC', '-I', str(FIXTURES), '-I', str(ROOT / 'platform')]
+                   '-shared', '-fPIC', '-DCONFIG_ESP_VISION_LIBS_CODEC=1', '-DCONFIG_ESP_VISION_LIBS_IMAGE=1',
+                   '-I', str(FIXTURES), '-I', str(ROOT / 'platform'),
+                   '-I', str(native / 'include'), '-I', str(native / 'src/image'), '-I', str(native / 'src'),
+                   '-I', str(native / 'src/port')]
         result = subprocess.run([*command, '-Djpeg_compress=imlib_jpeg_compress', '-c',
                                  str(codec), '-o', str(cls.path / 'codec.o')], capture_output=True, text=True)
         if result.returncode:
             raise RuntimeError(result.stderr)
-        result = subprocess.run([*command, str(harness), str(cls.path / 'codec.o'),
+        result = subprocess.run([*command, '-Djpeg_compress=imlib_jpeg_compress', '-c',
+                                 str(direct), '-o', str(cls.path / 'libs_direct.o')], capture_output=True, text=True)
+        if result.returncode:
+            raise RuntimeError(result.stderr)
+        result = subprocess.run([*command, str(harness), str(growing), str(cls.path / 'codec.o'),
+                                 str(cls.path / 'libs_direct.o'), str(native / 'src/image/jpeg_validate.c'),
                                  str(ROOT / 'platform/jpeg_validate.c'), '-lm',
                                  '-o', str(cls.path / 'fallback.so')], capture_output=True, text=True)
         if result.returncode:
@@ -285,6 +451,8 @@ class JpegCpuFallbackTests(unittest.TestCase):
         self.lib = ctypes.CDLL(str(fresh))
         self.lib.fallback_config.argtypes = [ctypes.c_uint64, *([ctypes.c_int] * 4)]
         self.lib.fallback_encode.argtypes = [ctypes.c_void_p, *([ctypes.c_int] * 4)]
+        self.lib.direct_encode.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+                                           *([ctypes.c_int] * 3), *([ctypes.c_size_t] * 3), ctypes.c_int]
         self.lib.fallback_output.restype = ctypes.c_void_p
         self.lib.fallback_value.argtypes = [ctypes.c_int]
         self.lib.fallback_value.restype = ctypes.c_size_t
@@ -310,6 +478,24 @@ class JpegCpuFallbackTests(unittest.TestCase):
         self.assertFalse(self.lib.fallback_output())
         self.assertEqual(self.lib.fallback_value(0), 0)
 
+    def encode_direct(self, width=320, height=240, color=True, quality=60, sampling=3,
+                      pointer_offset=0, row_padding=0, size_delta=0, dma_delta=0, reserve_mode=-1):
+        raw = bytes([0x35, 0x8a] if color else [71]) * (width * height)
+        buffer = ctypes.create_string_buffer(len(raw) + 32)
+        address = ((ctypes.addressof(buffer) + 15) & ~15) + pointer_offset
+        ctypes.memmove(address, raw, len(raw))
+        status = self.lib.direct_encode(address, width, height, color, quality, sampling,
+                                        len(raw) + size_delta, row_padding, len(raw) + dma_delta,
+                                        reserve_mode)
+        self.assertEqual(ctypes.string_at(address, len(raw)), raw)
+        length = self.lib.fallback_value(0)
+        output = self.lib.fallback_output()
+        self.assertEqual(bool(output), bool(length))
+        jpeg = ctypes.string_at(output, length) if output else b''
+        live_after_encode = self.lib.fallback_value(5)
+        self.lib.direct_free()
+        return status, jpeg, live_after_encode
+
     def check_decoded(self, jpeg, size, color, *, sampling=None):
         try:
             from PIL import Image, JpegImagePlugin
@@ -322,14 +508,109 @@ class JpegCpuFallbackTests(unittest.TestCase):
             if sampling is not None:
                 self.assertEqual(JpegImagePlugin.get_sampling(decoded), sampling)
 
+    def test_growing_direct_hardware_preserves_sampling_and_owns_only_the_result(self):
+        cases = (
+            (True, 35, 0, 0x22), (True, 36, 0, 0x21), (True, 59, 0, 0x21),
+            (True, 60, 2, 0x21), (True, 90, 2, 0x21), (True, 100, 3, 0x22),
+            (False, 90, 0, 0x11), (False, 90, 1, 0x11), (False, 90, 3, 0x11),
+        )
+        for color, quality, sampling, expected in cases:
+            with self.subTest(color=color, quality=quality, sampling=sampling):
+                self.lib.fallback_reset()
+                self.lib.fallback_config(0, 0, 0, 0, 1)
+                status, jpeg, live = self.encode_direct(color=color, quality=quality, sampling=sampling,
+                                                       reserve_mode=0)
+                self.assertEqual(status, 0)
+                self.check_decoded(jpeg, (320, 240), color)
+                frame = next(jpeg[payload:end] for marker, _, payload, end in header_segments(jpeg) if marker == 0xc0)
+                self.assertEqual(frame[5], 3 if color else 1)
+                self.assertEqual(frame[7], expected)
+                expected_scratch = 234496 if color else 119296
+                self.assertEqual(self.lib.fallback_requested(1), expected_scratch)
+                self.assertEqual(self.lib.fallback_value(1), 1)
+                self.assertEqual(self.lib.fallback_value(4), 1)
+                self.assertEqual(self.lib.fallback_value(6), expected_scratch + len(jpeg))
+                self.assertEqual(self.lib.fallback_value(7), 0)
+                self.assertEqual(self.lib.fallback_value(8), 0)
+                self.assertEqual(self.lib.fallback_value(16), 0)
+                self.assertEqual(self.lib.fallback_value(17), 1)
+                self.assertEqual(live, len(jpeg))
+                self.assertEqual(self.lib.fallback_value(5), 0)
+
+    def test_growing_rgb444_uses_software_without_changing_quality_or_sampling(self):
+        for quality, sampling in ((60, 0), (95, 0), (100, 0), (10, 1), (59, 1), (60, 1), (95, 1)):
+            with self.subTest(quality=quality, sampling=sampling):
+                self.lib.fallback_reset()
+                self.lib.fallback_config(0, 0, 0, 0, 1)
+                self.assertEqual(self.encode_direct(quality=quality, sampling=sampling, reserve_mode=0),
+                                 (5, b'', 0))
+                for field in (1, 4, 14, 15, 17):
+                    self.assertEqual(self.lib.fallback_value(field), 0)
+                self.assertEqual(self.lib.fallback_value(16), 1)
+                self.assertEqual(self.lib.fallback_value(18), quality)
+                self.assertEqual(self.lib.fallback_value(19), sampling)
+
+    def test_growing_unsupported_input_dispatches_to_the_existing_software_codec(self):
+        for options in ({'width': 319}, {'height': 232, 'sampling': 3}, {'pointer_offset': 1},
+                        {'row_padding': 2, 'size_delta': 480}, {'dma_delta': -1}):
+            with self.subTest(options=options):
+                self.lib.fallback_reset()
+                self.lib.fallback_config(0, 0, 0, 0, 1)
+                self.assertEqual(self.encode_direct(reserve_mode=0, **options), (5, b'', 0))
+                self.assertEqual(self.lib.fallback_value(1), 0)
+                self.assertEqual(self.lib.fallback_value(4), 0)
+                self.assertEqual(self.lib.fallback_value(16), 1)
+                self.assertEqual(self.lib.fallback_value(17), 0)
+        self.lib.fallback_reset()
+        self.lib.fallback_config(0, 0, 0, 0, 0)
+        self.assertEqual(self.encode_direct(reserve_mode=0), (5, b'', 0))
+        self.assertEqual(self.lib.fallback_value(16), 1)
+
+    def test_growing_releases_hardware_scratch_when_caller_reservation_fails(self):
+        for reserve_mode, status in ((3, 3), (10, 10), (-2, 1), (-3, 1), (-4, 1)):
+            with self.subTest(reserve_mode=reserve_mode):
+                self.lib.fallback_reset()
+                self.lib.fallback_config(0, 0, 0, 0, 1)
+                self.assertEqual(self.encode_direct(reserve_mode=reserve_mode), (status, b'', 0))
+                self.assertEqual(self.lib.fallback_value(4), 1)
+                self.assertEqual(self.lib.fallback_value(16), 0)
+                self.assertEqual(self.lib.fallback_value(17), 1)
+
+    def test_growing_hardware_errors_free_scratch_before_software_fallback(self):
+        for mask, cache_status, driver_status in ((1 << 1, 0, 0), (0, 5, 0), (0, 0, 7)):
+            with self.subTest(mask=mask, cache_status=cache_status, driver_status=driver_status):
+                self.lib.fallback_reset()
+                self.lib.fallback_config(mask, 0, 0, driver_status, 1)
+                self.lib.fallback_cache(cache_status, 0)
+                self.assertEqual(self.encode_direct(reserve_mode=0), (5, b'', 0))
+                self.assertEqual(self.lib.fallback_value(1), 1)
+                self.assertEqual(self.lib.fallback_value(16), 1)
+                self.assertEqual(self.lib.fallback_value(17), 0)
+
     def test_real_rgb_and_gray_cpu_results_decode_and_use_exact_cache(self):
         for color in (True, False):
             self.lib.fallback_reset()
             self.lib.fallback_config(1 << 1, 0, 0, 7, 1)
             result, jpeg = self.encode(color=color)
             self.assertEqual(result, 0)
-            # Pillow reports index 1 for 4:2:2. Grayscale has no chroma.
             self.check_decoded(jpeg, (800, 480), color, sampling=1 if color else None)
+            # Check the encoded SOF, not just the requested encoder option.
+            position = 2
+            while position < len(jpeg):
+                self.assertEqual(jpeg[position], 0xff)
+                marker = jpeg[position + 1]
+                length = int.from_bytes(jpeg[position + 2:position + 4], 'big')
+                if marker == 0xc0:
+                    components = jpeg[position + 9]
+                    self.assertEqual(components, 3 if color else 1)
+                    if color:
+                        self.assertEqual(jpeg[position + 11], 0x21)
+                        self.assertEqual(jpeg[position + 14], 0x11)
+                        self.assertEqual(jpeg[position + 17], 0x11)
+                    break
+                position += 2 + length
+            else:
+                self.fail('JPEG has no baseline SOF')
             self.assertEqual(self.lib.fallback_value(4), 0)
             self.assertEqual(self.lib.fallback_value(7), 0)
             self.assertEqual(self.lib.fallback_value(1), 1, 'CPU result must not use a second IDF allocation')
@@ -446,19 +727,17 @@ class JpegCpuFallbackTests(unittest.TestCase):
             state ^= state >> 17
             state ^= (state << 5) & 0xffffffff
             data.append(state & 255)
-        # 4:2:2 fits an 800×480 frame of this noise within the codec ceiling.
-        # Use a larger frame for that boundary and keep 800×480 for the
-        # fragmented heap case.
-        for largest, width, height, scratch_size in (
-            (2 << 20, 1280, 720, 1 << 20),
-            (655360, 800, 480, 655296),
-        ):
+        # The 4:2:2 image fits the codec ceiling at 800x480; use a larger
+        # frame for that boundary and the smaller frame for a fragmented heap.
+        for largest, width, height, scratch in ((2 << 20, 1280, 720, 1 << 20),
+                                                 (655360, 800, 480, 655296)):
             with self.subTest(largest=largest):
                 self.lib.fallback_reset()
                 self.lib.fallback_largest(largest)
                 self.lib.fallback_config(1 << 1, 0, 0, 7, 1)
-                self.assertEqual(self.encode(width, height, quality=100, data=bytes(data[:width * height * 2]))[0], 6)
-                self.assertEqual(self.lib.fallback_value(9), scratch_size)
+                self.assertEqual(self.encode(width, height, quality=100,
+                                             data=bytes(data[:width * height * 2]))[0], 6)
+                self.assertEqual(self.lib.fallback_value(9), scratch)
                 self.assert_empty()
                 self.assertEqual(self.lib.fallback_value(5), 0)
 

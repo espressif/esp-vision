@@ -13,7 +13,6 @@ set(ESP_VISION_BOARD_DIR "${ESP_VISION_ROOT}/boards/${ESP_VISION_BOARD}")
 set(MICROPY_MANIFEST_ESP_VISION_ROOT "${ESP_VISION_ROOT}")
 
 
-set(ESP_VISION_ENABLE_BARCODE OFF)
 set(ESP_VISION_ENABLE_CAMERA_IPA_CONTROL OFF)
 if(EXISTS "${ESP_VISION_BOARD_DIR}/board.cmake")
     include("${ESP_VISION_BOARD_DIR}/board.cmake")
@@ -33,14 +32,21 @@ set(ESP_VISION_MODULE_SOURCES
     ${ESP_VISION_ROOT}/modules/py_image.c
     ${ESP_VISION_ROOT}/modules/py_imageio.c
     ${ESP_VISION_ROOT}/modules/py_helper.c
+    ${ESP_VISION_ROOT}/modules/py_libs.c
+    ${ESP_VISION_ROOT}/modules/py_libs_statistics.c
+    ${ESP_VISION_ROOT}/modules/py_libs_io.c
+    ${ESP_VISION_ROOT}/modules/py_image_storage.c
+    ${ESP_VISION_ROOT}/modules/py_image_file.c
+    ${ESP_VISION_ROOT}/modules/py_image_alloc.c
+    ${ESP_VISION_ROOT}/modules/py_image_list.c
     ${ESP_VISION_ROOT}/modules/py_sensor.c
     ${ESP_VISION_ROOT}/modules/py_lcd_touch.c
 )
 
 if((IDF_TARGET STREQUAL "esp32p4") OR (IDF_TARGET STREQUAL "esp32s3") OR (IDF_TARGET STREQUAL "esp32s31"))
     list(APPEND ESP_VISION_MODULE_SOURCES
+        ${ESP_VISION_ROOT}/modules/py_libs_model.c
         ${ESP_VISION_ROOT}/modules/py_espdl.cpp
-        ${ESP_VISION_ROOT}/platform/nanotrack.cpp
         ${ESP_VISION_ROOT}/modules/py_tflite.cpp
     )
 endif()
@@ -212,6 +218,7 @@ target_sources(usermod_esp_vision_platform INTERFACE
     ${ESP_VISION_ROOT}/platform/ev_vm_output.c
     ${ESP_VISION_ROOT}/platform/jpeg.c
     ${ESP_VISION_ROOT}/platform/jpeg_validate.c
+    ${ESP_VISION_ROOT}/modules/py_image_view.c
     ${ESP_VISION_ROOT}/platform/device_identity.c
     ${ESP_VISION_ROOT}/platform/network_discovery.c
     ${ESP_VISION_ROOT}/platform/network_service.c
@@ -232,10 +239,11 @@ target_sources(usermod_esp_vision_platform INTERFACE
 target_include_directories(usermod_esp_vision_platform INTERFACE
     ${ESP_VISION_ROOT}/modules
     ${ESP_VISION_ROOT}/platform
+    ${ESP_VISION_ROOT}/components/esp_vision_libs/src/backends/ppa
+    ${ESP_VISION_ROOT}/components/esp_vision_libs/src/image
     ${ESP_VISION_BOARD_DIR}
     ${ESP_VISION_ROOT}/lib
-    ${ESP_VISION_ROOT}/components/imlib/upstream
-    ${ESP_VISION_ROOT}/components/imlib/include
+    ${ESP_VISION_ROOT}/modules/image_compat
     ${ESP_VISION_BOARD_MANAGER_INCLUDE_DIRS}
     ${CMAKE_BINARY_DIR}
 )
@@ -245,6 +253,7 @@ if(NOT DEFINED PROJECT_VER OR PROJECT_VER STREQUAL "")
 endif()
 
 target_compile_definitions(usermod_esp_vision_platform INTERFACE
+    ESP_PLATFORM=1
     CMSIS_MCU_H="cmsis_compiler.h"
     ESP_VISION_FIRMWARE_VERSION="${PROJECT_VER}"
     OMV_NO_GPL=1
@@ -279,22 +288,6 @@ endif()
 list(APPEND MICROPY_CPP_DEF_EXTRA
     ESP_VISION_FIRMWARE_VERSION="${PROJECT_VER}"
 )
-
-# Barcode support is opt-in per board (board sets ESP_VISION_ENABLE_BARCODE in
-# its boards/<board>/board.cmake) and requires the zxing-cpp submodule. Keep
-# this condition in sync with components/zxing/CMakeLists.txt.
-if(ESP_VISION_ENABLE_BARCODE
-        AND EXISTS "${ESP_VISION_ROOT}/components/esp_vision_libs/src/backends/zxing/third_party/zxing-cpp/core/CMakeLists.txt")
-    target_compile_definitions(usermod_esp_vision_platform INTERFACE
-        ESP_VISION_ENABLE_ZXING_1D=1
-    )
-
-    target_include_directories(usermod_esp_vision_platform INTERFACE
-        ${ESP_VISION_ROOT}/components/zxing/include
-    )
-
-    list(APPEND IDF_COMPONENTS zxing)
-endif()
 
 # Runtime IPA and manual ISP control is opt-in per board (board sets
 # ESP_VISION_ENABLE_CAMERA_IPA_CONTROL in its boards/<board>/board.cmake) and

@@ -238,14 +238,6 @@ int main(int argc,char **argv){
 }
 '''
 
-
-def cleanup_code(source):
-    start = source.index('typedef struct {\n    nlr_jump_callback_node_t callback;')
-    end = source.index('static void py_image_alloc_cleanup(', start)
-    return source[start:end] + '\n'.join(function(source, sig) for sig in (
-        'static void py_image_alloc_cleanup(', 'static void py_image_alloc_cleanup_begin('))
-
-
 class ImageIoLifetimeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -261,27 +253,31 @@ class ImageIoLifetimeTests(unittest.TestCase):
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text('#include <runtime.h>\n')
         (path / 'runtime.h').write_text(RUNTIME)
-        (path / 'imlib_config.h').write_text('#define IMLIB_ENABLE_IMAGE_FILE_IO 1\n')
+        # TEMPLATE still loads model assets through these shared VFS helpers
+        # although it disables image file I/O. Exercise the real board config.
         # Include the full compat implementation unchanged, not a replica of its
-        # cleanup logic. Geometry and callback helpers are extracted verbatim.
-        parts = ['#include "runtime.h"', '#include "' + str(ROOT / 'components/imlib/compat/file_utils.c') + '"',
-                 SHIMS.replace('INPUT_BYTES', ','.join(map(str, BASELINE))),
-                 cleanup_code((ROOT / 'modules/py_image.c').read_text())]
-        parts.extend(function((ROOT / 'components/imlib/upstream/jpege.c').read_text(), sig)
+        # cleanup logic. The explicit legacy caller fixture preserves its NLR scope.
+        parts = ['#include "py_image_config.h"',
+                 '#if ESP_VISION_PY_IMAGEIO || ESP_VISION_PY_IMAGE_FILE_IO',
+                 '#error The template must retain the minimal Python I/O policy',
+                 '#endif',
+                 '#include "runtime.h"',
+                 '#include "' + str(ROOT / 'modules/py_image_file.c') + '"',
+                 SHIMS.replace('INPUT_BYTES', ','.join(map(str, BASELINE)))]
+        parts.extend(function((ROOT / 'tools/tests/fixtures/openmv_io_reference/jpege.c').read_text(), sig)
                      for sig in ('void jpeg_read_geometry(', 'void jpeg_read_pixels(', 'void jpeg_read('))
-        imlib = (ROOT / 'components/imlib/upstream/imlib.c').read_text()
+        imlib = (ROOT / 'tools/tests/fixtures/openmv_io_reference/imlib.c').read_text()
         parts.extend(function(imlib, sig) for sig in ('static save_image_format_t imblib_parse_extension(',
                                                      'bool imlib_read_geometry('))
-        constructor = function((ROOT / 'modules/py_image.c').read_text(), 'mp_obj_t py_image_make_new(')
-        geometry = constructor[constructor.index('        file_t fp'):constructor.index('        image_alloc(&image')]
-        geometry = geometry.replace('        const char *path = mp_obj_str_get_str(args[ARG_arg].u_obj);', '')
-        parts.append(CASES.replace('CONSTRUCTOR_GEOMETRY', geometry))
+        parts.append((ROOT / 'tools/tests/fixtures/openmv_io_reference/binding_vfs.h').read_text())
+        parts.append(CASES.replace('CONSTRUCTOR_GEOMETRY', 'LEGACY_CONSTRUCTOR_GEOMETRY'))
         (path / 'test.c').write_text('\n'.join(parts))
         cls.executable = path / 'test'
         flags = os.environ.get('IMAGE_LIFETIME_CFLAGS', '').split()
         result = subprocess.run([compiler, '-std=gnu11', '-O0', '-g', '-Wall', '-Wextra',
                                  '-Wno-unused-function', '-Wno-unused-variable', '-Wno-unused-parameter',
-                                 '-I' + str(path), '-I' + str(ROOT / 'components/imlib/include'),
+                                 '-I' + str(path), '-I' + str(ROOT / 'modules/image_compat'),
+                                 '-I' + str(ROOT / 'modules'), '-I' + str(ROOT / 'boards/TEMPLATE'),
                                  *flags, str(path / 'test.c'), '-o', str(cls.executable)], capture_output=True, text=True, timeout=30)
         if result.returncode:
             raise RuntimeError(result.stderr)

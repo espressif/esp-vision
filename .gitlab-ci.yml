@@ -177,6 +177,14 @@ check_readme_links:
       else
         idf.py --board "$BOARD" build
       fi
+    - |
+      for database in build/"$BOARD"/idf*/compile_commands.json; do
+        if [ ! -f "$database" ]; then
+          echo "No firmware compile database for $BOARD" >&2
+          exit 1
+        fi
+        python tools/ci/check_python_libs_boundary.py "$database" || exit 1
+      done
     - python tools/ci/launchpad/build_identity.py "$BOARD" "$CI_COMMIT_SHA"
     - python tools/ci/irisfw/record_build.py "$BOARD"
   after_script:
@@ -187,17 +195,19 @@ check_readme_links:
         done
       fi
     - |
-      if [ "$BOARD" = "ESP32_P4X_EYE" ]; then
-        for app_elf in "build/$BOARD"/idf*/*.elf; do
-          [ -f "$app_elf" ] || continue
-          board_build="${app_elf%/*}"
-          mkdir -p "$board_build/debug"
-          for diagnostic in "$app_elf" "$board_build"/*.map "$board_build/sdkconfig"; do
-            [ -f "$diagnostic" ] || continue
-            cp "$diagnostic" "$board_build/debug/"
+      case "$BOARD" in
+        ESP32_P4X_EYE|ESP32_S3_EYE|ESP32_S31_MOSAICO)
+          for app_elf in "build/$BOARD"/idf*/*.elf; do
+            [ -f "$app_elf" ] || continue
+            board_build="${app_elf%/*}"
+            mkdir -p "$board_build/debug"
+            for diagnostic in "$app_elf" "$board_build"/*.map "$board_build/sdkconfig"; do
+              [ -f "$diagnostic" ] || continue
+              cp "$diagnostic" "$board_build/debug/"
+            done
           done
-        done
-      fi
+          ;;
+      esac
   artifacts:
     when: always
     expire_in: 1 week
@@ -210,9 +220,8 @@ check_readme_links:
       # the rename). flash_args below remains the authority for which image is
       # consumed by the release packer.
       - build/$BOARD/idf*/*.bin
-      # P4-EYE boot failures need symbols from the same CI image. Keep the
-      # ELF, linker map, and effective configuration without requiring a
-      # separate local firmware build.
+      # Retain symbols and effective configuration from the same CI builds
+      # for P4-EYE boot diagnostics and board PIE comparisons.
       - build/$BOARD/idf*/debug/
       # flash_args lists the {offset, file} pairs consumed by `esptool merge-bin`
       # in the tag-release pack_launchpad job (see .gitlab/ci/deploy.yml). These

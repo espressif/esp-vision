@@ -147,6 +147,25 @@ class DeviceCorePipelineRulesTests(unittest.TestCase):
         self.assertTrue(actual["firmware"])
         self.assertTrue(actual["hil"])
 
+    def test_explicit_build_only_matrix_keeps_every_supported_board(self):
+        _, pipeline = yaml.safe_load_all((ROOT / ".gitlab-ci.yml").read_text())
+        pairs = [(board, image) for entry in pipeline["firmware"]["parallel"]["matrix"]
+                 for board in entry["BOARD"] for image in entry["IDF_IMAGE"]]
+        self.assertTrue(pairs)
+        for board, image in pairs:
+            with self.subTest(board=board, image=image):
+                variables = self.variables(CI_PIPELINE_SOURCE="api", BOARD=board, IDF_IMAGE=image,
+                                           ESP_VISION_BUILD_FIRMWARE="1", ESP_VISION_TEST_HARDWARE="0")
+                actual = self.jobs(variables, [])
+                self.assertTrue(actual["firmware"])
+                self.assertFalse(actual["hil"])
+        iris = pipeline["firmware_irisfw_mosaico"]["variables"]
+        variables = self.variables(CI_PIPELINE_SOURCE="api", ESP_VISION_BUILD_FIRMWARE="1",
+                                   ESP_VISION_TEST_HARDWARE="0", **iris)
+        actual = self.jobs(variables, [])
+        self.assertTrue(actual["firmware"])
+        self.assertFalse(actual["hil"])
+
     def test_targeted_hardware_requires_opt_in_and_matching_artifacts(self):
         variables = self.variables(CI_PIPELINE_SOURCE="api",
                                    BOARD="ESP32_P4X_FUNCTION_EV_BOARD",
@@ -296,7 +315,8 @@ class FirmwarePublicationGateTests(unittest.TestCase):
         function_args = arguments_for("target_test_p4x_function_ev_board_idf5.5.6")
         function_checks = function_args[function_args.index("--checks") + 1].split(",")
         self.assertIn("--screen-output", function_args)
-        self.assertEqual(len(function_checks), 24)
+        self.assertEqual(len(function_checks), 25)
+        self.assertIn("python_image_contract", function_checks)
         self.assertIn("ean13", function_checks)
         self.assertTrue({"discovery", "communication", "reconnect", "modules", "ulab"} <= set(function_checks))
         self.assertIn("--verify-flash", function_args)
@@ -304,8 +324,8 @@ class FirmwarePublicationGateTests(unittest.TestCase):
         self.assertEqual(hil[".target_test_base"]["artifacts"]["reports"]["junit"], "logs/*-target-test.xml")
         profiles = (
             ("target_test_p4x_vision_idf5.5.6",
-             {"ipa_stats", "display", "display_stream", "camera_display_lifecycle", "ean13"}, ("usj_burst", "usj_reconnect"), 21, False),
-            ("target_test_s31_korvo_idf6.1", {"ipa_stats", "espdl_inference", "ean13"}, (), 21, True),
+             {"ipa_stats", "display", "display_stream", "camera_display_lifecycle", "ean13", "python_image_contract"}, ("usj_burst", "usj_reconnect"), 21, False),
+            ("target_test_s31_korvo_idf6.1", {"ipa_stats", "espdl_inference", "ean13"}, (), 22, True),
         )
         for name, omitted, extra, count, screen in profiles:
             with self.subTest(job=name):

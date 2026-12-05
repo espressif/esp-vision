@@ -49,7 +49,7 @@ IDE and custom SDK applications use Device Core directly. AI clients and indepen
 
 For AI clients, the [local plugin](host/esp-vision-plugin/README.md) bundles a versioned [Device CLI](host/device-cli/README.md) and connects to the official online Knowledge MCP. Follow the [AI development guide](docs/en/how-to/esp-vision-plugin.rst) to connect your assistant, discover a board, prepare firmware and models, and develop Python applications through natural-language prompts. WorkBuddy and QoderWork users can search for `esp-vision` in their application marketplaces; the guide lists the matching entries.
 
-The [license inventory](docs/en/license/index.rst) records upstream components and adaptations, including the MIT-licensed MicroPython execution and thread overlays used for EV-MUX session isolation.
+The [license inventory](docs/en/license/index.rst) records upstream components and adaptations, including the MIT-licensed MicroPython execution and thread overlays used for EV-MUX session isolation. The optional native PNG decoder uses Component Registry builds of libpng and zlib; their licenses and firmware redistribution requirements are listed in the [license inventory](docs/en/license/index.rst) and [Libs notices](components/esp_vision_libs/THIRD_PARTY_NOTICES.md).
 
 ## Host packages
 

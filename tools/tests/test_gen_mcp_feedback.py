@@ -9,6 +9,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'docs'))
+import board_model  # noqa: E402
+import gen_api  # noqa: E402
 import gen_mcp  # noqa: E402
 
 
@@ -25,6 +27,34 @@ class KnowledgeFeedbackTests(unittest.TestCase):
                 self.assertEqual(alias['kind'], canonical['kind'])
                 self.assertEqual(alias['targets'], canonical['targets'])
         self.assertTrue(symbols['Display']['signatures'][0].startswith('Display('))
+
+    def test_barcode_catalog_respects_chip_and_board_availability(self):
+        module = gen_mcp._extract_espvision_module('image')
+        symbols = {symbol['name']: symbol for symbol in module['symbols']}
+        for name in ('Image.find_barcodes', 'EAN13', 'barcode', 'barcode.payload', 'barcode.rect'):
+            with self.subTest(name=name):
+                self.assertEqual(symbols[name]['targets'], ['esp32p4'])
+        self.assertIn('esp32s31', symbols['Image.find_qrcodes']['targets'])
+        expected_boards = {'ESP32_P4X_EYE', 'ESP32_P4X_FUNCTION_EV_BOARD'}
+        p4 = next(cap for cap in gen_mcp.build_capabilities() if cap['target'] == 'esp32p4')
+        self.assertEqual(set(p4['features']['barcodeBoards']), expected_boards)
+        for _, name, info in board_model.iter_boards():
+            with self.subTest(board=name):
+                self.assertNotIn('barcode', info['modules'])
+                self.assertEqual('barcode' in info['vision_features'], name in expected_boards)
+
+    def test_explicit_empty_target_scope_excludes_barcode_symbols(self):
+        self.assertEqual(gen_api._wrap_only(['content'], ()), [])
+        self.assertEqual(gen_api._wrap_only(['content'], None), ['content'])
+        restrictions = gen_mcp.SYMBOL_TARGETS['image']
+        with mock.patch.dict(restrictions, {
+            kind: {name: () for name in symbols} for kind, symbols in restrictions.items()
+        }):
+            module = gen_mcp._extract_espvision_module('image')
+            symbols = {symbol['name'] for symbol in module['symbols']}
+            self.assertIn('Image.find_qrcodes', symbols)
+            for name in ('Image.find_barcodes', 'EAN13', 'barcode', 'barcode.payload'):
+                self.assertNotIn(name, symbols)
 
     def test_histogram_contract_retains_fractional_return_type(self):
         symbols = {s['name']: s for s in gen_mcp._extract_espvision_module('image')['symbols']}

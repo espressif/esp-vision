@@ -26,13 +26,13 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdbool.h>
-#include <arm_math.h>
 
 #ifndef CMSIS_MCU_H
 #define CMSIS_MCU_H "cmsis_compiler.h"
 #endif
 
 #include "esp_err.h"
+#include "py/esp_vision_frame_gc.h"
 #include "py/nlr.h"
 #include "py/obj.h"
 #include "py/objlist.h"
@@ -42,57 +42,55 @@
 #include "py/runtime.h"
 #include "py/mphal.h"
 
-#include "imlib.h"
+#include "esp_vision_image_compat.h"
+#include "py_image_config.h"
 #include "array.h"
 #include "file_utils.h"
 #include "fb_alloc.h"
 #include "py_assert.h"
 #include "py_helper.h"
 #include "py_image.h"
+#include "py_libs.h"
+#include "py_libs_io.h"
+#include "py_libs_statistics.h"
+#include "esp_vision_libs/task/geometry.h"
+#include "esp_vision_libs/task/blob.h"
+#include "esp_vision_libs/task/tag.h"
+#include "esp_vision_libs/task/barcode.h"
 #include "omv_boardconfig.h"
 #include "jpeg.h"
 #include "preview.h"
-#if defined(ESP_VISION_ENABLE_ZXING_1D)
-#include "esp_vision_zxing.h"
-#endif
-#if defined(IMLIB_ENABLE_IMAGE_IO)
+#include "py_image_view.h"
+#if ESP_VISION_PY_IMAGEIO
 #include "py_imageio.h"
 #endif
 #include "ulab/code/ndarray.h"
 #include "simd.h"
 
+enum {
+    BARCODE_EAN2,
+    BARCODE_EAN5,
+    BARCODE_EAN8,
+    BARCODE_UPCE,
+    BARCODE_ISBN10,
+    BARCODE_UPCA,
+    BARCODE_EAN13,
+    BARCODE_ISBN13,
+    BARCODE_I25,
+    BARCODE_DATABAR,
+    BARCODE_DATABAR_EXP,
+    BARCODE_CODABAR,
+    BARCODE_CODE39,
+    BARCODE_PDF417,
+    BARCODE_CODE93,
+    BARCODE_CODE128
+};
+
+typedef enum { CORNER_FAST, CORNER_AGAST } corner_detector_t;
+typedef enum { EDGE_SIMPLE, EDGE_CANNY } edge_detector_t;
+enum { SEARCH_EX, SEARCH_DS };
+
 const mp_obj_type_t py_image_type;
-
-typedef struct {
-    nlr_jump_callback_node_t callback;
-    bool fb_marked;
-    bool umm_marked;
-} py_image_alloc_cleanup_t;
-
-static void py_image_alloc_cleanup(void *ctx_in) {
-    py_image_alloc_cleanup_t *ctx = ctx_in;
-    if (ctx->umm_marked) {
-        umm_alloc_free_till_mark();
-        ctx->umm_marked = false;
-    }
-    if (ctx->fb_marked) {
-        fb_alloc_free_till_mark();
-        ctx->fb_marked = false;
-    }
-}
-
-static void py_image_alloc_cleanup_begin(py_image_alloc_cleanup_t *ctx, bool track_umm) {
-    ctx->fb_marked = false;
-    ctx->umm_marked = false;
-    nlr_push_jump_callback(&ctx->callback, py_image_alloc_cleanup);
-
-    fb_alloc_mark();
-    ctx->fb_marked = true;
-    if (track_umm) {
-        umm_alloc_mark();
-        ctx->umm_marked = true;
-    }
-}
 
 // Haar Cascade ///////////////////////////////////////////////////////////////
 
@@ -343,6 +341,8 @@ static MP_DEFINE_CONST_OBJ_TYPE(
 typedef struct _py_image_obj_t {
     mp_obj_base_t base;
     image_t _cobj;
+    // MP_OBJ_SENTINEL identifies an owned, aligned GC frame. Otherwise this is
+    // None or the Python object that owns an externally supplied buffer.
     mp_obj_t _backing;
 } py_image_obj_t;
 
@@ -767,6 +767,10 @@ static MP_DEFINE_CONST_FUN_OBJ_1(py_image_size_obj, py_image_size);
 
 static mp_obj_t py_image_bytearray(mp_obj_t img_obj) {
     image_t *arg_img = (image_t *) py_image_cobj(img_obj);
+    py_image_obj_t *image = MP_OBJ_TO_PTR(img_obj);
+    if (image->_backing == MP_OBJ_SENTINEL) {
+        return mp_obj_new_esp_vision_bytearray(image_size(arg_img), arg_img->data);
+    }
     return mp_obj_new_bytearray_by_ref(image_size(arg_img), arg_img->data);
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(py_image_bytearray_obj, py_image_bytearray);
@@ -967,67 +971,39 @@ static mp_obj_t py_image_get_pixel(size_t n_args, const mp_obj_t *args, mp_map_t
         return mp_const_none;
     }
 
-    switch (arg_img->pixfmt) {
-        case PIXFORMAT_BINARY: {
-            if (arg_rgbtuple) {
-                int pixel = IMAGE_GET_BINARY_PIXEL(arg_img, arg_x, arg_y);
-                mp_obj_t pixel_tuple[3];
-                pixel_tuple[0] = mp_obj_new_int(COLOR_RGB565_TO_R8(COLOR_BINARY_TO_RGB565(pixel)));
-                pixel_tuple[1] = mp_obj_new_int(COLOR_RGB565_TO_G8(COLOR_BINARY_TO_RGB565(pixel)));
-                pixel_tuple[2] = mp_obj_new_int(COLOR_RGB565_TO_B8(COLOR_BINARY_TO_RGB565(pixel)));
-                return mp_obj_new_tuple(3, pixel_tuple);
-            } else {
-                return mp_obj_new_int(IMAGE_GET_BINARY_PIXEL(arg_img, arg_x, arg_y));
-            }
+    if (arg_img->pixfmt == PIXFORMAT_BINARY || arg_img->pixfmt == PIXFORMAT_GRAYSCALE ||
+        arg_img->pixfmt == PIXFORMAT_RGB565 || !arg_rgbtuple) {
+        esp_vision_libs_image_view_t source = py_libs_image(arg_img);
+        esp_vision_libs_pixel_t pixel;
+        py_libs_check(esp_vision_libs_image_get_pixel(&source, arg_x, arg_y, &pixel));
+        if (!arg_rgbtuple) {
+            return mp_obj_new_int(pixel.native_value);
         }
-        case PIXFORMAT_GRAYSCALE: {
-            if (arg_rgbtuple) {
-                int pixel = IMAGE_GET_GRAYSCALE_PIXEL(arg_img, arg_x, arg_y);
-                mp_obj_t pixel_tuple[3];
-                pixel_tuple[0] = mp_obj_new_int(COLOR_RGB565_TO_R8(COLOR_GRAYSCALE_TO_RGB565(pixel)));
-                pixel_tuple[1] = mp_obj_new_int(COLOR_RGB565_TO_G8(COLOR_GRAYSCALE_TO_RGB565(pixel)));
-                pixel_tuple[2] = mp_obj_new_int(COLOR_RGB565_TO_B8(COLOR_GRAYSCALE_TO_RGB565(pixel)));
-                return mp_obj_new_tuple(3, pixel_tuple);
-            } else {
-                return mp_obj_new_int(IMAGE_GET_GRAYSCALE_PIXEL(arg_img, arg_x, arg_y));
-            }
+        // Python's scalar-to-RGB tuple follows its historical RGB565 rounding.
+        esp_vision_libs_color_value_t color = {0}, rgb;
+        if (arg_img->pixfmt == PIXFORMAT_RGB565) {
+            color.space = ESP_VISION_LIBS_COLOR_RGB;
+            color.channels[0] = pixel.rgb.r;
+            color.channels[1] = pixel.rgb.g;
+            color.channels[2] = pixel.rgb.b;
+        } else {
+            color.space = arg_img->pixfmt == PIXFORMAT_BINARY ? ESP_VISION_LIBS_COLOR_BINARY : ESP_VISION_LIBS_COLOR_GRAY;
+            color.channels[0] = pixel.native_value;
         }
-        case PIXFORMAT_RGB565: {
-            if (arg_rgbtuple) {
-                int pixel = IMAGE_GET_RGB565_PIXEL(arg_img, arg_x, arg_y);
-                mp_obj_t pixel_tuple[3];
-                pixel_tuple[0] = mp_obj_new_int(COLOR_RGB565_TO_R8(pixel));
-                pixel_tuple[1] = mp_obj_new_int(COLOR_RGB565_TO_G8(pixel));
-                pixel_tuple[2] = mp_obj_new_int(COLOR_RGB565_TO_B8(pixel));
-                return mp_obj_new_tuple(3, pixel_tuple);
-            } else {
-                return mp_obj_new_int(IMAGE_GET_RGB565_PIXEL(arg_img, arg_x, arg_y));
-            }
-        }
-        case PIXFORMAT_BAYER_ANY:
-            if (arg_rgbtuple) {
-                uint16_t pixel; imlib_debayer_line(arg_x, arg_x + 1, arg_y, &pixel, PIXFORMAT_RGB565, arg_img);
-                mp_obj_t pixel_tuple[3];
-                pixel_tuple[0] = mp_obj_new_int(COLOR_RGB565_TO_R8(pixel));
-                pixel_tuple[1] = mp_obj_new_int(COLOR_RGB565_TO_G8(pixel));
-                pixel_tuple[2] = mp_obj_new_int(COLOR_RGB565_TO_B8(pixel));
-                return mp_obj_new_tuple(3, pixel_tuple);
-            } else {
-                return mp_obj_new_int(IMAGE_GET_BAYER_PIXEL(arg_img, arg_x, arg_y));
-            }
-        case PIXFORMAT_YUV_ANY:
-            if (arg_rgbtuple) {
-                uint16_t pixel; imlib_deyuv_line(arg_x, arg_x + 1, arg_y, &pixel, PIXFORMAT_RGB565, arg_img);
-                mp_obj_t pixel_tuple[3];
-                pixel_tuple[0] = mp_obj_new_int(COLOR_RGB565_TO_R8(pixel));
-                pixel_tuple[1] = mp_obj_new_int(COLOR_RGB565_TO_G8(pixel));
-                pixel_tuple[2] = mp_obj_new_int(COLOR_RGB565_TO_B8(pixel));
-                return mp_obj_new_tuple(3, pixel_tuple);
-            } else {
-                return mp_obj_new_int(IMAGE_GET_YUV_PIXEL(arg_img, arg_x, arg_y));
-            }
-        default: return mp_const_none;
+        py_libs_check(esp_vision_libs_color_convert(&color, ESP_VISION_LIBS_COLOR_RGB, &rgb));
+        mp_obj_t values[3] = {mp_obj_new_int(rgb.channels[0]), mp_obj_new_int(rgb.channels[1]), mp_obj_new_int(rgb.channels[2])};
+        return mp_obj_new_tuple(3, values);
     }
+    // Raw RGB sampling uses the public conversion path with the original
+    // image as source, preserving neighboring Bayer/YUV samples at the ROI.
+    uint16_t value = 0;
+    image_t sampled = {.w = 1, .h = 1, .pixfmt = PIXFORMAT_RGB565, .data = (uint8_t *)&value};
+    rectangle_t area = {arg_x, arg_y, 1, 1};
+    esp_vision_libs_transform_config_t transform = py_libs_transform(IMAGE_HINT_BLACK_BACKGROUND, 1, 1, -1, 255, NULL, NULL);
+    py_libs_render(&sampled, arg_img, &area, &transform);
+    mp_obj_t tuple[3] = {mp_obj_new_int(COLOR_RGB565_TO_R8(value)),
+        mp_obj_new_int(COLOR_RGB565_TO_G8(value)), mp_obj_new_int(COLOR_RGB565_TO_B8(value))};
+    return mp_obj_new_tuple(3, tuple);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_get_pixel_obj, 2, py_image_get_pixel);
 
@@ -1046,33 +1022,101 @@ static mp_obj_t py_image_set_pixel(size_t n_args, const mp_obj_t *args, mp_map_t
         return args[0];
     }
 
-    switch (arg_img->pixfmt) {
-        case PIXFORMAT_BINARY: {
-            IMAGE_PUT_BINARY_PIXEL(arg_img, arg_x, arg_y, arg_c);
-            return args[0];
-        }
-        case PIXFORMAT_GRAYSCALE:
-        case PIXFORMAT_BAYER_ANY: {
-            // re-use
-            IMAGE_PUT_GRAYSCALE_PIXEL(arg_img, arg_x, arg_y, arg_c);
-            return args[0];
-        }
-        case PIXFORMAT_RGB565:
-        case PIXFORMAT_YUV_ANY: {
-            // re-use
-            IMAGE_PUT_RGB565_PIXEL(arg_img, arg_x, arg_y, arg_c);
-            return args[0];
-        }
-        default: return args[0];
-    }
+    esp_vision_libs_image_buffer_t destination = py_libs_buffer(arg_img);
+    py_libs_check(esp_vision_libs_image_set_pixel(&destination, arg_x, arg_y, (uint32_t)arg_c));
+    return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_set_pixel_obj, 2, py_image_set_pixel);
+
+static bool py_image_is_packed_color(const image_t *image) {
+    return image->pixfmt == PIXFORMAT_GRAYSCALE || image->pixfmt == PIXFORMAT_RGB565;
+}
+
+static bool py_image_is_direct_bayer_rgb565(const image_t *source, const image_t *destination,
+    const rectangle_t *roi, const esp_vision_libs_transform_config_t *transform) {
+    // Match the Libs row renderer. Edge crops still use the legacy transform.
+    return source->is_bayer && destination->pixfmt == PIXFORMAT_RGB565 &&
+           roi->x > 0 && roi->w < source->w - roi->x && roi->w <= UINT16_MAX / sizeof(uint16_t) &&
+           transform->x_scale == 1 && transform->y_scale == 1 &&
+           transform->interpolation == ESP_VISION_LIBS_NEAREST &&
+           transform->aspect == ESP_VISION_LIBS_ASPECT_EXPLICIT && transform->black_background &&
+           !transform->center && transform->rgb_channel == -1 && transform->alpha == 255 &&
+           !transform->color_palette && !transform->alpha_palette && !transform->mask &&
+           !transform->transpose && !transform->mirror_x && !transform->mirror_y &&
+           !transform->extract_channel_first && !transform->apply_palette_first;
+}
+
+static void py_image_check_backing(py_image_obj_t *image, mp_uint_t flags) {
+    if (image->_backing != mp_const_none && image->_backing != MP_OBJ_SENTINEL) {
+        mp_buffer_info_t buffer;
+        mp_get_buffer_raise(image->_backing, &buffer, flags);
+        if (buffer.buf != image->_cobj.data || buffer.len < image_size(&image->_cobj)) {
+            mp_raise_ValueError(MP_ERROR_TEXT("Image backing buffer changed"));
+        }
+    }
+}
+
+static mp_obj_t py_image_render_into(mp_obj_t source_obj, mp_obj_t out_obj, const image_t *expected,
+    const rectangle_t *roi, const esp_vision_libs_transform_config_t *transform) {
+    py_image_obj_t *source = MP_OBJ_TO_PTR(source_obj);
+    image_t *out = py_image_cobj(out_obj);
+    const bool source_is_gray = source->_cobj.pixfmt == PIXFORMAT_GRAYSCALE ||
+                                source->_cobj.pixfmt == PIXFORMAT_BINARY;
+    const bool plain = !transform->color_palette && py_image_is_packed_color(&source->_cobj) &&
+                       py_image_is_packed_color(expected);
+    const bool colorize = transform->color_palette && source_is_gray && expected->pixfmt == PIXFORMAT_RGB565 &&
+                          transform->x_scale == 1 && transform->y_scale == 1 &&
+                          !transform->apply_palette_first && !transform->extract_channel_first &&
+                          (uintptr_t)transform->color_palette % _Alignof(uint16_t) == 0;
+    const bool debayer = py_image_is_direct_bayer_rgb565(&source->_cobj, expected, roi, transform);
+    if (!(plain || colorize || debayer) ||
+        transform->interpolation != ESP_VISION_LIBS_NEAREST || transform->transpose ||
+        transform->mirror_x || transform->mirror_y || transform->rgb_channel != -1 ||
+        transform->alpha != 255 || transform->alpha_palette) {
+        mp_raise_ValueError(MP_ERROR_TEXT("out requires a supported nearest transform or an unscaled grayscale palette"));
+    }
+    if (out->w != expected->w || out->h != expected->h || out->pixfmt != expected->pixfmt) {
+        mp_raise_ValueError(MP_ERROR_TEXT("out must match the result dimensions and format"));
+    }
+    py_image_check_backing(source, MP_BUFFER_READ);
+    py_image_check_backing(MP_OBJ_TO_PTR(out_obj), MP_BUFFER_WRITE);
+    if (debayer && (uintptr_t)out->data % _Alignof(uint16_t) != 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("Bayer conversion requires a 16-bit aligned output buffer"));
+    }
+
+    // The ordinary transform can stage an in-place source. An explicit output
+    // must have its own pixel span so the packed path can write directly.
+    uintptr_t src_start = (uintptr_t) source->_cobj.data;
+    uintptr_t out_start = (uintptr_t) out->data;
+    if (src_start <= out_start ? out_start - src_start < image_size(&source->_cobj)
+                               : src_start - out_start < image_size(out)) {
+        mp_raise_ValueError(MP_ERROR_TEXT("out must not overlap the source image"));
+    }
+    py_libs_render(out, &source->_cobj, roi, transform);
+    return out_obj;
+}
+
+static mp_obj_t py_image_render_conversion_copy(image_t *dst, const image_t *src, size_t size,
+    const rectangle_t *roi, const esp_vision_libs_transform_config_t *transform) {
+    size_t allocation = image_alloc_conversion(dst, size);
+    nlr_buf_t nlr;
+    if (nlr_push(&nlr) == 0) {
+        py_libs_render(dst, src, roi, transform);
+        mp_obj_t result = py_image_from_struct(dst);
+        ((py_image_obj_t *) MP_OBJ_TO_PTR(result))->_backing = MP_OBJ_SENTINEL;
+        nlr_pop();
+        return result;
+    }
+    // No object or view has been published if rendering or construction fails.
+    m_del(uint8_t, dst->_raw, allocation);
+    nlr_jump(nlr.ret_val);
+}
 
 static mp_obj_t py_image_to(pixformat_t pixfmt, mp_rom_obj_t default_color_palette, bool default_copy,
                             size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
     enum {
         ARG_x_scale, ARG_y_scale, ARG_roi, ARG_channel, ARG_alpha, ARG_color_palette, ARG_alpha_palette,
-        ARG_hint, ARG_copy, ARG_quality, ARG_subsampling
+        ARG_hint, ARG_copy, ARG_quality, ARG_subsampling, ARG_out
     };
     const mp_arg_t allowed_args[] = {
         { MP_QSTR_x_scale, MP_ARG_OBJ | MP_ARG_KW_ONLY, {.u_rom_obj = MP_ROM_NONE} },
@@ -1086,6 +1130,7 @@ static mp_obj_t py_image_to(pixformat_t pixfmt, mp_rom_obj_t default_color_palet
         { MP_QSTR_copy, MP_ARG_BOOL | MP_ARG_KW_ONLY, {.u_bool = default_copy} },
         { MP_QSTR_quality, MP_ARG_INT | MP_ARG_KW_ONLY, {.u_int = 90} },
         { MP_QSTR_subsampling, MP_ARG_INT | MP_ARG_KW_ONLY,  {.u_int = JPEG_SUBSAMPLING_AUTO} },
+        { MP_QSTR_out, MP_ARG_OBJ | MP_ARG_KW_ONLY, {.u_rom_obj = MP_ROM_NONE} },
     };
 
     // Parse args.
@@ -1111,8 +1156,16 @@ static mp_obj_t py_image_to(pixformat_t pixfmt, mp_rom_obj_t default_color_palet
     float y_scale = 1.0f;
     py_helper_arg_to_scale(args[ARG_x_scale].u_obj, args[ARG_y_scale].u_obj, &x_scale, &y_scale);
 
-    const uint16_t *color_palette = py_helper_arg_to_palette(args[ARG_color_palette].u_obj, PIXFORMAT_RGB565);
-    const uint8_t *alpha_palette = py_helper_arg_to_palette(args[ARG_alpha_palette].u_obj, PIXFORMAT_GRAYSCALE);
+    const mp_obj_t color_palette_obj = args[ARG_color_palette].u_obj;
+    const mp_obj_t alpha_palette_obj = args[ARG_alpha_palette].u_obj;
+    const uint16_t *color_palette = py_helper_arg_to_palette(color_palette_obj, PIXFORMAT_RGB565);
+    const uint8_t *alpha_palette = py_helper_arg_to_palette(alpha_palette_obj, PIXFORMAT_GRAYSCALE);
+    if (color_palette) {
+        py_image_check_backing(MP_OBJ_TO_PTR(color_palette_obj), MP_BUFFER_READ);
+    }
+    if (alpha_palette) {
+        py_image_check_backing(MP_OBJ_TO_PTR(alpha_palette_obj), MP_BUFFER_READ);
+    }
 
     args[ARG_hint].u_int = (args[ARG_hint].u_int & ~(IMAGE_HINT_CENTER |
                                                      IMAGE_HINT_SCALE_ASPECT_KEEP |
@@ -1127,118 +1180,76 @@ static mp_obj_t py_image_to(pixformat_t pixfmt, mp_rom_obj_t default_color_palet
         .pixels = NULL,
     };
 
-    bool transposed = false;
-    if (args[ARG_hint].u_int & IMAGE_HINT_TRANSPOSE) {
-        int temp = dst_img.w;
+    esp_vision_libs_transform_config_t transform = py_libs_transform(args[ARG_hint].u_int,
+        x_scale, y_scale, args[ARG_channel].u_int, args[ARG_alpha].u_int, color_palette, alpha_palette);
+    if (transform.transpose) {
+        int width = dst_img.w;
         dst_img.w = dst_img.h;
-        dst_img.h = temp;
-        transposed = true;
+        dst_img.h = width;
     }
-
-    image_t dst_img_tmp = dst_img;
-    py_image_alloc_cleanup_t cleanup;
-    bool track_umm = (src_img->pixfmt == PIXFORMAT_PNG) || (dst_img.pixfmt == PIXFORMAT_PNG);
-
-    if ((dst_img.is_bayer || dst_img.is_yuv) &&
-        (((x_scale != 1.0f) && (x_scale != -1.0f)) ||
-         ((y_scale != 1.0f) && (y_scale != -1.0f)) ||
-         (args[ARG_channel].u_int != -1) ||
-         (args[ARG_alpha].u_int != 255) ||
-         (color_palette != NULL) || (alpha_palette != NULL))) {
-        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Only copying/cropping is supported for Bayer/YUV!"));
-    }
-
-    if (dst_img.is_bayer) {
-        dst_img.pixfmt = imlib_bayer_shift(dst_img.pixfmt, roi.x, roi.y, transposed);
-        args[ARG_hint].u_int &= ~(IMAGE_HINT_AREA |
-                                  IMAGE_HINT_BICUBIC |
-                                  IMAGE_HINT_BILINEAR |
-                                  IMAGE_HINT_EXTRACT_RGB_CHANNEL_FIRST |
-                                  IMAGE_HINT_APPLY_COLOR_PALETTE_FIRST);
-    } else if (dst_img.is_yuv) {
-        if (transposed) {
-            mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("YUV422 images cannot be tranposed/rotated!"));
-        } else {
-            dst_img.pixfmt = imlib_yuv_shift(dst_img.pixfmt, roi.x);
-            args[ARG_hint].u_int &= ~(IMAGE_HINT_AREA |
-                                      IMAGE_HINT_BICUBIC |
-                                      IMAGE_HINT_BILINEAR |
-                                      IMAGE_HINT_EXTRACT_RGB_CHANNEL_FIRST |
-                                      IMAGE_HINT_APPLY_COLOR_PALETTE_FIRST);
+    bool simple = x_scale == 1.0f && y_scale == 1.0f && roi.x == 0 && roi.y == 0 &&
+        roi.w == src_img->w && roi.h == src_img->h && args[ARG_channel].u_int == -1 &&
+        args[ARG_alpha].u_int == 255 && !color_palette && !alpha_palette &&
+        !transform.transpose && !transform.mirror_x && !transform.mirror_y;
+    if (dst_img.is_bayer || dst_img.is_yuv) {
+        if (fabsf(x_scale) != 1 || fabsf(y_scale) != 1 || args[ARG_channel].u_int != -1 ||
+            args[ARG_alpha].u_int != 255 || color_palette || alpha_palette) {
+            mp_raise_ValueError(MP_ERROR_TEXT("Only copying/cropping is supported for Bayer/YUV"));
         }
-    } else if (dst_img.is_compressed) {
-        py_image_alloc_cleanup_begin(&cleanup, track_umm);
-
-        bool simple = (x_scale == 1.0f) &&
-                      (y_scale == 1.0f) &&
-                      (roi.x == 0) &&
-                      (roi.y == 0) &&
-                      (roi.w == src_img->w) &&
-                      (roi.h == src_img->h) &&
-                      (args[ARG_channel].u_int == -1) &&
-                      (args[ARG_alpha].u_int == 255) &&
-                      (color_palette == NULL) &&
-                      (alpha_palette == NULL) &&
-                      (!transposed);
-
-        if ((dst_img.pixfmt != src_img->pixfmt) || (!simple)) {
-            image_t temp;
-            memcpy(&temp, src_img, sizeof(image_t));
-
-            if (src_img->is_compressed || (!simple)) {
-                temp.w = dst_img.w;
-                temp.h = dst_img.h;
-                temp.pixfmt = src_img->is_color ? PIXFORMAT_RGB565 : PIXFORMAT_GRAYSCALE;
-                temp.size = 0;
-                temp.data = fb_alloc(image_size(&temp), FB_ALLOC_NO_HINT);
-                imlib_draw_image(&temp, src_img, 0, 0, x_scale, y_scale, &roi,
-                                 args[ARG_channel].u_int, args[ARG_alpha].u_int, color_palette, alpha_palette,
-                                 args[ARG_hint].u_int, NULL, NULL, NULL, NULL);
+        if (dst_img.is_yuv && transform.transpose) {
+            mp_raise_ValueError(MP_ERROR_TEXT("YUV422 images cannot be transposed"));
+        }
+        dst_img.pixfmt = py_libs_raw_phase(src_img, &roi, &transform);
+        transform.interpolation = ESP_VISION_LIBS_NEAREST;
+    }
+    if (args[ARG_out].u_obj != mp_const_none) {
+        return py_image_render_into(pos_args[0], args[ARG_out].u_obj, &dst_img, &roi, &transform);
+    }
+    if (dst_img.is_compressed && !(simple && dst_img.pixfmt == src_img->pixfmt)) {
+        size_t allocation = py_libs_encode(src_img, &dst_img, simple ? NULL : &roi, simple ? NULL : &transform,
+                                            args[ARG_quality].u_int, args[ARG_subsampling].u_int);
+        if (!args[ARG_copy].u_bool) {
+            bool fits = dst_img.size <= image_size(src_img);
+            if (fits) {
+                memcpy(src_img->data, dst_img.data, dst_img.size);
             }
-
-            if (((dst_img.pixfmt == PIXFORMAT_JPEG) &&
-                 jpeg_compress(&temp, &dst_img_tmp, args[ARG_quality].u_int, false, args[ARG_subsampling].u_int))
-                || ((dst_img.pixfmt == PIXFORMAT_PNG) && png_compress(&temp, &dst_img_tmp))) {
-                mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("Compression Failed!"));
+            m_del(uint8_t, dst_img._raw, allocation);
+            PY_ASSERT_TRUE_MSG(fits, "The image doesn't fit in the frame buffer!");
+            dst_img.data = src_img->data;
+            dst_img._raw = src_img->_raw;
+        }
+    } else {
+        size_t size = image_size(&dst_img);
+        if (args[ARG_copy].u_bool) {
+            const bool packed_conversion = simple && transform.interpolation == ESP_VISION_LIBS_NEAREST &&
+                                           dst_img.pixfmt != src_img->pixfmt &&
+                                           py_image_is_packed_color(src_img) && py_image_is_packed_color(&dst_img);
+            if (size && (packed_conversion || py_image_is_direct_bayer_rgb565(src_img, &dst_img, &roi, &transform))) {
+                return py_image_render_conversion_copy(&dst_img, src_img, size, &roi, &transform);
             }
+            image_alloc(&dst_img, size);
         } else {
-            dst_img_tmp.data = src_img->data;
+            PY_ASSERT_TRUE_MSG(size <= image_size(src_img), "The image doesn't fit in the frame buffer!");
+            dst_img.data = src_img->data;
+            dst_img._raw = src_img->_raw;
         }
-
-        dst_img.size = dst_img_tmp.size;
-    }
-
-    uint32_t size = image_size(&dst_img);
-
-    if (args[ARG_copy].u_bool) {
-        // Create dynamic copy.
-        image_alloc(&dst_img, size);
-    } else {
-        // Convert in place.
-        size_t buf_size = image_size(src_img);
-        PY_ASSERT_TRUE_MSG((size <= buf_size), "The image doesn't fit in the frame buffer!");
-        dst_img.data = src_img->data;
-    }
-
-    if (dst_img.is_compressed) {
-        if (dst_img.data != dst_img_tmp.data) {
-            memcpy(dst_img.data, dst_img_tmp.data, dst_img.size);
+        if (dst_img.is_compressed) {
+            if (dst_img.data != src_img->data) { memcpy(dst_img.data, src_img->data, size); }
+        } else {
+            py_libs_render(&dst_img, src_img, &roi, &transform);
         }
-        nlr_pop_jump_callback(true);
-    } else {
-        py_image_alloc_cleanup_begin(&cleanup, track_umm);
-        imlib_draw_image(&dst_img, src_img, 0, 0, x_scale, y_scale, &roi,
-                         args[ARG_channel].u_int, args[ARG_alpha].u_int, color_palette, alpha_palette,
-                         args[ARG_hint].u_int, NULL, NULL, NULL, NULL);
-        nlr_pop_jump_callback(true);
     }
-
     if (!args[ARG_copy].u_bool) {
         py_helper_update_framebuffer(&dst_img);
-        memcpy(src_img, &dst_img, sizeof(image_t));
+        *src_img = dst_img;
     }
 
-    return py_image_from_struct(&dst_img);
+    mp_obj_t result = py_image_from_struct(&dst_img);
+    if (!args[ARG_copy].u_bool) {
+        py_image_obj_t *source = MP_OBJ_TO_PTR(pos_args[0]);
+        ((py_image_obj_t *) MP_OBJ_TO_PTR(result))->_backing = source->_backing;
+    }
+    return result;
 }
 
 static mp_obj_t py_image_to_bitmap(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args) {
@@ -1305,7 +1316,7 @@ static mp_obj_t py_image_crop(size_t n_args, const mp_obj_t *args, mp_map_t *kw_
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_crop_obj, 1, py_image_crop);
 
-#if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+#if ESP_VISION_PY_IMAGE_FILE_IO
 static bool py_image_save_extension_equals(const char *ext, const char *target) {
     while (*target) {
         char c = *ext++;
@@ -1336,7 +1347,9 @@ static bool py_image_save_hardware_jpeg(image_t *img, const char *path, const re
 
     uint8_t *jpeg_buf = NULL;
     size_t jpeg_size = 0;
-    if (esp_vision_jpeg_encode(img, quality, &jpeg_buf, &jpeg_size) != ESP_OK) {
+    esp_vision_libs_image_view_t source;
+    if (!py_image_borrow_pixels(img, &source) ||
+            esp_vision_jpeg_encode(&source, quality, &jpeg_buf, &jpeg_size) != ESP_OK) {
         return false;
     }
 
@@ -1364,20 +1377,22 @@ static mp_obj_t py_image_save(size_t n_args, const mp_obj_t *args, mp_map_t *kw_
         return args[0];
     }
 
-    py_image_alloc_cleanup_t cleanup;
-    py_image_alloc_cleanup_begin(&cleanup, false);
-    imlib_save_image(arg_img, path, &roi, arg_q);
-    nlr_pop_jump_callback(true);
+    py_libs_save_image(arg_img, path, &roi, arg_q);
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_save_obj, 2, py_image_save);
-#endif //IMLIB_ENABLE_IMAGE_FILE_IO
+#endif //ESP_VISION_PY_IMAGE_FILE_IO
 
-static mp_obj_t py_image_flush(mp_obj_t img_obj) {
-    esp_err_t ret = esp_vision_preview_flush(py_image_cobj(img_obj));
+void py_image_flush_preview(const image_t *image) {
+    esp_vision_image_source_t source;
+    esp_err_t ret = py_image_borrow_source(image, &source) ?
+                    esp_vision_preview_flush(&source) : ESP_ERR_INVALID_ARG;
     if (ret != ESP_OK) {
         mp_raise_msg_varg(&mp_type_OSError, MP_ERROR_TEXT("preview flush failed: %s"), esp_err_to_name(ret));
     }
+}
+static mp_obj_t py_image_flush(mp_obj_t img_obj) {
+    py_image_flush_preview(py_image_cobj(img_obj));
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(py_image_flush_obj, py_image_flush);
@@ -1395,7 +1410,12 @@ static mp_obj_t py_image_clear(size_t n_args, const mp_obj_t *args, mp_map_t *kw
     if (!arg_msk) {
         memset(arg_img->data, 0, image_size(arg_img));
     } else {
-        imlib_zero(arg_img, arg_msk, false);
+        esp_vision_libs_image_view_t mask_view = py_libs_image(arg_msk);
+        esp_vision_libs_image_buffer_t destination = py_libs_buffer(arg_img);
+        esp_vision_libs_mask_config_t config = {&mask_view};
+        esp_vision_libs_context_t context = py_libs_context(0);
+        py_libs_finish(context, esp_vision_libs_draw_clear(context, &destination,
+            (esp_vision_libs_color_t){0, 0, 0}, &config));
     }
 
     return args[0];
@@ -1417,7 +1437,7 @@ static mp_obj_t py_image_draw_line(size_t n_args, const mp_obj_t *args, mp_map_t
     int arg_thickness =
         py_helper_keyword_int(n_args, args, offset + 1, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_thickness), 1);
 
-    imlib_draw_line(arg_img, arg_x0, arg_y0, arg_x1, arg_y1, arg_c, arg_thickness);
+    py_libs_draw_line(arg_img, arg_x0, arg_y0, arg_x1, arg_y1, arg_c, arg_thickness);
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_draw_line_obj, 2, py_image_draw_line);
@@ -1439,7 +1459,7 @@ static mp_obj_t py_image_draw_rectangle(size_t n_args, const mp_obj_t *args, mp_
     bool arg_fill =
         py_helper_keyword_int(n_args, args, offset + 2, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_fill), false);
 
-    imlib_draw_rectangle(arg_img, arg_rx, arg_ry, arg_rw, arg_rh, arg_c, arg_thickness, arg_fill);
+    py_libs_draw_rectangle(arg_img, arg_rx, arg_ry, arg_rw, arg_rh, arg_c, arg_thickness, arg_fill);
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_draw_rectangle_obj, 2, py_image_draw_rectangle);
@@ -1460,7 +1480,7 @@ static mp_obj_t py_image_draw_circle(size_t n_args, const mp_obj_t *args, mp_map
     bool arg_fill =
         py_helper_keyword_int(n_args, args, offset + 2, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_fill), false);
 
-    imlib_draw_circle(arg_img, arg_cx, arg_cy, arg_cr, arg_c, arg_thickness, arg_fill);
+    py_libs_draw_circle(arg_img, arg_cx, arg_cy, arg_cr, arg_c, arg_thickness, arg_fill);
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_draw_circle_obj, 2, py_image_draw_circle);
@@ -1483,7 +1503,7 @@ static mp_obj_t py_image_draw_ellipse(size_t n_args, const mp_obj_t *args, mp_ma
     bool arg_fill =
         py_helper_keyword_int(n_args, args, offset + 3, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_fill), false);
 
-    imlib_draw_ellipse(arg_img, arg_cx, arg_cy, arg_rx, arg_ry, arg_r, arg_c, arg_thickness, arg_fill);
+    py_libs_draw_ellipse(arg_img, arg_cx, arg_cy, arg_rx, arg_ry, arg_r, arg_c, arg_thickness, arg_fill);
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_draw_ellipse_obj, 2, py_image_draw_ellipse);
@@ -1521,10 +1541,18 @@ static mp_obj_t py_image_draw_string(size_t n_args, const mp_obj_t *args, mp_map
     int arg_string_vflip =
         py_helper_keyword_int(n_args, args, offset + 10, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_string_vflip), false);
 
-    imlib_draw_string(arg_img, arg_x_off, arg_y_off, arg_str,
-                      arg_c, arg_scale, arg_x_spacing, arg_y_spacing, arg_mono_space,
-                      arg_char_rotation, arg_char_hmirror, arg_char_vflip,
-                      arg_string_rotation, arg_string_hmirror, arg_string_vflip);
+    esp_vision_libs_text_config_t style = {
+        .color = py_libs_color(arg_img, arg_c), .scale = arg_scale,
+        .x_spacing = arg_x_spacing, .y_spacing = arg_y_spacing, .mono_space = arg_mono_space,
+        .char_rotation = arg_char_rotation, .string_rotation = arg_string_rotation,
+        .char_hmirror = arg_char_hmirror, .char_vflip = arg_char_vflip,
+        .string_hmirror = arg_string_hmirror, .string_vflip = arg_string_vflip,
+    };
+    esp_vision_libs_image_buffer_t destination = py_libs_buffer(arg_img);
+    esp_vision_libs_context_t context = py_libs_draw_context(&destination);
+    py_libs_finish(context, esp_vision_libs_draw_text(context, &destination,
+        (esp_vision_libs_point_t){arg_x_off, arg_y_off},
+        (esp_vision_libs_bytes_view_t){(const uint8_t *)arg_str, strlen(arg_str)}, &style));
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_draw_string_obj, 2, py_image_draw_string);
@@ -1544,8 +1572,11 @@ static mp_obj_t py_image_draw_cross(size_t n_args, const mp_obj_t *args, mp_map_
     int arg_thickness =
         py_helper_keyword_int(n_args, args, offset + 2, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_thickness), 1);
 
-    imlib_draw_line(arg_img, arg_x - arg_s, arg_y, arg_x + arg_s, arg_y, arg_c, arg_thickness);
-    imlib_draw_line(arg_img, arg_x, arg_y - arg_s, arg_x, arg_y + arg_s, arg_c, arg_thickness);
+    const esp_vision_libs_segment_t strokes[] = {
+        {{arg_x - arg_s, arg_y}, {arg_x + arg_s, arg_y}},
+        {{arg_x, arg_y - arg_s}, {arg_x, arg_y + arg_s}},
+    };
+    py_libs_draw_segments(arg_img, strokes, MP_ARRAY_SIZE(strokes), arg_c, arg_thickness);
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_draw_cross_obj, 2, py_image_draw_cross);
@@ -1581,9 +1612,12 @@ static mp_obj_t py_image_draw_arrow(size_t n_args, const mp_obj_t *args, mp_map_
     int a1x = fast_roundf(arg_x1 - (arg_s * ux) - (arg_s * vx * 0.5f));
     int a1y = fast_roundf(arg_y1 - (arg_s * uy) - (arg_s * vy * 0.5f));
 
-    imlib_draw_line(arg_img, arg_x0, arg_y0, arg_x1, arg_y1, arg_c, arg_thickness);
-    imlib_draw_line(arg_img, arg_x1, arg_y1, a0x, a0y, arg_c, arg_thickness);
-    imlib_draw_line(arg_img, arg_x1, arg_y1, a1x, a1y, arg_c, arg_thickness);
+    const esp_vision_libs_segment_t strokes[] = {
+        {{arg_x0, arg_y0}, {arg_x1, arg_y1}},
+        {{arg_x1, arg_y1}, {a0x, a0y}},
+        {{arg_x1, arg_y1}, {a1x, a1y}},
+    };
+    py_libs_draw_segments(arg_img, strokes, MP_ARRAY_SIZE(strokes), arg_c, arg_thickness);
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_draw_arrow_obj, 2, py_image_draw_arrow);
@@ -1617,17 +1651,27 @@ static mp_obj_t py_image_draw_edges(size_t n_args, const mp_obj_t *args, mp_map_
     bool arg_fill =
         py_helper_keyword_int(n_args, args, 5, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_fill), false);
 
-    imlib_draw_line(arg_img, x0, y0, x1, y1, arg_c, arg_thickness);
-    imlib_draw_line(arg_img, x1, y1, x2, y2, arg_c, arg_thickness);
-    imlib_draw_line(arg_img, x2, y2, x3, y3, arg_c, arg_thickness);
-    imlib_draw_line(arg_img, x3, y3, x0, y0, arg_c, arg_thickness);
-
-    if (arg_s >= 1) {
-        imlib_draw_circle(arg_img, x0, y0, arg_s, arg_c, arg_thickness, arg_fill);
-        imlib_draw_circle(arg_img, x1, y1, arg_s, arg_c, arg_thickness, arg_fill);
-        imlib_draw_circle(arg_img, x2, y2, arg_s, arg_c, arg_thickness, arg_fill);
-        imlib_draw_circle(arg_img, x3, y3, arg_s, arg_c, arg_thickness, arg_fill);
+    if (arg_thickness <= 0 && (arg_s < 1 || !arg_fill)) {
+        return args[0];
     }
+    const esp_vision_libs_point_t points[] = {{x0, y0}, {x1, y1}, {x2, y2}, {x3, y3}};
+    esp_vision_libs_image_buffer_t destination = py_libs_buffer(arg_img);
+    const esp_vision_libs_color_t color = py_libs_color(arg_img, arg_c);
+    esp_vision_libs_context_t context = py_libs_draw_context(&destination);
+    esp_vision_libs_status_t status = ESP_VISION_LIBS_OK;
+    if (arg_thickness > 0) {
+        const esp_vision_libs_marker_config_t outline = {{color, arg_thickness, false}, 0};
+        status = esp_vision_libs_draw_polyline(context, &destination, points, MP_ARRAY_SIZE(points), &outline);
+    }
+    if (arg_s >= 1) {
+        // The Python fill option fills the corner markers, not the polygon.
+        const esp_vision_libs_draw_config_t marker = {color, arg_thickness > 0 ? arg_thickness : 1, arg_fill};
+        for (size_t i = 0; i < MP_ARRAY_SIZE(points) && status == ESP_VISION_LIBS_OK; ++i) {
+            const esp_vision_libs_circle_geometry_t circle = {points[i].x, points[i].y, arg_s};
+            status = esp_vision_libs_draw_circle(context, &destination, &circle, &marker);
+        }
+    }
+    py_libs_finish(context, status);
 
     return args[0];
 }
@@ -1645,37 +1689,20 @@ static mp_obj_t py_image_draw_keypoints(size_t n_args, const mp_obj_t *args, mp_
     bool arg_fill =
         py_helper_keyword_int(n_args, args, 5, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_fill), false);
 
-    if (MP_OBJ_IS_TYPE(args[1], &mp_type_tuple) || MP_OBJ_IS_TYPE(args[1], &mp_type_list)) {
-        size_t len;
-        mp_obj_t *items;
-        mp_obj_get_array(args[1], &len, &items);
-        for (size_t i = 0; i < len; i++) {
-            mp_obj_t *tuple;
-            mp_obj_get_array_fixed_n(items[i], 3, &tuple);
-            int cx = mp_obj_get_int(tuple[0]);
-            int cy = mp_obj_get_int(tuple[1]);
-            int angle = mp_obj_get_int(tuple[2]) % 360;
-            int si = (int) (sin_table[angle] * arg_s);
-            int co = (int) (cos_table[angle] * arg_s);
-            imlib_draw_line(arg_img, cx, cy, cx + co, cy + si, arg_c, arg_thickness);
-            imlib_draw_circle(arg_img, cx, cy, (arg_s - 2) / 2, arg_c, arg_thickness, arg_fill);
-        }
-    } else {
-#ifdef IMLIB_ENABLE_FIND_KEYPOINTS
-        py_kp_obj_t *kpts_obj = py_kpts_obj(args[1]);
-        for (int i = 0, ii = array_length(kpts_obj->kpts); i < ii; i++) {
-            kp_t *kp = array_at(kpts_obj->kpts, i);
-            int cx = kp->x;
-            int cy = kp->y;
-            int angle = kp->angle % 360;
-            int si = (int) (sin_table[angle] * arg_s);
-            int co = (int) (cos_table[angle] * arg_s);
-            imlib_draw_line(arg_img, cx, cy, cx + co, cy + si, arg_c, arg_thickness);
-            imlib_draw_circle(arg_img, cx, cy, (arg_s - 2) / 2, arg_c, arg_thickness, arg_fill);
-        }
-#else
-        PY_ASSERT_TRUE_MSG(false, "Expected a list of tuples!");
-#endif // IMLIB_ENABLE_FIND_KEYPOINTS
+    size_t count;
+    mp_obj_t *items;
+    mp_obj_get_array(args[1], &count, &items);
+    esp_vision_libs_draw_keypoint_t *points = m_new(esp_vision_libs_draw_keypoint_t, count);
+    for (size_t i = 0; i < count; ++i) {
+        mp_obj_t *tuple;
+        mp_obj_get_array_fixed_n(items[i], 3, &tuple);
+        points[i] = (esp_vision_libs_draw_keypoint_t){mp_obj_get_int(tuple[0]), mp_obj_get_int(tuple[1]), mp_obj_get_int(tuple[2]) % 360};
+    }
+    if (arg_thickness > 0 && arg_s >= 0) {
+        esp_vision_libs_marker_config_t config = {{py_libs_color(arg_img, arg_c), arg_thickness, arg_fill}, arg_s};
+        esp_vision_libs_image_buffer_t destination = py_libs_buffer(arg_img);
+        esp_vision_libs_context_t context = py_libs_draw_context(&destination);
+        py_libs_finish(context, esp_vision_libs_draw_keypoints(context, &destination, points, count, &config));
     }
 
     return args[0];
@@ -1703,17 +1730,10 @@ static mp_obj_t py_image_mask_rectangle(size_t n_args, const mp_obj_t *args, mp_
         arg_rh = arg_img->h / 2;
     }
 
-    fb_alloc_mark();
-    image_t temp;
-    temp.w = arg_img->w;
-    temp.h = arg_img->h;
-    temp.pixfmt = PIXFORMAT_BINARY;
-    temp.data = fb_alloc0(image_size(&temp), FB_ALLOC_NO_HINT);
-
-    imlib_draw_rectangle(&temp, arg_rx, arg_ry, arg_rw, arg_rh, -1, 0, true);
-    imlib_zero(arg_img, &temp, true);
-
-    fb_alloc_free_till_mark();
+    esp_vision_libs_rect_t geometry = {arg_rx, arg_ry, arg_rw, arg_rh};
+    esp_vision_libs_image_buffer_t destination = py_libs_buffer(arg_img);
+    esp_vision_libs_context_t context = py_libs_context(py_libs_workspace(arg_img));
+    py_libs_finish(context, esp_vision_libs_image_mask_rectangle(context, &destination, &geometry));
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_mask_rectangle_obj, 1, py_image_mask_rectangle);
@@ -1736,17 +1756,10 @@ static mp_obj_t py_image_mask_circle(size_t n_args, const mp_obj_t *args, mp_map
         arg_cr = IM_MIN(arg_img->w, arg_img->h) / 2;
     }
 
-    fb_alloc_mark();
-    image_t temp;
-    temp.w = arg_img->w;
-    temp.h = arg_img->h;
-    temp.pixfmt = PIXFORMAT_BINARY;
-    temp.data = fb_alloc0(image_size(&temp), FB_ALLOC_NO_HINT);
-
-    imlib_draw_circle(&temp, arg_cx, arg_cy, arg_cr, -1, 0, true);
-    imlib_zero(arg_img, &temp, true);
-
-    fb_alloc_free_till_mark();
+    esp_vision_libs_circle_geometry_t geometry = {arg_cx, arg_cy, arg_cr};
+    esp_vision_libs_image_buffer_t destination = py_libs_buffer(arg_img);
+    esp_vision_libs_context_t context = py_libs_context(py_libs_workspace(arg_img));
+    py_libs_finish(context, esp_vision_libs_image_mask_circle(context, &destination, &geometry));
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_mask_circle_obj, 1, py_image_mask_circle);
@@ -1775,17 +1788,10 @@ static mp_obj_t py_image_mask_ellipse(size_t n_args, const mp_obj_t *args, mp_ma
         arg_r = 0;
     }
 
-    fb_alloc_mark();
-    image_t temp;
-    temp.w = arg_img->w;
-    temp.h = arg_img->h;
-    temp.pixfmt = PIXFORMAT_BINARY;
-    temp.data = fb_alloc0(image_size(&temp), FB_ALLOC_NO_HINT);
-
-    imlib_draw_ellipse(&temp, arg_cx, arg_cy, arg_rx, arg_ry, arg_r, -1, 0, true);
-    imlib_zero(arg_img, &temp, true);
-
-    fb_alloc_free_till_mark();
+    esp_vision_libs_ellipse_geometry_t geometry = {arg_cx, arg_cy, arg_rx, arg_ry, arg_r};
+    esp_vision_libs_image_buffer_t destination = py_libs_buffer(arg_img);
+    esp_vision_libs_context_t context = py_libs_context(py_libs_workspace(arg_img));
+    py_libs_finish(context, esp_vision_libs_image_mask_ellipse(context, &destination, &geometry));
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_mask_ellipse_obj, 1, py_image_mask_ellipse);
@@ -1866,7 +1872,7 @@ static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_draw_event_histogram_obj, 1, py_image
 #endif // OMV_GENX320_ENABLE == 1
 
 static mp_obj_t py_image_line_op(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args,
-                                 imlib_draw_row_callback_t callback) {
+                                 int operation) {
     enum {
         ARG_image, ARG_x, ARG_y, ARG_x_scale, ARG_y_scale, ARG_roi,
         ARG_channel, ARG_alpha, ARG_color_palette, ARG_alpha_palette, ARG_hint, ARG_mask
@@ -1951,140 +1957,81 @@ static mp_obj_t py_image_line_op(size_t n_args, const mp_obj_t *pos_args, mp_map
         mask = py_helper_arg_to_image(args[ARG_mask].u_obj, ARG_IMAGE_MUTABLE | ARG_IMAGE_ALLOC);
     }
 
-    bool callback_is_mask = (!callback) && mask;
-    if (callback_is_mask) {
-        callback = imlib_mask_line_op;
+    image_t decoded;
+    other = (image_t *)py_libs_decode(other, &decoded);
+    esp_vision_libs_image_view_t source = py_libs_image(image), operand_image = py_libs_image(other);
+    esp_vision_libs_image_view_t mask_view = mask ? py_libs_image(mask) : (esp_vision_libs_image_view_t){0};
+    esp_vision_libs_image_buffer_t destination = py_libs_buffer(image);
+    esp_vision_libs_rect_t source_roi = py_libs_roi(&roi);
+    esp_vision_libs_operand_t operand = {.kind = ESP_VISION_LIBS_OPERAND_IMAGE, .image = &operand_image};
+    esp_vision_libs_math_config_t config = {
+        .x = args[ARG_x].u_int, .y = args[ARG_y].u_int, .source_roi = &source_roi,
+        .transform = py_libs_transform(args[ARG_hint].u_int, x_scale, y_scale, args[ARG_channel].u_int,
+                                      args[ARG_alpha].u_int, color_palette, alpha_palette),
+    };
+    config.transform.mask = mask ? &mask_view : NULL;
+    if (operation) {
+        config.transform.black_background = true;
     }
-
-    void *dst_row_override = NULL;
-    if (callback) {
-        dst_row_override = fb_alloc0(image_line_size(image), FB_ALLOC_CACHE_ALIGN);
-        if (!callback_is_mask) {
-            // Necessary for alpha blending to work correctly.
-            args[ARG_hint].u_int |= IMAGE_HINT_BLACK_BACKGROUND;
+    esp_vision_libs_context_t context = NULL;
+    esp_vision_libs_status_t status;
+    if (!operation) {
+        const esp_vision_libs_point_t position = {config.x, config.y};
+        status = esp_vision_libs_draw_image(NULL, &destination, &operand, position, &source_roi, &config.transform);
+        if (status == ESP_VISION_LIBS_UNSUPPORTED) {
+            size_t workspace;
+            status = esp_vision_libs_draw_image_workspace(&destination, &operand, position, &source_roi,
+                                                         &config.transform, &workspace);
+            if (status == ESP_VISION_LIBS_UNSUPPORTED) {
+                workspace = py_libs_workspace(image);
+                if (operand_image.size_bytes > (SIZE_MAX - workspace) / 2) {
+                    py_libs_check(ESP_VISION_LIBS_NO_MEMORY);
+                }
+                workspace += operand_image.size_bytes * 2;
+            } else {
+                py_libs_check(status);
+            }
+            context = py_libs_context(workspace);
+            status = esp_vision_libs_draw_image(context, &destination, &operand, position, &source_roi, &config.transform);
+        }
+    } else {
+        esp_vision_libs_status_t (*const ops[])(esp_vision_libs_context_t,
+            const esp_vision_libs_image_view_t *, const esp_vision_libs_operand_t *,
+            const esp_vision_libs_math_config_t *, esp_vision_libs_image_buffer_t *) = {
+            esp_vision_libs_image_and,
+            esp_vision_libs_image_nand,
+            esp_vision_libs_image_or,
+            esp_vision_libs_image_nor,
+            esp_vision_libs_image_xor,
+            esp_vision_libs_image_xnor,
+            esp_vision_libs_image_add,
+            esp_vision_libs_image_sub,
+            esp_vision_libs_image_rsub,
+            esp_vision_libs_image_min,
+            esp_vision_libs_image_max,
+            esp_vision_libs_image_difference,
+        };
+        status = ops[operation - 1](NULL, &source, &operand, &config, &destination);
+        if (status == ESP_VISION_LIBS_UNSUPPORTED) {
+            context = py_libs_context(py_libs_workspace(image) + operand_image.size_bytes * 2);
+            status = ops[operation - 1](context, &source, &operand, &config, &destination);
         }
     }
-
-    imlib_draw_image(image, other, args[ARG_x].u_int, args[ARG_y].u_int, x_scale, y_scale, &roi,
-                     args[ARG_channel].u_int, args[ARG_alpha].u_int, color_palette, alpha_palette,
-                     args[ARG_hint].u_int, NULL, callback, mask, dst_row_override);
+    if (context) {
+        py_libs_finish(context, status);
+    } else {
+        py_libs_check(status);
+    }
 
     fb_alloc_free_till_mark();
     return pos_args[0];
 }
 
 static mp_obj_t py_image_draw_image(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    return py_image_line_op(n_args, pos_args, kw_args, NULL);
+    return py_image_line_op(n_args, pos_args, kw_args, 0);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_draw_image_obj, 1, py_image_draw_image);
 
-#ifdef IMLIB_ENABLE_ISP_OPS
-//////////////
-// ISP Methods
-//////////////
-
-static mp_obj_t py_awb(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    enum { ARG_max };
-    static const mp_arg_t allowed_args[] = {
-        { MP_QSTR_max, MP_ARG_BOOL | MP_ARG_KW_ONLY, {.u_bool = false} },
-    };
-
-    // Parse args.
-    image_t *image = py_helper_arg_to_image(pos_args[0], ARG_IMAGE_UNCOMPRESSED);
-    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
-    mp_arg_parse_all(n_args - 1, pos_args + 1, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
-
-    uint32_t r_out, g_out, b_out;
-
-    if (args[ARG_max].u_bool) {
-        imlib_awb_rgb_max(image, &r_out, &g_out, &b_out); // white patch algorithm
-    } else {
-        imlib_awb_rgb_avg(image, &r_out, &g_out, &b_out); // gray world algorithm
-    }
-
-    imlib_awb(image, r_out, g_out, b_out);
-    return pos_args[0];
-}
-static MP_DEFINE_CONST_FUN_OBJ_KW(py_awb_obj, 1, py_awb);
-
-static mp_obj_t py_ccm(mp_obj_t img_obj, mp_obj_t ccm_obj) {
-    image_t *image = py_helper_arg_to_image(img_obj, ARG_IMAGE_MUTABLE);
-
-    float ccm[12] = {};
-    bool offset = false;
-
-    size_t len;
-    mp_obj_t *items;
-    mp_obj_get_array(ccm_obj, &len, &items);
-
-    // Form [[rr, rg, rb], [gr, gg, gb], [br, bg, bb]]
-    // Form [[rr, rg, rb], [gr, gg, gb], [br, bg, bb], [xx, xx, xx]]
-    // Form [[rr, rg, rb, ro], [gr, gg, gb, go], [br, bg, bb, bo]]
-    // Form [[rr, rg, rb, ro], [gr, gg, gb, go], [br, bg, bb, bo], [xx, xx, xx, xx]]
-    if ((len == 3) || (len == 4)) {
-        for (size_t i = 0; i < 3; i++) {
-            size_t row_len;
-            mp_obj_t *row_items;
-            mp_obj_get_array(items[i], &row_len, &row_items);
-            offset = offset || (row_len == 4);
-            if ((row_len == 3) || (row_len == 4)) {
-                for (size_t j = 0; j < row_len; j++) {
-                    ccm[(i * 4) + j] = mp_obj_get_float_to_f(row_items[j]);
-                }
-            } else {
-                mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Unexpected matrix dimensions!"));
-            }
-        }
-        // Form [rr, rg, rb, gr, gg, gb, br, bg, bb]
-    } else if (len == 9) {
-        for (size_t i = 0; i < 3; i++) {
-            for (size_t j = 0; j < 3; j++) {
-                ccm[(i * 4) + j] = mp_obj_get_float_to_f(items[(i * 3) + j]);
-            }
-        }
-        // Form [rr, rg, rb, ro, gr, gg, gb, go, br, bg, bb, bo]
-        // Form [rr, rg, rb, ro, gr, gg, gb, go, br, bg, bb, bo, xx, xx, xx, xx]
-    } else if (len == 12 || len == 16) {
-        offset = true;
-        for (size_t i = 0; i < 12; i++) {
-            ccm[i] = mp_obj_get_float_to_f(items[i]);
-        }
-    } else {
-        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("Unexpected matrix dimensions!"));
-    }
-
-    imlib_ccm(image, ccm, offset);
-    return img_obj;
-}
-static MP_DEFINE_CONST_FUN_OBJ_2(py_ccm_obj, py_ccm);
-
-static mp_obj_t py_image_gamma(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    enum { ARG_gamma, ARG_contrast, ARG_brightness };
-    static const mp_arg_t allowed_args[] = {
-        { MP_QSTR_gamma, MP_ARG_OBJ | MP_ARG_KW_ONLY, {.u_rom_obj = MP_ROM_NONE } },
-        { MP_QSTR_contrast, MP_ARG_OBJ | MP_ARG_KW_ONLY, {.u_rom_obj = MP_ROM_NONE } },
-        { MP_QSTR_brightness, MP_ARG_OBJ | MP_ARG_KW_ONLY, {.u_rom_obj = MP_ROM_NONE } },
-    };
-
-    // Parse args.
-    image_t *image = py_helper_arg_to_image(pos_args[0], ARG_IMAGE_UNCOMPRESSED);
-    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
-    mp_arg_parse_all(n_args - 1, pos_args + 1, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
-
-    float gamma = py_helper_arg_to_float(args[ARG_gamma].u_obj, 1.0f);
-    float contrast = py_helper_arg_to_float(args[ARG_contrast].u_obj, 1.0f);
-    float brightness = py_helper_arg_to_float(args[ARG_brightness].u_obj, 0.0f);
-
-    fb_alloc_mark();
-    imlib_gamma(image, gamma, contrast, brightness);
-    fb_alloc_free_till_mark();
-    return pos_args[0];
-}
-static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_gamma_obj, 1, py_image_gamma);
-
-#endif // IMLIB_ENABLE_ISP_OPS
-
-#ifdef IMLIB_ENABLE_BINARY_OPS
 /////////////////
 // Binary Methods
 /////////////////
@@ -2130,15 +2077,17 @@ static mp_obj_t py_image_binary(size_t n_args, const mp_obj_t *pos_args, mp_map_
     list_init(&thresholds, sizeof(color_thresholds_list_lnk_data_t));
     py_helper_arg_to_thresholds(args[ARG_thresholds].u_obj, &thresholds);
 
-    image_t out;
-    out.w = image->w;
-    out.h = image->h;
-    out.pixfmt = args[ARG_to_bitmap].u_bool ? PIXFORMAT_BINARY : image->pixfmt;
+    image_t out = {
+        .w = image->w,
+        .h = image->h,
+        .pixfmt = args[ARG_to_bitmap].u_bool ? PIXFORMAT_BINARY : image->pixfmt,
+    };
 
     if (args[ARG_copy].u_bool) {
         image_alloc(&out, image_size(&out));
     } else {
         out.data = image->data;
+        out._raw = image->_raw;
     }
 
     fb_alloc_mark();
@@ -2147,58 +2096,90 @@ static mp_obj_t py_image_binary(size_t n_args, const mp_obj_t *pos_args, mp_map_
         mask = py_helper_arg_to_image(args[ARG_mask].u_obj, ARG_IMAGE_MUTABLE | ARG_IMAGE_ALLOC);
     }
 
-    imlib_binary(&out, image, &thresholds, args[ARG_invert].u_bool, args[ARG_zero].u_bool, mask);
-    fb_alloc_free_till_mark();
-
+    esp_vision_libs_threshold_t items[32];
+    esp_vision_libs_image_view_t source = py_libs_image(image);
+    esp_vision_libs_image_view_t mask_view = mask ? py_libs_image(mask) : (esp_vision_libs_image_view_t){0};
+    esp_vision_libs_image_buffer_t destination = py_libs_buffer(&out);
+    esp_vision_libs_binary_config_t config = {
+        .thresholds = py_libs_thresholds(&thresholds, args[ARG_invert].u_bool, items, image),
+        .zero = args[ARG_zero].u_bool, .mask = mask ? &mask_view : NULL,
+    };
+    esp_vision_libs_context_t context = NULL;
+    esp_vision_libs_status_t status = esp_vision_libs_image_binary(NULL, &source, NULL, &config, &destination);
+    if (status == ESP_VISION_LIBS_UNSUPPORTED) {
+        context = py_libs_context(py_libs_workspace(image));
+        status = esp_vision_libs_image_binary(context, &source, NULL, &config, &destination);
+    }
     list_free(&thresholds);
+    if (context) {
+        py_libs_finish(context, status);
+    } else {
+        py_libs_check(status);
+    }
+    fb_alloc_free_till_mark();
 
     if (args[ARG_to_bitmap].u_bool && (!args[ARG_copy].u_bool)) {
         image->pixfmt = PIXFORMAT_BINARY;
         py_helper_update_framebuffer(&out);
     }
 
-    return py_image_from_struct(&out);
+    mp_obj_t result = py_image_from_struct(&out);
+    if (!args[ARG_copy].u_bool) {
+        py_image_obj_t *source_image = MP_OBJ_TO_PTR(pos_args[0]);
+        ((py_image_obj_t *) MP_OBJ_TO_PTR(result))->_backing = source_image->_backing;
+    }
+    return result;
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_binary_obj, 1, py_image_binary);
 
 static mp_obj_t py_image_invert(mp_obj_t img_obj) {
-    imlib_invert(py_helper_arg_to_image(img_obj, ARG_IMAGE_MUTABLE));
+    image_t *image = py_helper_arg_to_image(img_obj, ARG_IMAGE_MUTABLE);
+    esp_vision_libs_mask_config_t config = {0};
+    esp_vision_libs_image_view_t source = py_libs_image(image);
+    esp_vision_libs_image_buffer_t destination = py_libs_buffer(image);
+    esp_vision_libs_status_t status = esp_vision_libs_image_invert(NULL, &source, NULL, &config, &destination);
+    // The original imlib kernel leaves Bayer and YUV pixels untouched.
+    if (status != ESP_VISION_LIBS_UNSUPPORTED) {
+        py_libs_check(status);
+    }
     return img_obj;
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(py_image_invert_obj, py_image_invert);
 
 static mp_obj_t py_image_b_and(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    return py_image_line_op(n_args, pos_args, kw_args, imlib_b_and_line_op);
+    return py_image_line_op(n_args, pos_args, kw_args, 1);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_b_and_obj, 1, py_image_b_and);
 
 static mp_obj_t py_image_b_nand(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    return py_image_line_op(n_args, pos_args, kw_args, imlib_b_nand_line_op);
+    return py_image_line_op(n_args, pos_args, kw_args, 2);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_b_nand_obj, 1, py_image_b_nand);
 
 static mp_obj_t py_image_b_or(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    return py_image_line_op(n_args, pos_args, kw_args, imlib_b_or_line_op);
+    return py_image_line_op(n_args, pos_args, kw_args, 3);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_b_or_obj, 1, py_image_b_or);
 
 static mp_obj_t py_image_b_nor(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    return py_image_line_op(n_args, pos_args, kw_args, imlib_b_nor_line_op);
+    return py_image_line_op(n_args, pos_args, kw_args, 4);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_b_nor_obj, 1, py_image_b_nor);
 
 static mp_obj_t py_image_b_xor(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    return py_image_line_op(n_args, pos_args, kw_args, imlib_b_xor_line_op);
+    return py_image_line_op(n_args, pos_args, kw_args, 5);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_b_xor_obj, 1, py_image_b_xor);
 
 static mp_obj_t py_image_b_xnor(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    return py_image_line_op(n_args, pos_args, kw_args, imlib_b_xnor_line_op);
+    return py_image_line_op(n_args, pos_args, kw_args, 6);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_b_xnor_obj, 1, py_image_b_xnor);
 
 static mp_obj_t py_image_binary_morph_op(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args,
-                                         binary_morph_op_t op) {
+                                         esp_vision_libs_status_t (*op)(esp_vision_libs_context_t,
+                                             const esp_vision_libs_image_view_t *, const esp_vision_libs_rect_t *,
+                                             const esp_vision_libs_morphology_config_t *, esp_vision_libs_image_buffer_t *)) {
     enum { ARG_threshold, ARG_mask };
     static const mp_arg_t allowed_args[] = {
         { MP_QSTR_threshold, MP_ARG_INT | MP_ARG_KW_ONLY,  {.u_int = 0 } },
@@ -2217,79 +2198,81 @@ static mp_obj_t py_image_binary_morph_op(size_t n_args, const mp_obj_t *pos_args
         mask = py_helper_arg_to_image(args[ARG_mask].u_obj, ARG_IMAGE_MUTABLE | ARG_IMAGE_ALLOC);
     }
 
-    op(image, ksize, args[ARG_threshold].u_int, mask);
+    esp_vision_libs_image_view_t mask_view = mask ? py_libs_image(mask) : (esp_vision_libs_image_view_t){0};
+    esp_vision_libs_morphology_config_t config = {ksize, args[ARG_threshold].u_int, mask ? &mask_view : NULL};
+    const bool bounded = ksize == 1 && (image->pixfmt == PIXFORMAT_BINARY ||
+                                      image->pixfmt == PIXFORMAT_GRAYSCALE || image->pixfmt == PIXFORMAT_RGB565);
+    const bool hat = op == esp_vision_libs_image_top_hat || op == esp_vision_libs_image_black_hat;
+    const bool compound = op == esp_vision_libs_image_open || op == esp_vision_libs_image_close;
+    const size_t rows = hat && image->pixfmt != PIXFORMAT_BINARY ? 4 : (hat || compound) ? 3 : 2;
+    PY_LIBS_FILTER_WITH_WORKSPACE(op, image, &config, bounded ? image_line_size(image) * rows : py_libs_workspace(image));
     fb_alloc_free_till_mark();
     return pos_args[0];
 }
 
 static mp_obj_t py_image_erode(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    return py_image_binary_morph_op(n_args, pos_args, kw_args, imlib_erode);
+    return py_image_binary_morph_op(n_args, pos_args, kw_args, esp_vision_libs_image_erode);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_erode_obj, 2, py_image_erode);
 
 static mp_obj_t py_image_dilate(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    return py_image_binary_morph_op(n_args, pos_args, kw_args, imlib_dilate);
+    return py_image_binary_morph_op(n_args, pos_args, kw_args, esp_vision_libs_image_dilate);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_dilate_obj, 2, py_image_dilate);
 
 static mp_obj_t py_image_open(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    return py_image_binary_morph_op(n_args, pos_args, kw_args, imlib_open);
+    return py_image_binary_morph_op(n_args, pos_args, kw_args, esp_vision_libs_image_open);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_open_obj, 2, py_image_open);
 
 static mp_obj_t py_image_close(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    return py_image_binary_morph_op(n_args, pos_args, kw_args, imlib_close);
+    return py_image_binary_morph_op(n_args, pos_args, kw_args, esp_vision_libs_image_close);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_close_obj, 2, py_image_close);
-#endif // IMLIB_ENABLE_BINARY_OPS
 
-#ifdef IMLIB_ENABLE_MATH_OPS
 ///////////////
 // Math Methods
 ///////////////
 
 static mp_obj_t py_image_add(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    return py_image_line_op(n_args, pos_args, kw_args, imlib_add_line_op);
+    return py_image_line_op(n_args, pos_args, kw_args, 7);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_add_obj, 1, py_image_add);
 
 static mp_obj_t py_image_sub(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    return py_image_line_op(n_args, pos_args, kw_args, imlib_sub_line_op);
+    return py_image_line_op(n_args, pos_args, kw_args, 8);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_sub_obj, 1, py_image_sub);
 
 static mp_obj_t py_image_rsub(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    return py_image_line_op(n_args, pos_args, kw_args, imlib_rsub_line_op);
+    return py_image_line_op(n_args, pos_args, kw_args, 9);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_rsub_obj, 1, py_image_rsub);
 
 static mp_obj_t py_image_min(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    return py_image_line_op(n_args, pos_args, kw_args, imlib_min_line_op);
+    return py_image_line_op(n_args, pos_args, kw_args, 10);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_min_obj, 1, py_image_min);
 
 static mp_obj_t py_image_max(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    return py_image_line_op(n_args, pos_args, kw_args, imlib_max_line_op);
+    return py_image_line_op(n_args, pos_args, kw_args, 11);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_max_obj, 1, py_image_max);
 
 static mp_obj_t py_image_difference(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    return py_image_line_op(n_args, pos_args, kw_args, imlib_difference_line_op);
+    return py_image_line_op(n_args, pos_args, kw_args, 12);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_difference_obj, 1, py_image_difference);
-#endif // IMLIB_ENABLE_MATH_OPS
 
-#if defined(IMLIB_ENABLE_MATH_OPS) && defined(IMLIB_ENABLE_BINARY_OPS)
 static mp_obj_t py_image_top_hat(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    return py_image_binary_morph_op(n_args, pos_args, kw_args, imlib_top_hat);
+    return py_image_binary_morph_op(n_args, pos_args, kw_args, esp_vision_libs_image_top_hat);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_top_hat_obj, 2, py_image_top_hat);
 
 static mp_obj_t py_image_black_hat(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    return py_image_binary_morph_op(n_args, pos_args, kw_args, imlib_black_hat);
+    return py_image_binary_morph_op(n_args, pos_args, kw_args, esp_vision_libs_image_black_hat);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_black_hat_obj, 2, py_image_black_hat);
-#endif // defined(IMLIB_ENABLE_MATH_OPS) && defined(IMLIB_ENABLE_BINARY_OPS)
 
 ////////////////////
 // Filtering Methods
@@ -2309,13 +2292,24 @@ static mp_obj_t py_image_histeq(size_t n_args, const mp_obj_t *args, mp_map_t *k
     }
 
     fb_alloc_mark();
-    imlib_histeq(arg_img, arg_msk);
+    esp_vision_libs_image_view_t mask_view = arg_msk ? py_libs_image(arg_msk) : (esp_vision_libs_image_view_t){0};
+    esp_vision_libs_histeq_config_t config = {.mask = arg_msk ? &mask_view : NULL};
+    const bool gray8 = arg_img->pixfmt == PIXFORMAT_GRAYSCALE && !arg_msk;
+    PY_LIBS_FILTER_WITH_WORKSPACE(esp_vision_libs_image_histeq, arg_img, &config,
+                                 gray8 ? 256 * sizeof(uint32_t) : py_libs_workspace(arg_img));
     fb_alloc_free_till_mark();
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_histeq_obj, 1, py_image_histeq);
 
-#ifdef IMLIB_ENABLE_MEAN
+static size_t py_image_order_workspace(image_t *image, int radius, int offset) {
+    const bool bounded = radius == 1 && offset >= INT32_MIN + 255 && offset <= INT32_MAX - 255;
+    if (bounded && image->pixfmt == PIXFORMAT_BINARY) {
+        return 2 * image_line_size(image);
+    }
+    return py_libs_gray3_workspace(image, bounded);
+}
+
 static mp_obj_t py_image_mean(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args) {
     image_t *arg_img =
         py_helper_arg_to_image(args[0], ARG_IMAGE_MUTABLE);
@@ -2330,15 +2324,24 @@ static mp_obj_t py_image_mean(size_t n_args, const mp_obj_t *args, mp_map_t *kw_
     image_t *arg_msk =
         py_helper_keyword_to_image(n_args, args, 5, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_mask), NULL);
 
-    fb_alloc_mark();
-    imlib_mean_filter(arg_img, arg_ksize, arg_threshold, arg_offset, arg_invert, arg_msk);
-    fb_alloc_free_till_mark();
+    esp_vision_libs_image_view_t mask = arg_msk ? py_libs_image(arg_msk) : (esp_vision_libs_image_view_t){0};
+    esp_vision_libs_filter_config_t common = {.mask = arg_msk ? &mask : NULL, .threshold = arg_threshold,
+        .invert = arg_invert, .offset = arg_offset, .radius = arg_ksize};
+    const bool radius_one = arg_ksize == 1 && arg_offset >= INT32_MIN + 255 && arg_offset <= INT32_MAX - 255;
+    size_t workspace = 0;
+    if (radius_one && arg_img->pixfmt == PIXFORMAT_RGB565) {
+        const esp_vision_libs_image_view_t source = py_libs_image(arg_img);
+        py_libs_check(esp_vision_libs_image_rgb565_mean3_workspace(&source, &workspace));
+    } else if (arg_img->pixfmt == PIXFORMAT_GRAYSCALE && arg_ksize == 2) {
+        workspace = 3 * image_line_size(arg_img);
+    } else {
+        workspace = py_libs_gray3_workspace(arg_img, radius_one);
+    }
+    PY_LIBS_FILTER_WITH_WORKSPACE(esp_vision_libs_image_mean, arg_img, &common, workspace);
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_mean_obj, 2, py_image_mean);
-#endif // IMLIB_ENABLE_MEAN
 
-#ifdef IMLIB_ENABLE_MEDIAN
 static mp_obj_t py_image_median(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args) {
     image_t *arg_img =
         py_helper_arg_to_image(args[0], ARG_IMAGE_MUTABLE);
@@ -2356,15 +2359,16 @@ static mp_obj_t py_image_median(size_t n_args, const mp_obj_t *args, mp_map_t *k
     image_t *arg_msk =
         py_helper_keyword_to_image(n_args, args, 6, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_mask), NULL);
 
-    fb_alloc_mark();
-    imlib_median_filter(arg_img, arg_ksize, arg_percentile, arg_threshold, arg_offset, arg_invert, arg_msk);
-    fb_alloc_free_till_mark();
+    esp_vision_libs_image_view_t mask = arg_msk ? py_libs_image(arg_msk) : (esp_vision_libs_image_view_t){0};
+    esp_vision_libs_filter_config_t common = {.mask = arg_msk ? &mask : NULL, .threshold = arg_threshold,
+        .invert = arg_invert, .offset = arg_offset, .radius = arg_ksize};
+    esp_vision_libs_median_config_t config = {.common = common, .percentile = arg_percentile};
+    PY_LIBS_FILTER_WITH_WORKSPACE(esp_vision_libs_image_median, arg_img, &config,
+                                 py_image_order_workspace(arg_img, arg_ksize, arg_offset));
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_median_obj, 2, py_image_median);
-#endif // IMLIB_ENABLE_MEDIAN
 
-#ifdef IMLIB_ENABLE_MODE
 static mp_obj_t py_image_mode(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args) {
     image_t *arg_img =
         py_helper_arg_to_image(args[0], ARG_IMAGE_MUTABLE);
@@ -2379,15 +2383,15 @@ static mp_obj_t py_image_mode(size_t n_args, const mp_obj_t *args, mp_map_t *kw_
     image_t *arg_msk =
         py_helper_keyword_to_image(n_args, args, 5, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_mask), NULL);
 
-    fb_alloc_mark();
-    imlib_mode_filter(arg_img, arg_ksize, arg_threshold, arg_offset, arg_invert, arg_msk);
-    fb_alloc_free_till_mark();
+    esp_vision_libs_image_view_t mask = arg_msk ? py_libs_image(arg_msk) : (esp_vision_libs_image_view_t){0};
+    esp_vision_libs_filter_config_t common = {.mask = arg_msk ? &mask : NULL, .threshold = arg_threshold,
+        .invert = arg_invert, .offset = arg_offset, .radius = arg_ksize};
+    PY_LIBS_FILTER_WITH_WORKSPACE(esp_vision_libs_image_mode, arg_img, &common,
+                                 py_image_order_workspace(arg_img, arg_ksize, arg_offset));
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_mode_obj, 2, py_image_mode);
-#endif // IMLIB_ENABLE_MODE
 
-#ifdef IMLIB_ENABLE_MIDPOINT
 static mp_obj_t py_image_midpoint(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args) {
     image_t *arg_img =
         py_helper_arg_to_image(args[0], ARG_IMAGE_MUTABLE);
@@ -2405,15 +2409,25 @@ static mp_obj_t py_image_midpoint(size_t n_args, const mp_obj_t *args, mp_map_t 
     image_t *arg_msk =
         py_helper_keyword_to_image(n_args, args, 6, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_mask), NULL);
 
-    fb_alloc_mark();
-    imlib_midpoint_filter(arg_img, arg_ksize, arg_bias, arg_threshold, arg_offset, arg_invert, arg_msk);
-    fb_alloc_free_till_mark();
+    esp_vision_libs_image_view_t mask = arg_msk ? py_libs_image(arg_msk) : (esp_vision_libs_image_view_t){0};
+    esp_vision_libs_filter_config_t common = {.mask = arg_msk ? &mask : NULL, .threshold = arg_threshold,
+        .invert = arg_invert, .offset = arg_offset, .radius = arg_ksize};
+    esp_vision_libs_midpoint_config_t config = {.common = common, .bias = arg_bias};
+    PY_LIBS_FILTER_WITH_WORKSPACE(esp_vision_libs_image_midpoint, arg_img, &config,
+                                 py_image_order_workspace(arg_img, arg_ksize, arg_offset));
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_midpoint_obj, 2, py_image_midpoint);
-#endif // IMLIB_ENABLE_MIDPOINT
 
-#ifdef IMLIB_ENABLE_MORPH
+static size_t py_gray3_filter_workspace(const image_t *image, int radius, const image_t *mask, size_t table_bytes) {
+    if (image->pixfmt != PIXFORMAT_GRAYSCALE || radius != 1 || mask) {
+        return py_libs_workspace(image);
+    }
+    // Two grayscale rows and the coefficient tables. The extra space bounds
+    // the allocator headers and alignment for at most three allocations.
+    return (size_t)image->w * 2 + table_bytes + 512;
+}
+
 static mp_obj_t py_image_morph(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
     enum { ARG_mul, ARG_add, ARG_threshold, ARG_offset, ARG_invert, ARG_mask };
     static const mp_arg_t allowed_args[] = {
@@ -2443,7 +2457,7 @@ static mp_obj_t py_image_morph(size_t n_args, const mp_obj_t *pos_args, mp_map_t
 
     fb_alloc_mark();
 
-    int krn[n * n];
+    int32_t krn[n * n];
     int sum = 0;
 
     if (len == n) {
@@ -2482,15 +2496,20 @@ static mp_obj_t py_image_morph(size_t n_args, const mp_obj_t *pos_args, mp_map_t
     float mul = py_helper_arg_to_float(args[ARG_mul].u_obj, 1.0f);
     float add = py_helper_arg_to_float(args[ARG_add].u_obj, 0.0f);
 
-    imlib_morph(image, ksize, krn, mul / sum, add, args[ARG_threshold].u_bool,
-                args[ARG_offset].u_int, args[ARG_invert].u_bool, mask);
+    esp_vision_libs_image_view_t mask_view = mask ? py_libs_image(mask) : (esp_vision_libs_image_view_t){0};
+    esp_vision_libs_convolve_config_t config = {
+        .common = {.mask = mask ? &mask_view : NULL, .radius = ksize,
+                   .threshold = args[ARG_threshold].u_bool, .offset = args[ARG_offset].u_int,
+                   .invert = args[ARG_invert].u_bool},
+        .kernel = krn, .kernel_count = n * n, .multiplier = mul / sum, .add = add,
+    };
+    PY_LIBS_FILTER_WITH_WORKSPACE(esp_vision_libs_image_convolve, image, &config,
+                                 py_gray3_filter_workspace(image, ksize, mask, 9 * sizeof(int)));
     fb_alloc_free_till_mark();
     return pos_args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_morph_obj, 3, py_image_morph);
-#endif // IMLIB_ENABLE_MORPH
 
-#ifdef IMLIB_ENABLE_GAUSSIAN
 static mp_obj_t py_image_gaussian(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
     enum { ARG_unsharp, ARG_mul, ARG_add, ARG_threshold, ARG_offset, ARG_invert, ARG_mask };
     static const mp_arg_t allowed_args[] = {
@@ -2517,30 +2536,6 @@ static mp_obj_t py_image_gaussian(size_t n_args, const mp_obj_t *pos_args, mp_ma
 
     fb_alloc_mark();
 
-    int pascal[n];
-    pascal[0] = 1;
-
-    for (int i = 0; i < (ksize * 2); i++) {
-        // Compute a row of pascal's triangle.
-        pascal[i + 1] = (pascal[i] * ((ksize * 2) - i)) / (i + 1);
-    }
-
-    int krn[n * n];
-    int sum = 0;
-
-    for (int i = 0; i < n; i++) {
-        for (int j = 0; j < n; j++) {
-            int temp = pascal[i] * pascal[j];
-            krn[(i * n) + j] = temp;
-            sum += temp;
-        }
-    }
-
-    if (args[ARG_unsharp].u_bool) {
-        krn[(n * n) / 2] -= sum * 2;
-        sum = -sum;
-    }
-
     image_t *mask = NULL;
     if (args[ARG_mask].u_obj != mp_const_none) {
         mask = py_helper_arg_to_image(args[ARG_mask].u_obj, ARG_IMAGE_MUTABLE | ARG_IMAGE_ALLOC);
@@ -2549,15 +2544,29 @@ static mp_obj_t py_image_gaussian(size_t n_args, const mp_obj_t *pos_args, mp_ma
     float mul = py_helper_arg_to_float(args[ARG_mul].u_obj, 1.0f);
     float add = py_helper_arg_to_float(args[ARG_add].u_obj, 0.0f);
 
-    imlib_morph(image, ksize, krn, mul / sum, add, args[ARG_threshold].u_bool,
-                args[ARG_offset].u_int, args[ARG_invert].u_bool, mask);
+    esp_vision_libs_image_view_t mask_view = mask ? py_libs_image(mask) : (esp_vision_libs_image_view_t){0};
+    esp_vision_libs_gaussian_config_t config = {
+        .common = {.mask = mask ? &mask_view : NULL, .radius = ksize,
+                   .threshold = args[ARG_threshold].u_bool, .offset = args[ARG_offset].u_int,
+                   .invert = args[ARG_invert].u_bool},
+        .unsharp = args[ARG_unsharp].u_bool, .multiplier = mul, .add = add,
+    };
+    esp_vision_libs_image_buffer_t destination = py_libs_buffer(image);
+    esp_vision_libs_image_view_t source = py_libs_buffer_view(&destination);
+    size_t workspace;
+    esp_vision_libs_status_t status = esp_vision_libs_image_gaussian_workspace(&source, &config, &workspace);
+    if (status == ESP_VISION_LIBS_UNSUPPORTED) {
+        workspace = py_libs_workspace(image);
+    } else {
+        py_libs_check(status);
+    }
+    esp_vision_libs_context_t context = py_libs_context(workspace);
+    py_libs_finish(context, esp_vision_libs_image_gaussian(context, &source, NULL, &config, &destination));
     fb_alloc_free_till_mark();
     return pos_args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_gaussian_obj, 2, py_image_gaussian);
-#endif // IMLIB_ENABLE_GAUSSIAN
 
-#ifdef IMLIB_ENABLE_LAPLACIAN
 static mp_obj_t py_image_laplacian(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
     enum { ARG_sharpen, ARG_mul, ARG_add, ARG_threshold, ARG_offset, ARG_invert, ARG_mask };
     static const mp_arg_t allowed_args[] = {
@@ -2584,31 +2593,6 @@ static mp_obj_t py_image_laplacian(size_t n_args, const mp_obj_t *pos_args, mp_m
 
     fb_alloc_mark();
 
-    int pascal[n];
-    pascal[0] = 1;
-
-    for (int i = 0; i < (ksize * 2); i++) {
-        // Compute a row of pascal's triangle.
-        pascal[i + 1] = (pascal[i] * ((ksize * 2) - i)) / (i + 1);
-    }
-
-    int krn[n * n];
-    int sum = 0;
-
-    for (int i = 0; i < n; i++) {
-        for (int j = 0; j < n; j++) {
-            int temp = pascal[i] * pascal[j];
-            krn[(i * n) + j] = -temp;
-            sum += temp;
-        }
-    }
-
-    krn[(n * n) / 2] += sum;
-
-    if (args[ARG_sharpen].u_bool) {
-        krn[(n * n) / 2] += sum;
-    }
-
     image_t *mask = NULL;
     if (args[ARG_mask].u_obj != mp_const_none) {
         mask = py_helper_arg_to_image(args[ARG_mask].u_obj, ARG_IMAGE_MUTABLE | ARG_IMAGE_ALLOC);
@@ -2617,15 +2601,20 @@ static mp_obj_t py_image_laplacian(size_t n_args, const mp_obj_t *pos_args, mp_m
     float mul = py_helper_arg_to_float(args[ARG_mul].u_obj, 1.0f);
     float add = py_helper_arg_to_float(args[ARG_add].u_obj, 0.0f);
 
-    imlib_morph(image, ksize, krn, mul / sum, add, args[ARG_threshold].u_bool,
-                args[ARG_offset].u_int, args[ARG_invert].u_bool, mask);
+    esp_vision_libs_image_view_t mask_view = mask ? py_libs_image(mask) : (esp_vision_libs_image_view_t){0};
+    esp_vision_libs_laplacian_config_t config = {
+        .common = {.mask = mask ? &mask_view : NULL, .radius = ksize,
+                   .threshold = args[ARG_threshold].u_bool, .offset = args[ARG_offset].u_int,
+                   .invert = args[ARG_invert].u_bool},
+        .sharpen = args[ARG_sharpen].u_bool, .multiplier = mul, .add = add,
+    };
+    PY_LIBS_FILTER_WITH_WORKSPACE(esp_vision_libs_image_laplacian, image, &config,
+                                 py_gray3_filter_workspace(image, ksize, mask, (3 + 9) * sizeof(int)));
     fb_alloc_free_till_mark();
     return pos_args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_laplacian_obj, 2, py_image_laplacian);
-#endif // IMLIB_ENABLE_LAPLACIAN
 
-#ifdef IMLIB_ENABLE_BILATERAL
 static mp_obj_t py_image_bilateral(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args) {
     image_t *arg_img =
         py_helper_arg_to_image(args[0], ARG_IMAGE_MUTABLE);
@@ -2644,14 +2633,15 @@ static mp_obj_t py_image_bilateral(size_t n_args, const mp_obj_t *args, mp_map_t
     image_t *arg_msk =
         py_helper_keyword_to_image(n_args, args, 7, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_mask), NULL);
 
-    fb_alloc_mark();
-    imlib_bilateral_filter(arg_img, arg_ksize, arg_color_sigma, arg_space_sigma, arg_threshold, arg_offset, arg_invert,
-                           arg_msk);
-    fb_alloc_free_till_mark();
+    esp_vision_libs_image_view_t mask = arg_msk ? py_libs_image(arg_msk) : (esp_vision_libs_image_view_t){0};
+    esp_vision_libs_filter_config_t common = {.mask = arg_msk ? &mask : NULL, .threshold = arg_threshold,
+        .invert = arg_invert, .offset = arg_offset, .radius = arg_ksize};
+    esp_vision_libs_bilateral_config_t config = {.common = common, .color_sigma = arg_color_sigma, .space_sigma = arg_space_sigma};
+    PY_LIBS_FILTER_WITH_WORKSPACE(esp_vision_libs_image_bilateral, arg_img, &config,
+                                 py_gray3_filter_workspace(arg_img, arg_ksize, arg_msk, (2 * 256 + 9) * sizeof(float)));
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_bilateral_obj, 2, py_image_bilateral);
-#endif // IMLIB_ENABLE_BILATERAL
 
 ////////////////////
 // Geometric Methods
@@ -3516,7 +3506,7 @@ mp_obj_t py_histogram_get_percentile(mp_obj_t self_in, mp_obj_t percentile) {
     }
 
     percentile_t p;
-    imlib_get_percentile(&p, ((py_histogram_obj_t *) self_in)->pixfmt, &hist, mp_obj_get_float_to_f(percentile));
+    py_libs_get_percentile(&p, ((py_histogram_obj_t *) self_in)->pixfmt, &hist, mp_obj_get_float_to_f(percentile));
     fb_alloc_free_till_mark();
 
     py_percentile_obj_t *o = m_new_obj(py_percentile_obj_t);
@@ -3554,7 +3544,7 @@ mp_obj_t py_histogram_get_threshold(mp_obj_t self_in) {
     }
 
     threshold_t t;
-    imlib_get_threshold(&t, ((py_histogram_obj_t *) self_in)->pixfmt, &hist);
+    py_libs_get_threshold(&t, ((py_histogram_obj_t *) self_in)->pixfmt, &hist);
     fb_alloc_free_till_mark();
 
     py_threshold_obj_t *o = m_new_obj(py_threshold_obj_t);
@@ -3592,7 +3582,7 @@ mp_obj_t py_histogram_get_statistics(mp_obj_t self_in) {
     }
 
     statistics_t stats;
-    imlib_get_statistics(&stats, ((py_histogram_obj_t *) self_in)->pixfmt, &hist);
+    py_libs_get_statistics(&stats, ((py_histogram_obj_t *) self_in)->pixfmt, &hist);
     fb_alloc_free_till_mark();
 
     py_statistics_obj_t *o = m_new_obj(py_statistics_obj_t);
@@ -3677,7 +3667,7 @@ static mp_obj_t py_image_get_histogram(size_t n_args, const mp_obj_t *args, mp_m
             hist.LBins = fb_alloc(hist.LBinCount * sizeof(float), FB_ALLOC_NO_HINT);
             hist.ABins = NULL;
             hist.BBins = NULL;
-            imlib_get_histogram(&hist, arg_img, &roi, &thresholds, invert, other);
+            py_libs_get_histogram(&hist, arg_img, &roi, &thresholds, invert, other);
             list_free(&thresholds);
             break;
         }
@@ -3693,7 +3683,7 @@ static mp_obj_t py_image_get_histogram(size_t n_args, const mp_obj_t *args, mp_m
             hist.LBins = fb_alloc(hist.LBinCount * sizeof(float), FB_ALLOC_NO_HINT);
             hist.ABins = NULL;
             hist.BBins = NULL;
-            imlib_get_histogram(&hist, arg_img, &roi, &thresholds, invert, other);
+            py_libs_get_histogram(&hist, arg_img, &roi, &thresholds, invert, other);
             list_free(&thresholds);
             break;
         }
@@ -3717,7 +3707,7 @@ static mp_obj_t py_image_get_histogram(size_t n_args, const mp_obj_t *args, mp_m
             hist.LBins = fb_alloc(hist.LBinCount * sizeof(float), FB_ALLOC_NO_HINT);
             hist.ABins = fb_alloc(hist.ABinCount * sizeof(float), FB_ALLOC_NO_HINT);
             hist.BBins = fb_alloc(hist.BBinCount * sizeof(float), FB_ALLOC_NO_HINT);
-            imlib_get_histogram(&hist, arg_img, &roi, &thresholds, invert, other);
+            py_libs_get_histogram(&hist, arg_img, &roi, &thresholds, invert, other);
             list_free(&thresholds);
             break;
         }
@@ -3774,12 +3764,6 @@ static mp_obj_t py_image_get_statistics(size_t n_args, const mp_obj_t *args, mp_
             PY_ASSERT_TRUE_MSG(hist.LBinCount >= 2, "l_bins must be >= 2");
             hist.ABinCount = 0;
             hist.BBinCount = 0;
-            fb_alloc_mark();
-            hist.LBins = fb_alloc(hist.LBinCount * sizeof(float), FB_ALLOC_NO_HINT);
-            hist.ABins = NULL;
-            hist.BBins = NULL;
-            imlib_get_histogram(&hist, arg_img, &roi, &thresholds, invert, other);
-            list_free(&thresholds);
             break;
         }
         case PIXFORMAT_GRAYSCALE: {
@@ -3790,12 +3774,6 @@ static mp_obj_t py_image_get_statistics(size_t n_args, const mp_obj_t *args, mp_
             PY_ASSERT_TRUE_MSG(hist.LBinCount >= 2, "l_bins must be >= 2");
             hist.ABinCount = 0;
             hist.BBinCount = 0;
-            fb_alloc_mark();
-            hist.LBins = fb_alloc(hist.LBinCount * sizeof(float), FB_ALLOC_NO_HINT);
-            hist.ABins = NULL;
-            hist.BBins = NULL;
-            imlib_get_histogram(&hist, arg_img, &roi, &thresholds, invert, other);
-            list_free(&thresholds);
             break;
         }
         case PIXFORMAT_RGB565: {
@@ -3814,22 +3792,16 @@ static mp_obj_t py_image_get_statistics(size_t n_args, const mp_obj_t *args, mp_
             PY_ASSERT_TRUE_MSG(b_bins >= 2, "bins must be >= 2");
             hist.BBinCount = py_helper_keyword_int(n_args, args, n_args, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_b_bins), b_bins);
             PY_ASSERT_TRUE_MSG(hist.BBinCount >= 2, "b_bins must be >= 2");
-            fb_alloc_mark();
-            hist.LBins = fb_alloc(hist.LBinCount * sizeof(float), FB_ALLOC_NO_HINT);
-            hist.ABins = fb_alloc(hist.ABinCount * sizeof(float), FB_ALLOC_NO_HINT);
-            hist.BBins = fb_alloc(hist.BBinCount * sizeof(float), FB_ALLOC_NO_HINT);
-            imlib_get_histogram(&hist, arg_img, &roi, &thresholds, invert, other);
-            list_free(&thresholds);
             break;
         }
         default: {
+            list_free(&thresholds);
             return MP_OBJ_NULL;
         }
     }
 
     statistics_t stats;
-    imlib_get_statistics(&stats, arg_img->pixfmt, &hist);
-    fb_alloc_free_till_mark();
+    py_libs_image_statistics(&stats, arg_img, &roi, &thresholds, invert, other, &hist);
 
     py_statistics_obj_t *o = m_new_obj(py_statistics_obj_t);
     o->base.type = &py_statistics_type;
@@ -4012,7 +3984,7 @@ static mp_obj_t py_image_get_regression(size_t n_args, const mp_obj_t *args, mp_
 
     find_lines_list_lnk_data_t out;
     fb_alloc_mark();
-    bool result = imlib_get_regression(&out, arg_img, &roi, x_stride,
+    bool result = py_libs_get_regression(&out, arg_img, &roi, x_stride,
                                        y_stride, &thresholds, invert, area_threshold, pixels_threshold, robust);
     fb_alloc_free_till_mark();
     list_free(&thresholds);
@@ -4041,6 +4013,7 @@ static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_get_regression_obj, 2, py_image_get_r
 // Find Methods
 ///////////////
 
+#if ESP_VISION_LIBS_HAS_FEATURES
 // Blob Object //
 #define py_blob_obj_size    12
 typedef struct py_blob_obj {
@@ -4050,6 +4023,7 @@ typedef struct py_blob_obj {
     mp_obj_t x, y, w, h, pixels, cx, cy, rotation, code, count, perimeter, roundness;
     mp_obj_t x_hist_bins;
     mp_obj_t y_hist_bins;
+    esp_vision_libs_blob_t geometry;
 } py_blob_obj_t;
 
 static void py_blob_print(const mp_print_t *print, mp_obj_t self_in, mp_print_kind_t kind) {
@@ -4417,58 +4391,10 @@ mp_obj_t py_blob_enclosing_circle(mp_obj_t self_in) {
 static MP_DEFINE_CONST_FUN_OBJ_1(py_blob_enclosing_circle_obj, py_blob_enclosing_circle);
 
 mp_obj_t py_blob_enclosed_ellipse(mp_obj_t self_in) {
-    mp_obj_t *corners, *p0, *p1, *p2, *p3;
-    mp_obj_get_array_fixed_n(((py_blob_obj_t *) self_in)->min_corners, 4, &corners);
-    mp_obj_get_array_fixed_n(corners[0], 2, &p0);
-    mp_obj_get_array_fixed_n(corners[1], 2, &p1);
-    mp_obj_get_array_fixed_n(corners[2], 2, &p2);
-    mp_obj_get_array_fixed_n(corners[3], 2, &p3);
-
-    int x0, y0, x1, y1, x2, y2, x3, y3;
-    x0 = mp_obj_get_int(p0[0]);
-    y0 = mp_obj_get_int(p0[1]);
-    x1 = mp_obj_get_int(p1[0]);
-    y1 = mp_obj_get_int(p1[1]);
-    x2 = mp_obj_get_int(p2[0]);
-    y2 = mp_obj_get_int(p2[1]);
-    x3 = mp_obj_get_int(p3[0]);
-    y3 = mp_obj_get_int(p3[1]);
-
-    int m0x = (x0 + x1) / 2;
-    int m0y = (y0 + y1) / 2;
-    int m1x = (x1 + x2) / 2;
-    int m1y = (y1 + y2) / 2;
-    int m2x = (x2 + x3) / 2;
-    int m2y = (y2 + y3) / 2;
-    int m3x = (x3 + x0) / 2;
-    int m3y = (y3 + y0) / 2;
-
-    int cx = (x0 + x1 + x2 + x3) / 4;
-    int cy = (y0 + y1 + y2 + y3) / 4;
-
-    float d0 = fast_sqrtf(((m0x - cx) * (m0x - cx)) + ((m0y - cy) * (m0y - cy)));
-    float d1 = fast_sqrtf(((m1x - cx) * (m1x - cx)) + ((m1y - cy) * (m1y - cy)));
-    float d2 = fast_sqrtf(((m2x - cx) * (m2x - cx)) + ((m2y - cy) * (m2y - cy)));
-    float d3 = fast_sqrtf(((m3x - cx) * (m3x - cx)) + ((m3y - cy) * (m3y - cy)));
-    float a = IM_MIN(d0, d2);
-    float b = IM_MIN(d1, d3);
-
-    float l0 = fast_sqrtf(((m0x - m2x) * (m0x - m2x)) + ((m0y - m2y) * (m0y - m2y)));
-    float l1 = fast_sqrtf(((m1x - m3x) * (m1x - m3x)) + ((m1y - m3y) * (m1y - m3y)));
-
-    float r;
-
-    if (l0 >= l1) {
-        r = IM_RAD2DEG(fast_atan2f(m0y - m2y, m0x - m2x));
-    } else {
-        r = IM_RAD2DEG(fast_atan2f(m1y - m3y, m1x - m3x) + IMLIB_PI_2);
-    }
-
-    return mp_obj_new_tuple(5, (mp_obj_t []) {mp_obj_new_int(cx),
-                                              mp_obj_new_int(cy),
-                                              mp_obj_new_int((int) a),
-                                              mp_obj_new_int((int) b),
-                                              mp_obj_new_int((int) r)});
+    esp_vision_libs_ellipse_geometry_t ellipse = ((py_blob_obj_t *)self_in)->geometry.enclosed_ellipse;
+    mp_obj_t values[5] = {mp_obj_new_int(ellipse.x), mp_obj_new_int(ellipse.y), mp_obj_new_int(ellipse.radius_x),
+        mp_obj_new_int(ellipse.radius_y), mp_obj_new_int((int)ellipse.rotation_degrees)};
+    return mp_obj_new_tuple(5, values);
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(py_blob_enclosed_ellipse_obj, py_blob_enclosed_ellipse);
 
@@ -4521,64 +4447,97 @@ static MP_DEFINE_CONST_OBJ_TYPE(
 #define NEW_CORNER_TUPLE(corners, index) \
     mp_obj_new_tuple(2, (mp_obj_t []) {mp_obj_new_int(corners[(index)].x), mp_obj_new_int(corners[(index)].y)})
 
-static py_blob_obj_t *py_blob_new(find_blobs_list_lnk_data_t *blob) {
-    point_t min_corners[4];
+static py_blob_obj_t *py_blob_new(const esp_vision_libs_blob_view_t *view) {
+    const esp_vision_libs_blob_t *blob = view->blob;
 
     py_blob_obj_t *o = m_new_obj(py_blob_obj_t);
     o->base.type = &py_blob_type;
+    o->geometry = *blob;
 
-    o->x = mp_obj_new_int(blob->rect.x);
-    o->y = mp_obj_new_int(blob->rect.y);
-    o->w = mp_obj_new_int(blob->rect.w);
-    o->h = mp_obj_new_int(blob->rect.h);
+    o->x = mp_obj_new_int(blob->box.x);
+    o->y = mp_obj_new_int(blob->box.y);
+    o->w = mp_obj_new_int(blob->box.width);
+    o->h = mp_obj_new_int(blob->box.height);
 
     o->cx = mp_obj_new_float(blob->centroid_x);
     o->cy = mp_obj_new_float(blob->centroid_y);
 
     o->pixels = mp_obj_new_int(blob->pixels);
-    o->rotation = mp_obj_new_float(blob->rotation);
+    o->rotation = mp_obj_new_float(blob->rotation_radians);
 
-    o->code = mp_obj_new_int(blob->code);
-    o->count = mp_obj_new_int(blob->count);
+    o->code = mp_obj_new_int(blob->threshold_code);
+    o->count = mp_obj_new_int(blob->merged_count);
 
     o->perimeter = mp_obj_new_int(blob->perimeter);
     o->roundness = mp_obj_new_float(blob->roundness);
 
-    o->x_hist_bins = mp_obj_new_list(blob->x_hist_bins_count, NULL);
-    o->y_hist_bins = mp_obj_new_list(blob->y_hist_bins_count, NULL);
+    o->x_hist_bins = mp_obj_new_list(blob->x_histogram.count, NULL);
+    o->y_hist_bins = mp_obj_new_list(blob->y_histogram.count, NULL);
 
     o->corners = mp_obj_new_tuple(4, (mp_obj_t []) {
-        NEW_CORNER_TUPLE(blob->corners, ((FIND_BLOBS_CORNERS_RESOLUTION * 0) / 4)),
-        NEW_CORNER_TUPLE(blob->corners, ((FIND_BLOBS_CORNERS_RESOLUTION * 1) / 4)),
-        NEW_CORNER_TUPLE(blob->corners, ((FIND_BLOBS_CORNERS_RESOLUTION * 2) / 4)),
-        NEW_CORNER_TUPLE(blob->corners, ((FIND_BLOBS_CORNERS_RESOLUTION * 3) / 4))
+        NEW_CORNER_TUPLE(blob->corners, 0),
+        NEW_CORNER_TUPLE(blob->corners, 1),
+        NEW_CORNER_TUPLE(blob->corners, 2),
+        NEW_CORNER_TUPLE(blob->corners, 3)
     });
 
-    point_min_area_rectangle(blob->corners, min_corners, FIND_BLOBS_CORNERS_RESOLUTION);
 
     o->min_corners = mp_obj_new_tuple(4, (mp_obj_t []) {
-        NEW_CORNER_TUPLE(min_corners, 0),
-        NEW_CORNER_TUPLE(min_corners, 1),
-        NEW_CORNER_TUPLE(min_corners, 2),
-        NEW_CORNER_TUPLE(min_corners, 3)
+        NEW_CORNER_TUPLE(blob->min_corners, 0),
+        NEW_CORNER_TUPLE(blob->min_corners, 1),
+        NEW_CORNER_TUPLE(blob->min_corners, 2),
+        NEW_CORNER_TUPLE(blob->min_corners, 3)
     });
 
-    for (int i = 0; i < blob->x_hist_bins_count; i++) {
-        ((mp_obj_list_t *) o->x_hist_bins)->items[i] = mp_obj_new_int(blob->x_hist_bins[i]);
+    for (int i = 0; i < blob->x_histogram.count; i++) {
+        ((mp_obj_list_t *) o->x_hist_bins)->items[i] = mp_obj_new_int(view->histogram_bins[blob->x_histogram.offset + i]);
     }
 
-    for (int i = 0; i < blob->y_hist_bins_count; i++) {
-        ((mp_obj_list_t *) o->y_hist_bins)->items[i] = mp_obj_new_int(blob->y_hist_bins[i]);
+    for (int i = 0; i < blob->y_histogram.count; i++) {
+        ((mp_obj_list_t *) o->y_hist_bins)->items[i] = mp_obj_new_int(view->histogram_bins[blob->y_histogram.offset + i]);
     }
 
     return o;
 }
-static bool py_image_find_blobs_threshold_cb(void *fun_obj, find_blobs_list_lnk_data_t *blob) {
-    return mp_obj_is_true(mp_call_function_1(fun_obj, py_blob_new(blob)));
+typedef struct {
+    mp_obj_t threshold, merge, exception, results;
+} py_blob_callbacks_t;
+
+static esp_vision_libs_status_t py_image_find_blobs_threshold_cb(void *user, const esp_vision_libs_blob_view_t *blob, bool *accept) {
+    py_blob_callbacks_t *callbacks = user;
+    nlr_buf_t nlr;
+    if (nlr_push(&nlr) == 0) {
+        *accept = mp_obj_is_true(mp_call_function_1(callbacks->threshold, py_blob_new(blob)));
+        nlr_pop();
+        return ESP_VISION_LIBS_OK;
+    }
+    callbacks->exception = MP_OBJ_FROM_PTR(nlr.ret_val);
+    return ESP_VISION_LIBS_CALLBACK_ERROR;
 }
 
-static bool py_image_find_blobs_merge_cb(void *fun_obj, find_blobs_list_lnk_data_t *blob0, find_blobs_list_lnk_data_t *blob1) {
-    return mp_obj_is_true(mp_call_function_2(fun_obj, py_blob_new(blob0), py_blob_new(blob1)));
+static esp_vision_libs_status_t py_image_find_blobs_merge_cb(void *user, const esp_vision_libs_blob_view_t *left,
+    const esp_vision_libs_blob_view_t *right, bool *accept) {
+    py_blob_callbacks_t *callbacks = user;
+    nlr_buf_t nlr;
+    if (nlr_push(&nlr) == 0) {
+        *accept = mp_obj_is_true(mp_call_function_2(callbacks->merge, py_blob_new(left), py_blob_new(right)));
+        nlr_pop();
+        return ESP_VISION_LIBS_OK;
+    }
+    callbacks->exception = MP_OBJ_FROM_PTR(nlr.ret_val);
+    return ESP_VISION_LIBS_CALLBACK_ERROR;
+}
+
+static esp_vision_libs_status_t py_image_find_blobs_result(void *user, const esp_vision_libs_blob_view_t *blob) {
+    py_blob_callbacks_t *callbacks = user;
+    nlr_buf_t nlr;
+    if (nlr_push(&nlr) == 0) {
+        mp_obj_list_append(callbacks->results, py_blob_new(blob));
+        nlr_pop();
+        return ESP_VISION_LIBS_OK;
+    }
+    callbacks->exception = MP_OBJ_FROM_PTR(nlr.ret_val);
+    return ESP_VISION_LIBS_CALLBACK_ERROR;
 }
 
 static mp_obj_t py_image_find_blobs(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args) {
@@ -4618,46 +4577,83 @@ static mp_obj_t py_image_find_blobs(size_t n_args, const mp_obj_t *args, mp_map_
     unsigned int y_hist_bins_max =
         py_helper_keyword_int(n_args, args, 13, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_y_hist_bins_max), 0);
 
-    list_t out;
-    fb_alloc_mark();
-    imlib_find_blobs(&out,
-                     arg_img,
-                     &roi,
-                     x_stride,
-                     y_stride,
-                     &thresholds,
-                     invert,
-                     area_threshold,
-                     pixels_threshold,
-                     merge,
-                     margin,
-                     py_image_find_blobs_threshold_cb,
-                     threshold_cb,
-                     py_image_find_blobs_merge_cb,
-                     merge_cb,
-                     x_hist_bins_max,
-                     y_hist_bins_max);
-    fb_alloc_free_till_mark();
-    list_free(&thresholds);
-
-    mp_obj_list_t *objects_list = mp_obj_new_list(list_size(&out), NULL);
-    for (size_t i = 0; list_size(&out); i++) {
-        find_blobs_list_lnk_data_t lnk_data;
-        list_pop_front(&out, &lnk_data);
-        objects_list->items[i] = py_blob_new(&lnk_data);
-        if (lnk_data.x_hist_bins) {
-            m_free(lnk_data.x_hist_bins);
-        }
-        if (lnk_data.y_hist_bins) {
-            m_free(lnk_data.y_hist_bins);
-        }
+    if (thresholds.size > 32) {
+        list_free(&thresholds);
+        mp_raise_ValueError(MP_ERROR_TEXT("At most 32 blob thresholds are supported"));
     }
-
-    return objects_list;
+    esp_vision_libs_threshold_t items[32];
+    esp_vision_libs_blobs_config_t config = {
+        .thresholds = py_libs_thresholds(&thresholds, invert, items, arg_img), .x_stride = x_stride, .y_stride = y_stride,
+        .area_threshold = area_threshold, .pixels_threshold = pixels_threshold, .merge = merge, .margin = margin,
+        .x_hist_bins_max = x_hist_bins_max, .y_hist_bins_max = y_hist_bins_max, .max_results = SIZE_MAX,
+    };
+    list_free(&thresholds);
+    esp_vision_libs_image_view_t source = py_libs_image(arg_img);
+    esp_vision_libs_rect_t area = py_libs_roi(&roi);
+    py_blob_callbacks_t callbacks = {threshold_cb, merge_cb, MP_OBJ_NULL, mp_obj_new_list(0, NULL)};
+    esp_vision_libs_blob_callbacks_t native_callbacks = {
+        .filter = threshold_cb ? py_image_find_blobs_threshold_cb : NULL,
+        .merge = merge_cb ? py_image_find_blobs_merge_cb : NULL, .user = &callbacks,
+    };
+    // Keep the original GC allocation live even if a callback replaces the image's storage.
+    void *volatile original_storage = arg_img->_raw;
+    esp_vision_libs_status_t status = esp_vision_libs_find_blobs_each(NULL, &source, &area, &config,
+                                                                      threshold_cb || merge_cb ? &native_callbacks : NULL, py_image_find_blobs_result, &callbacks);
+    (void)original_storage;
+    if (callbacks.exception != MP_OBJ_NULL) {
+        nlr_raise(callbacks.exception);
+    }
+    py_libs_check(status);
+    return callbacks.results;
 }
-static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_find_blobs_obj, 2, py_image_find_blobs);
 
-#ifdef IMLIB_ENABLE_FIND_LINES
+static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_find_blobs_obj, 2, py_image_find_blobs);
+#endif // ESP_VISION_LIBS_HAS_FEATURES
+
+#if ESP_VISION_LIBS_HAS_FEATURES || ESP_VISION_LIBS_HAS_BARCODE
+typedef struct {
+    void *volatile source_pixels;
+    void *volatile items;
+    void *volatile payload;
+    mp_obj_t exception;
+} py_image_feature_allocation_t;
+
+static esp_vision_libs_status_t py_image_reserve_feature(void *user, size_t items_bytes, size_t items_alignment,
+    size_t payload_bytes, esp_vision_libs_result_storage_t *storage) {
+    py_image_feature_allocation_t *allocation = user;
+    if (items_alignment > MICROPY_BYTES_PER_GC_BLOCK) {
+        return ESP_VISION_LIBS_CALLBACK_ERROR;
+    }
+    nlr_buf_t nlr;
+    if (nlr_push(&nlr) == 0) {
+        // GC allocations are aligned to a GC block, which covers the result records.
+        allocation->items = m_new(uint8_t, items_bytes);
+        allocation->payload = payload_bytes ? m_new(uint8_t, payload_bytes) : NULL;
+        *storage = (esp_vision_libs_result_storage_t) {
+            allocation->items, items_bytes, allocation->payload, payload_bytes
+        };
+        nlr_pop();
+        return ESP_VISION_LIBS_OK;
+    }
+    allocation->exception = MP_OBJ_FROM_PTR(nlr.ret_val);
+    return ESP_VISION_LIBS_CALLBACK_ERROR;
+}
+
+static void py_image_finish_feature(esp_vision_libs_context_t context, esp_vision_libs_status_t status,
+    const py_image_feature_allocation_t *allocation) {
+    // Keep borrowed pixels and both GC allocations live until the native scan returns.
+    (void) allocation->source_pixels;
+    (void) allocation->items;
+    (void) allocation->payload;
+    if (allocation->exception != MP_OBJ_NULL) {
+        (void) esp_vision_libs_context_destroy(&context);
+        nlr_raise(allocation->exception);
+    }
+    py_libs_finish(context, status);
+}
+#endif
+
+#if ESP_VISION_LIBS_HAS_FEATURES
 static mp_obj_t py_image_find_lines(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args) {
     image_t *arg_img = py_helper_arg_to_image(args[0], ARG_IMAGE_MUTABLE);
 
@@ -4672,27 +4668,32 @@ static mp_obj_t py_image_find_lines(size_t n_args, const mp_obj_t *args, mp_map_
     unsigned int theta_margin = py_helper_keyword_int(n_args, args, 5, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_theta_margin), 25);
     unsigned int rho_margin = py_helper_keyword_int(n_args, args, 6, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_rho_margin), 25);
 
-    list_t out;
-    fb_alloc_mark();
-    imlib_find_lines(&out, arg_img, &roi, x_stride, y_stride, threshold, theta_margin, rho_margin);
-    fb_alloc_free_till_mark();
+    esp_vision_libs_image_view_t source = py_libs_image(arg_img);
+    esp_vision_libs_rect_t area = py_libs_roi(&roi);
+    esp_vision_libs_lines_config_t config = {x_stride, y_stride, threshold, theta_margin, rho_margin, SIZE_MAX};
+    esp_vision_libs_line_buffer_t out = {0};
+    esp_vision_libs_context_t context = py_libs_context(py_libs_workspace(arg_img));
+    py_image_feature_allocation_t allocation = {.source_pixels = arg_img->_raw, .exception = MP_OBJ_NULL};
+    const esp_vision_libs_result_allocator_t allocator = {py_image_reserve_feature, &allocation};
+    const esp_vision_libs_status_t status = esp_vision_libs_find_lines_with_allocator(
+        context, &source, &area, &config, true, &allocator, &out);
+    py_image_finish_feature(context, status, &allocation);
 
-    mp_obj_list_t *objects_list = mp_obj_new_list(list_size(&out), NULL);
-    for (size_t i = 0; list_size(&out); i++) {
-        find_lines_list_lnk_data_t lnk_data;
-        list_pop_front(&out, &lnk_data);
+    mp_obj_list_t *objects_list = mp_obj_new_list(out.count, NULL);
+    for (size_t i = 0; i < out.count; i++) {
+        esp_vision_libs_line_t lnk_data = out.items[i];
 
         py_line_obj_t *o = m_new_obj(py_line_obj_t);
         o->base.type = &py_line_type;
-        o->x1 = mp_obj_new_int(lnk_data.line.x1);
-        o->y1 = mp_obj_new_int(lnk_data.line.y1);
-        o->x2 = mp_obj_new_int(lnk_data.line.x2);
-        o->y2 = mp_obj_new_int(lnk_data.line.y2);
-        int x_diff = lnk_data.line.x2 - lnk_data.line.x1;
-        int y_diff = lnk_data.line.y2 - lnk_data.line.y1;
+        o->x1 = mp_obj_new_int(lnk_data.segment.p1.x);
+        o->y1 = mp_obj_new_int(lnk_data.segment.p1.y);
+        o->x2 = mp_obj_new_int(lnk_data.segment.p2.x);
+        o->y2 = mp_obj_new_int(lnk_data.segment.p2.y);
+        int x_diff = lnk_data.segment.p2.x - lnk_data.segment.p1.x;
+        int y_diff = lnk_data.segment.p2.y - lnk_data.segment.p1.y;
         o->length = mp_obj_new_int(fast_roundf(fast_sqrtf((x_diff * x_diff) + (y_diff * y_diff))));
         o->magnitude = mp_obj_new_int(lnk_data.magnitude);
-        o->theta = mp_obj_new_int(lnk_data.theta);
+        o->theta = mp_obj_new_int(lnk_data.theta_degrees);
         o->rho = mp_obj_new_int(lnk_data.rho);
 
         objects_list->items[i] = o;
@@ -4701,9 +4702,9 @@ static mp_obj_t py_image_find_lines(size_t n_args, const mp_obj_t *args, mp_map_
     return objects_list;
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_find_lines_obj, 1, py_image_find_lines);
-#endif // IMLIB_ENABLE_FIND_LINES
+#endif // ESP_VISION_LIBS_HAS_FEATURES
 
-#ifdef IMLIB_ENABLE_FIND_LINE_SEGMENTS
+#if ESP_VISION_LIBS_HAS_FEATURES && ESP_VISION_PY_LINE_SEGMENTS
 static mp_obj_t py_image_find_line_segments(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args) {
     image_t *arg_img = py_image_cobj(args[0]);
 
@@ -4714,27 +4715,32 @@ static mp_obj_t py_image_find_line_segments(size_t n_args, const mp_obj_t *args,
     unsigned int max_theta_diff = py_helper_keyword_int(n_args, args, 3, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_max_theta_diff), 15);
     unsigned int threshold = py_helper_keyword_int(n_args, args, 4, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_threshold), 50);
 
-    list_t out;
-    fb_alloc_mark();
-    imlib_edl_find_line_segments(&out, arg_img, &roi, merge_distance, max_theta_diff, threshold);
-    fb_alloc_free_till_mark();
+    esp_vision_libs_image_view_t source = py_libs_image(arg_img);
+    esp_vision_libs_rect_t area = py_libs_roi(&roi);
+    esp_vision_libs_line_segments_config_t config = {merge_distance, max_theta_diff, threshold, SIZE_MAX};
+    esp_vision_libs_line_buffer_t out = {0};
+    esp_vision_libs_context_t context = py_libs_context(py_libs_workspace(arg_img));
+    py_image_feature_allocation_t allocation = {.source_pixels = arg_img->_raw, .exception = MP_OBJ_NULL};
+    const esp_vision_libs_result_allocator_t allocator = {py_image_reserve_feature, &allocation};
+    const esp_vision_libs_status_t status = esp_vision_libs_find_line_segments_with_allocator(
+        context, &source, &area, &config, true, &allocator, &out);
+    py_image_finish_feature(context, status, &allocation);
 
-    mp_obj_list_t *objects_list = mp_obj_new_list(list_size(&out), NULL);
-    for (size_t i = 0; list_size(&out); i++) {
-        find_lines_list_lnk_data_t lnk_data;
-        list_pop_front(&out, &lnk_data);
+    mp_obj_list_t *objects_list = mp_obj_new_list(out.count, NULL);
+    for (size_t i = 0; i < out.count; i++) {
+        esp_vision_libs_line_t lnk_data = out.items[i];
 
         py_line_obj_t *o = m_new_obj(py_line_obj_t);
         o->base.type = &py_line_type;
-        o->x1 = mp_obj_new_int(lnk_data.line.x1);
-        o->y1 = mp_obj_new_int(lnk_data.line.y1);
-        o->x2 = mp_obj_new_int(lnk_data.line.x2);
-        o->y2 = mp_obj_new_int(lnk_data.line.y2);
-        int x_diff = lnk_data.line.x2 - lnk_data.line.x1;
-        int y_diff = lnk_data.line.y2 - lnk_data.line.y1;
+        o->x1 = mp_obj_new_int(lnk_data.segment.p1.x);
+        o->y1 = mp_obj_new_int(lnk_data.segment.p1.y);
+        o->x2 = mp_obj_new_int(lnk_data.segment.p2.x);
+        o->y2 = mp_obj_new_int(lnk_data.segment.p2.y);
+        int x_diff = lnk_data.segment.p2.x - lnk_data.segment.p1.x;
+        int y_diff = lnk_data.segment.p2.y - lnk_data.segment.p1.y;
         o->length = mp_obj_new_int(fast_roundf(fast_sqrtf((x_diff * x_diff) + (y_diff * y_diff))));
         o->magnitude = mp_obj_new_int(lnk_data.magnitude);
-        o->theta = mp_obj_new_int(lnk_data.theta);
+        o->theta = mp_obj_new_int(lnk_data.theta_degrees);
         o->rho = mp_obj_new_int(lnk_data.rho);
 
         objects_list->items[i] = o;
@@ -4743,9 +4749,9 @@ static mp_obj_t py_image_find_line_segments(size_t n_args, const mp_obj_t *args,
     return objects_list;
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_find_line_segments_obj, 1, py_image_find_line_segments);
-#endif // IMLIB_ENABLE_FIND_LINE_SEGMENTS
+#endif // ESP_VISION_LIBS_HAS_FEATURES && ESP_VISION_PY_LINE_SEGMENTS
 
-#ifdef IMLIB_ENABLE_FIND_CIRCLES
+#if ESP_VISION_LIBS_HAS_FEATURES
 // Circle Object //
 #define py_circle_obj_size    4
 typedef struct py_circle_obj {
@@ -4852,22 +4858,26 @@ static mp_obj_t py_image_find_circles(size_t n_args, const mp_obj_t *args, mp_ma
                                                       IM_MIN((roi.w / 2), (roi.h / 2))), IM_MIN((roi.w / 2), (roi.h / 2)));
     unsigned int r_step = py_helper_keyword_int(n_args, args, 10, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_r_step), 2);
 
-    list_t out;
-    fb_alloc_mark();
-    imlib_find_circles(&out, arg_img, &roi, x_stride, y_stride, threshold, x_margin, y_margin, r_margin,
-                       r_min, r_max, r_step);
-    fb_alloc_free_till_mark();
+    esp_vision_libs_image_view_t source = py_libs_image(arg_img);
+    esp_vision_libs_rect_t area = py_libs_roi(&roi);
+    esp_vision_libs_circles_config_t config = {x_stride, y_stride, threshold, x_margin, y_margin, r_margin, r_min, r_max, r_step, SIZE_MAX};
+    esp_vision_libs_circle_buffer_t out = {0};
+    esp_vision_libs_context_t context = py_libs_context(py_libs_workspace(arg_img));
+    py_image_feature_allocation_t allocation = {.source_pixels = arg_img->_raw, .exception = MP_OBJ_NULL};
+    const esp_vision_libs_result_allocator_t allocator = {py_image_reserve_feature, &allocation};
+    const esp_vision_libs_status_t status = esp_vision_libs_find_circles_with_allocator(
+        context, &source, &area, &config, &allocator, &out);
+    py_image_finish_feature(context, status, &allocation);
 
-    mp_obj_list_t *objects_list = mp_obj_new_list(list_size(&out), NULL);
-    for (size_t i = 0; list_size(&out); i++) {
-        find_circles_list_lnk_data_t lnk_data;
-        list_pop_front(&out, &lnk_data);
+    mp_obj_list_t *objects_list = mp_obj_new_list(out.count, NULL);
+    for (size_t i = 0; i < out.count; i++) {
+        esp_vision_libs_circle_t lnk_data = out.items[i];
 
         py_circle_obj_t *o = m_new_obj(py_circle_obj_t);
         o->base.type = &py_circle_type;
-        o->x = mp_obj_new_int(lnk_data.p.x);
-        o->y = mp_obj_new_int(lnk_data.p.y);
-        o->r = mp_obj_new_int(lnk_data.r);
+        o->x = mp_obj_new_int(lnk_data.circle.x);
+        o->y = mp_obj_new_int(lnk_data.circle.y);
+        o->r = mp_obj_new_int(lnk_data.circle.radius);
         o->magnitude = mp_obj_new_int(lnk_data.magnitude);
 
         objects_list->items[i] = o;
@@ -4876,9 +4886,9 @@ static mp_obj_t py_image_find_circles(size_t n_args, const mp_obj_t *args, mp_ma
     return objects_list;
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_find_circles_obj, 1, py_image_find_circles);
-#endif // IMLIB_ENABLE_FIND_CIRCLES
+#endif // ESP_VISION_LIBS_HAS_FEATURES
 
-#ifdef IMLIB_ENABLE_FIND_RECTS
+#if ESP_VISION_LIBS_HAS_FEATURES
 // Rect Object //
 #define py_rect_obj_size    5
 typedef struct py_rect_obj {
@@ -4989,15 +4999,20 @@ static mp_obj_t py_image_find_rects(size_t n_args, const mp_obj_t *args, mp_map_
 
     uint32_t threshold = py_helper_keyword_int(n_args, args, 2, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_threshold), 1000);
 
-    list_t out;
-    fb_alloc_mark();
-    imlib_find_rects(&out, arg_img, &roi, threshold);
-    fb_alloc_free_till_mark();
+    esp_vision_libs_image_view_t source = py_libs_image(arg_img);
+    esp_vision_libs_rect_t area = py_libs_roi(&roi);
+    esp_vision_libs_rectangles_config_t config = {threshold, SIZE_MAX};
+    esp_vision_libs_rectangle_buffer_t out = {0};
+    esp_vision_libs_context_t context = py_libs_context(py_libs_workspace(arg_img));
+    py_image_feature_allocation_t allocation = {.source_pixels = arg_img->_raw, .exception = MP_OBJ_NULL};
+    const esp_vision_libs_result_allocator_t allocator = {py_image_reserve_feature, &allocation};
+    const esp_vision_libs_status_t status = esp_vision_libs_find_rectangles_with_allocator(
+        context, &source, &area, &config, true, &allocator, &out);
+    py_image_finish_feature(context, status, &allocation);
 
-    mp_obj_list_t *objects_list = mp_obj_new_list(list_size(&out), NULL);
-    for (size_t i = 0; list_size(&out); i++) {
-        find_rects_list_lnk_data_t lnk_data;
-        list_pop_front(&out, &lnk_data);
+    mp_obj_list_t *objects_list = mp_obj_new_list(out.count, NULL);
+    for (size_t i = 0; i < out.count; i++) {
+        esp_vision_libs_rectangle_t lnk_data = out.items[i];
 
         py_rect_obj_t *o = m_new_obj(py_rect_obj_t);
         o->base.type = &py_rect_type;
@@ -5014,10 +5029,10 @@ static mp_obj_t py_image_find_rects(size_t n_args, const mp_obj_t *args, mp_map_
                                        mp_obj_new_tuple(2,
                                                         (mp_obj_t []) {mp_obj_new_int(lnk_data.corners[3].x),
                                                                        mp_obj_new_int(lnk_data.corners[3].y)})});
-        o->x = mp_obj_new_int(lnk_data.rect.x);
-        o->y = mp_obj_new_int(lnk_data.rect.y);
-        o->w = mp_obj_new_int(lnk_data.rect.w);
-        o->h = mp_obj_new_int(lnk_data.rect.h);
+        o->x = mp_obj_new_int(lnk_data.box.x);
+        o->y = mp_obj_new_int(lnk_data.box.y);
+        o->w = mp_obj_new_int(lnk_data.box.width);
+        o->h = mp_obj_new_int(lnk_data.box.height);
         o->magnitude = mp_obj_new_int(lnk_data.magnitude);
 
         objects_list->items[i] = o;
@@ -5026,9 +5041,9 @@ static mp_obj_t py_image_find_rects(size_t n_args, const mp_obj_t *args, mp_map_
     return objects_list;
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_find_rects_obj, 1, py_image_find_rects);
-#endif // IMLIB_ENABLE_FIND_RECTS
+#endif // ESP_VISION_LIBS_HAS_FEATURES
 
-#ifdef IMLIB_ENABLE_QRCODES
+#if ESP_VISION_LIBS_HAS_FEATURES
 // QRCode Object //
 #define py_qrcode_obj_size    10
 typedef struct py_qrcode_obj {
@@ -5202,16 +5217,21 @@ static mp_obj_t py_image_find_qrcodes(size_t n_args, const mp_obj_t *args, mp_ma
     rectangle_t roi;
     py_helper_keyword_rectangle_roi(arg_img, n_args, args, 1, kw_args, &roi);
 
-    list_t out;
-    py_image_alloc_cleanup_t cleanup;
-    py_image_alloc_cleanup_begin(&cleanup, false);
-    imlib_find_qrcodes(&out, arg_img, &roi);
-    nlr_pop_jump_callback(true);
+    esp_vision_libs_image_view_t source = py_libs_image(arg_img);
+    esp_vision_libs_rect_t area = py_libs_roi(&roi);
+    esp_vision_libs_codes_config_t config = {SIZE_MAX, SIZE_MAX};
+    esp_vision_libs_qrcode_buffer_t out = {0};
+    esp_vision_libs_bytes_buffer_t payload = {0};
+    esp_vision_libs_context_t context = py_libs_context(py_libs_workspace(arg_img));
+    py_image_feature_allocation_t allocation = {.source_pixels = arg_img->_raw, .exception = MP_OBJ_NULL};
+    const esp_vision_libs_result_allocator_t allocator = {py_image_reserve_feature, &allocation};
+    const esp_vision_libs_status_t status = esp_vision_libs_find_qrcodes_with_allocator(
+        context, &source, &area, &config, &allocator, &out, &payload);
+    py_image_finish_feature(context, status, &allocation);
 
-    mp_obj_list_t *objects_list = mp_obj_new_list(list_size(&out), NULL);
-    for (size_t i = 0; list_size(&out); i++) {
-        find_qrcodes_list_lnk_data_t lnk_data;
-        list_pop_front(&out, &lnk_data);
+    mp_obj_list_t *objects_list = mp_obj_new_list(out.count, NULL);
+    for (size_t i = 0; i < out.count; i++) {
+        esp_vision_libs_qrcode_t lnk_data = out.items[i];
 
         py_qrcode_obj_t *o = m_new_obj(py_qrcode_obj_t);
         o->base.type = &py_qrcode_type;
@@ -5228,11 +5248,12 @@ static mp_obj_t py_image_find_qrcodes(size_t n_args, const mp_obj_t *args, mp_ma
                                        mp_obj_new_tuple(2,
                                                         (mp_obj_t []) {mp_obj_new_int(lnk_data.corners[3].x),
                                                                        mp_obj_new_int(lnk_data.corners[3].y)})});
-        o->x = mp_obj_new_int(lnk_data.rect.x);
-        o->y = mp_obj_new_int(lnk_data.rect.y);
-        o->w = mp_obj_new_int(lnk_data.rect.w);
-        o->h = mp_obj_new_int(lnk_data.rect.h);
-        o->payload = mp_obj_new_str(lnk_data.payload, lnk_data.payload_len);
+        o->x = mp_obj_new_int(lnk_data.box.x);
+        o->y = mp_obj_new_int(lnk_data.box.y);
+        o->w = mp_obj_new_int(lnk_data.box.width);
+        o->h = mp_obj_new_int(lnk_data.box.height);
+        const char *data = payload.data ? (const char *)payload.data + lnk_data.payload.offset : "";
+        o->payload = mp_obj_new_str(data, lnk_data.payload.length);
         o->version = mp_obj_new_int(lnk_data.version);
         o->ecc_level = mp_obj_new_int(lnk_data.ecc_level);
         o->mask = mp_obj_new_int(lnk_data.mask);
@@ -5240,15 +5261,14 @@ static mp_obj_t py_image_find_qrcodes(size_t n_args, const mp_obj_t *args, mp_ma
         o->eci = mp_obj_new_int(lnk_data.eci);
 
         objects_list->items[i] = o;
-        m_free(lnk_data.payload);
     }
 
     return objects_list;
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_find_qrcodes_obj, 1, py_image_find_qrcodes);
-#endif // IMLIB_ENABLE_QRCODES
+#endif // ESP_VISION_LIBS_HAS_FEATURES
 
-#ifdef IMLIB_ENABLE_APRILTAGS
+#if ESP_VISION_LIBS_HAS_FEATURES
 // AprilTag Object //
 #define py_apriltag_obj_size    18
 typedef struct py_apriltag_obj {
@@ -5320,36 +5340,21 @@ static void py_apriltag_attr(mp_obj_t self_in, qstr attr, mp_obj_t *dest) {
                 break;
             case MP_QSTR_name:
                 switch (mp_obj_get_int(self->family)) {
-                    #ifdef IMLIB_ENABLE_APRILTAGS_TAG16H5
-                    case TAG16H5:
+                    case ESP_VISION_LIBS_TAG16H5:
                         dest[0] = MP_OBJ_NEW_QSTR(MP_QSTR_TAG16H5);
                         break;
-                    #endif
-                    #ifdef IMLIB_ENABLE_APRILTAGS_TAG25H7
-                    case TAG25H7:
+                    case ESP_VISION_LIBS_TAG25H7:
                         dest[0] = MP_OBJ_NEW_QSTR(MP_QSTR_TAG25H7);
                         break;
-                    #endif
-                    #ifdef IMLIB_ENABLE_APRILTAGS_TAG25H9
-                    case TAG25H9:
+                    case ESP_VISION_LIBS_TAG25H9:
                         dest[0] = MP_OBJ_NEW_QSTR(MP_QSTR_TAG25H9);
                         break;
-                    #endif
-                    #ifdef IMLIB_ENABLE_APRILTAGS_TAG36H10
-                    case TAG36H10:
+                    case ESP_VISION_LIBS_TAG36H10:
                         dest[0] = MP_OBJ_NEW_QSTR(MP_QSTR_TAG36H10);
                         break;
-                    #endif
-                    #ifdef IMLIB_ENABLE_APRILTAGS_TAG36H11
-                    case TAG36H11:
+                    case ESP_VISION_LIBS_TAG36H11:
                         dest[0] = MP_OBJ_NEW_QSTR(MP_QSTR_TAG36H11);
                         break;
-                    #endif
-                    #ifdef IMLIB_ENABLE_APRILTAGS_ARTOOLKIT
-                    case ARTOOLKIT:
-                        dest[0] = MP_OBJ_NEW_QSTR(MP_QSTR_ARTOOLKIT);
-                        break;
-                    #endif
                 }
                 break;
             case MP_QSTR_cx:
@@ -5415,14 +5420,12 @@ static mp_obj_t py_image_find_apriltags(size_t n_args, const mp_obj_t *args, mp_
 
     rectangle_t roi;
     py_helper_keyword_rectangle_roi(arg_img, n_args, args, 1, kw_args, &roi);
-#ifndef IMLIB_ENABLE_HIGH_RES_APRILTAGS
     PY_ASSERT_TRUE_MSG((roi.w * roi.h) < 65536, "The maximum supported resolution for find_apriltags() is < 64K pixels.");
-#endif
     if ((roi.w < 4) || (roi.h < 4)) {
         return mp_obj_new_list(0, NULL);
     }
 
-    apriltag_families_t families = py_helper_keyword_int(n_args, args, 2, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_families), TAG36H11);
+    uint32_t families = py_helper_keyword_int(n_args, args, 2, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_families), ESP_VISION_LIBS_TAG36H11);
     // 2.8mm Focal Length w/ OV7725 sensor for reference.
     float fx = py_helper_keyword_float(n_args, args, 3, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_fx), (2.8 / 3.984) * arg_img->w);
     // 2.8mm Focal Length w/ OV7725 sensor for reference.
@@ -5433,16 +5436,29 @@ static mp_obj_t py_image_find_apriltags(size_t n_args, const mp_obj_t *args, mp_
     float cy = py_helper_keyword_float(n_args, args, 6, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_cy), arg_img->h * 0.5);
     bool pose = py_helper_keyword_int(n_args, args, 7, kw_args, MP_OBJ_NEW_QSTR(MP_QSTR_pose), true);
 
-    list_t out;
-    py_image_alloc_cleanup_t cleanup;
-    py_image_alloc_cleanup_begin(&cleanup, true);
-    imlib_find_apriltags(&out, arg_img, &roi, families, fx, fy, cx, cy, pose);
-    nlr_pop_jump_callback(true);
+    esp_vision_libs_image_view_t source = py_libs_image(arg_img);
+    esp_vision_libs_rect_t area = py_libs_roi(&roi);
+    // The Python API accepts intrinsics even when pose estimation is disabled.
+    esp_vision_libs_apriltags_config_t config = {
+        .families = families,
+        .estimate_pose = pose,
+        .fx = pose ? fx : 0,
+        .fy = pose ? fy : 0,
+        .cx = pose ? cx : 0,
+        .cy = pose ? cy : 0,
+        .max_results = SIZE_MAX,
+    };
+    esp_vision_libs_apriltag_buffer_t out = {0};
+    esp_vision_libs_context_t context = py_libs_context(py_libs_workspace(arg_img));
+    py_image_feature_allocation_t allocation = {.source_pixels = arg_img->_raw, .exception = MP_OBJ_NULL};
+    const esp_vision_libs_result_allocator_t allocator = {py_image_reserve_feature, &allocation};
+    const esp_vision_libs_status_t status = esp_vision_libs_find_apriltags_with_allocator(
+        context, &source, &area, &config, &allocator, &out);
+    py_image_finish_feature(context, status, &allocation);
 
-    mp_obj_list_t *objects_list = mp_obj_new_list(list_size(&out), NULL);
-    for (size_t i = 0; list_size(&out); i++) {
-        find_apriltags_list_lnk_data_t lnk_data;
-        list_pop_front(&out, &lnk_data);
+    mp_obj_list_t *objects_list = mp_obj_new_list(out.count, NULL);
+    for (size_t i = 0; i < out.count; i++) {
+        esp_vision_libs_apriltag_t lnk_data = out.items[i];
 
         py_apriltag_obj_t *o = m_new_obj(py_apriltag_obj_t);
         o->base.type = &py_apriltag_type;
@@ -5459,24 +5475,24 @@ static mp_obj_t py_image_find_apriltags(size_t n_args, const mp_obj_t *args, mp_
                                        mp_obj_new_tuple(2,
                                                         (mp_obj_t []) {mp_obj_new_int(lnk_data.corners[3].x),
                                                                        mp_obj_new_int(lnk_data.corners[3].y)})});
-        o->x = mp_obj_new_int(lnk_data.rect.x);
-        o->y = mp_obj_new_int(lnk_data.rect.y);
-        o->w = mp_obj_new_int(lnk_data.rect.w);
-        o->h = mp_obj_new_int(lnk_data.rect.h);
+        o->x = mp_obj_new_int(lnk_data.box.x);
+        o->y = mp_obj_new_int(lnk_data.box.y);
+        o->w = mp_obj_new_int(lnk_data.box.width);
+        o->h = mp_obj_new_int(lnk_data.box.height);
         o->id = mp_obj_new_int(lnk_data.id);
         o->family = mp_obj_new_int(lnk_data.family);
         o->cx = mp_obj_new_int((int) lnk_data.centroid_x);
         o->cy = mp_obj_new_int((int) lnk_data.centroid_y);
-        o->rotation = mp_obj_new_float(lnk_data.z_rotation);
+        o->rotation = mp_obj_new_float(lnk_data.rotation_radians_xyz[2]);
         o->decision_margin = mp_obj_new_float(lnk_data.decision_margin);
         o->hamming = mp_obj_new_int(lnk_data.hamming);
         o->goodness = mp_obj_new_float(lnk_data.goodness);
-        o->x_translation = mp_obj_new_float(lnk_data.x_translation);
-        o->y_translation = mp_obj_new_float(lnk_data.y_translation);
-        o->z_translation = mp_obj_new_float(lnk_data.z_translation);
-        o->x_rotation = mp_obj_new_float(lnk_data.x_rotation);
-        o->y_rotation = mp_obj_new_float(lnk_data.y_rotation);
-        o->z_rotation = mp_obj_new_float(lnk_data.z_rotation);
+        o->x_translation = mp_obj_new_float(lnk_data.translation[0]);
+        o->y_translation = mp_obj_new_float(lnk_data.translation[1]);
+        o->z_translation = mp_obj_new_float(lnk_data.translation[2]);
+        o->x_rotation = mp_obj_new_float(lnk_data.rotation_radians_xyz[0]);
+        o->y_rotation = mp_obj_new_float(lnk_data.rotation_radians_xyz[1]);
+        o->z_rotation = mp_obj_new_float(lnk_data.rotation_radians_xyz[2]);
 
         objects_list->items[i] = o;
     }
@@ -5484,7 +5500,7 @@ static mp_obj_t py_image_find_apriltags(size_t n_args, const mp_obj_t *args, mp_
     return objects_list;
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_find_apriltags_obj, 1, py_image_find_apriltags);
-#endif // IMLIB_ENABLE_APRILTAGS
+#endif // ESP_VISION_LIBS_HAS_FEATURES
 
 #ifdef IMLIB_ENABLE_DATAMATRICES
 // DataMatrix Object //
@@ -5683,7 +5699,7 @@ static mp_obj_t py_image_find_datamatrices(size_t n_args, const mp_obj_t *args, 
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_find_datamatrices_obj, 1, py_image_find_datamatrices);
 #endif // IMLIB_ENABLE_DATAMATRICES
 
-#if (defined(IMLIB_ENABLE_BARCODES) && (!defined(OMV_NO_GPL))) || defined(ESP_VISION_ENABLE_ZXING_1D)
+#if ESP_VISION_LIBS_HAS_BARCODE
 // BarCode Object //
 #define py_barcode_obj_size    8
 typedef struct py_barcode_obj {
@@ -5817,23 +5833,23 @@ static mp_obj_t py_image_find_barcodes(size_t n_args, const mp_obj_t *args, mp_m
     rectangle_t roi;
     py_helper_keyword_rectangle_roi(arg_img, n_args, args, 1, kw_args, &roi);
 
-    #if defined(ESP_VISION_ENABLE_ZXING_1D)
     PY_ASSERT_TRUE_MSG(IM_IS_GS(arg_img), "find_barcodes() requires a grayscale image");
-    #endif
 
-    list_t out;
-    fb_alloc_mark();
-    #if defined(ESP_VISION_ENABLE_ZXING_1D)
-    esp_vision_zxing_find_barcodes(&out, arg_img, &roi);
-    #else
-    imlib_find_barcodes(&out, arg_img, &roi);
-    #endif
-    fb_alloc_free_till_mark();
+    esp_vision_libs_image_view_t source = py_libs_image(arg_img);
+    esp_vision_libs_rect_t area = py_libs_roi(&roi);
+    esp_vision_libs_codes_config_t config = {SIZE_MAX, SIZE_MAX};
+    esp_vision_libs_barcode_buffer_t out = {0};
+    esp_vision_libs_bytes_buffer_t payload = {0};
+    esp_vision_libs_context_t context = py_libs_context(0);
+    py_image_feature_allocation_t allocation = {.source_pixels = arg_img->_raw, .exception = MP_OBJ_NULL};
+    const esp_vision_libs_result_allocator_t allocator = {py_image_reserve_feature, &allocation};
+    const esp_vision_libs_status_t status = esp_vision_libs_find_barcodes_with_allocator(
+        context, &source, &area, &config, &allocator, &out, &payload);
+    py_image_finish_feature(context, status, &allocation);
 
-    mp_obj_list_t *objects_list = mp_obj_new_list(list_size(&out), NULL);
-    for (size_t i = 0; list_size(&out); i++) {
-        find_barcodes_list_lnk_data_t lnk_data;
-        list_pop_front(&out, &lnk_data);
+    mp_obj_list_t *objects_list = mp_obj_new_list(out.count, NULL);
+    for (size_t i = 0; i < out.count; i++) {
+        esp_vision_libs_barcode_t lnk_data = out.items[i];
 
         py_barcode_obj_t *o = m_new_obj(py_barcode_obj_t);
         o->base.type = &py_barcode_type;
@@ -5850,23 +5866,23 @@ static mp_obj_t py_image_find_barcodes(size_t n_args, const mp_obj_t *args, mp_m
                                        mp_obj_new_tuple(2,
                                                         (mp_obj_t []) {mp_obj_new_int(lnk_data.corners[3].x),
                                                                        mp_obj_new_int(lnk_data.corners[3].y)})});
-        o->x = mp_obj_new_int(lnk_data.rect.x);
-        o->y = mp_obj_new_int(lnk_data.rect.y);
-        o->w = mp_obj_new_int(lnk_data.rect.w);
-        o->h = mp_obj_new_int(lnk_data.rect.h);
-        o->payload = mp_obj_new_str(lnk_data.payload, lnk_data.payload_len);
+        o->x = mp_obj_new_int(lnk_data.box.x);
+        o->y = mp_obj_new_int(lnk_data.box.y);
+        o->w = mp_obj_new_int(lnk_data.box.width);
+        o->h = mp_obj_new_int(lnk_data.box.height);
+        const char *text = payload.data ? (const char *)payload.data + lnk_data.payload.offset : "";
+        o->payload = mp_obj_new_str(text, lnk_data.payload.length);
         o->type = mp_obj_new_int(lnk_data.type);
-        o->rotation = mp_obj_new_float(IM_DEG2RAD(lnk_data.rotation));
+        o->rotation = mp_obj_new_float(IM_DEG2RAD(lnk_data.rotation_radians));
         o->quality = mp_obj_new_int(lnk_data.quality);
 
         objects_list->items[i] = o;
-        m_free(lnk_data.payload);
     }
 
     return objects_list;
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_find_barcodes_obj, 1, py_image_find_barcodes);
-#endif // IMLIB_ENABLE_BARCODES || ESP_VISION_ENABLE_ZXING_1D
+#endif // ESP_VISION_LIBS_HAS_BARCODE
 
 #ifdef IMLIB_ENABLE_FIND_DISPLACEMENT
 // Displacement Object //
@@ -5991,7 +6007,7 @@ static mp_obj_t py_image_find_displacement(size_t n_args, const mp_obj_t *args, 
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_find_displacement_obj, 2, py_image_find_displacement);
 #endif // IMLIB_ENABLE_FIND_DISPLACEMENT
 
-#ifdef IMLIB_FIND_TEMPLATE
+#if ESP_VISION_LIBS_HAS_FEATURES
 static mp_obj_t py_image_find_template(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args) {
     image_t *arg_img = py_helper_arg_to_image(args[0], ARG_IMAGE_GRAYSCALE);
     image_t *arg_template = py_helper_arg_to_image(args[1], ARG_IMAGE_GRAYSCALE);
@@ -6016,9 +6032,9 @@ static mp_obj_t py_image_find_template(size_t n_args, const mp_obj_t *args, mp_m
     float corr;
     fb_alloc_mark();
     if (search == SEARCH_DS) {
-        corr = imlib_template_match_ds(arg_img, arg_template, &r);
+        corr = py_libs_template(arg_img, arg_template, NULL, 1, &r, true);
     } else {
-        corr = imlib_template_match_ex(arg_img, arg_template, &roi, step, &r);
+        corr = py_libs_template(arg_img, arg_template, &roi, step, &r, false);
     }
     fb_alloc_free_till_mark();
 
@@ -6034,7 +6050,7 @@ static mp_obj_t py_image_find_template(size_t n_args, const mp_obj_t *args, mp_m
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_find_template_obj, 3, py_image_find_template);
-#endif // IMLIB_FIND_TEMPLATE
+#endif // ESP_VISION_LIBS_HAS_FEATURES
 
 #ifdef IMLIB_ENABLE_FEATURES
 static mp_obj_t py_image_find_features(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args) {
@@ -6073,6 +6089,7 @@ static mp_obj_t py_image_find_features(size_t n_args, const mp_obj_t *args, mp_m
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_find_features_obj, 2, py_image_find_features);
 #endif // IMLIB_ENABLE_FEATURES
 
+#if ESP_VISION_LIBS_HAS_FEATURES
 static mp_obj_t py_image_find_eye(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args) {
     image_t *arg_img = py_helper_arg_to_image(args[0], ARG_IMAGE_GRAYSCALE);
 
@@ -6080,7 +6097,7 @@ static mp_obj_t py_image_find_eye(size_t n_args, const mp_obj_t *args, mp_map_t 
     py_helper_keyword_rectangle_roi(arg_img, n_args, args, 1, kw_args, &roi);
 
     point_t iris;
-    imlib_find_iris(arg_img, &iris, &roi);
+    py_libs_find_eye(arg_img, &iris, &roi);
 
     mp_obj_t eye_obj[2] = {
         mp_obj_new_int(iris.x),
@@ -6090,6 +6107,7 @@ static mp_obj_t py_image_find_eye(size_t n_args, const mp_obj_t *args, mp_map_t 
     return mp_obj_new_tuple(2, eye_obj);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_find_eye_obj, 2, py_image_find_eye);
+#endif // ESP_VISION_LIBS_HAS_FEATURES
 
 #ifdef IMLIB_ENABLE_FIND_LBP
 static mp_obj_t py_image_find_lbp(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args) {
@@ -6147,7 +6165,6 @@ static mp_obj_t py_image_find_keypoints(size_t n_args, const mp_obj_t *args, mp_
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_find_keypoints_obj, 1, py_image_find_keypoints);
 #endif // IMLIB_ENABLE_FIND_KEYPOINTS
 
-#ifdef IMLIB_ENABLE_BINARY_OPS
 static mp_obj_t py_image_find_edges(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args) {
     image_t *arg_img = py_helper_arg_to_image(args[0], ARG_IMAGE_GRAYSCALE);
     edge_detector_t edge_type = mp_obj_get_int(args[1]);
@@ -6168,13 +6185,13 @@ static mp_obj_t py_image_find_edges(size_t n_args, const mp_obj_t *args, mp_map_
     switch (edge_type) {
         case EDGE_SIMPLE: {
             fb_alloc_mark();
-            imlib_edge_simple(arg_img, &roi, thresh[0], thresh[1]);
+            py_libs_edges(arg_img, &roi, thresh[0], thresh[1], false);
             fb_alloc_free_till_mark();
             break;
         }
         case EDGE_CANNY: {
             fb_alloc_mark();
-            imlib_edge_canny(arg_img, &roi, thresh[0], thresh[1]);
+            py_libs_edges(arg_img, &roi, thresh[0], thresh[1], true);
             fb_alloc_free_till_mark();
             break;
         }
@@ -6184,7 +6201,6 @@ static mp_obj_t py_image_find_edges(size_t n_args, const mp_obj_t *args, mp_map_
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_find_edges_obj, 2, py_image_find_edges);
-#endif
 
 #ifdef IMLIB_ENABLE_HOG
 static mp_obj_t py_image_find_hog(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args) {
@@ -6275,28 +6291,14 @@ mp_obj_t py_image_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw
     mp_arg_parse_all_kw_array(n_args, n_kw, all_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
 
     image_t image = {0};
+    mp_obj_t backing = mp_const_none;
 
     if (mp_obj_is_str(args[ARG_arg].u_obj)) {
-        #if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
-        file_t fp = {0};
-        img_read_settings_t rs;
-        const char *path = mp_obj_str_get_str(args[ARG_arg].u_obj);
-
-        py_image_alloc_cleanup_t cleanup;
-        py_image_alloc_cleanup_begin(&cleanup, false);
-        file_guard_t guard;
-        file_guard_begin(&guard, &fp);
-        imlib_read_geometry(&fp, &image, path, &rs);
-        file_close(&fp);
-        nlr_pop_jump_callback(false);
-
-        image_alloc(&image, image_size(&image));
-
-        imlib_load_image(&image, path);
-        nlr_pop_jump_callback(true);
+        #if ESP_VISION_PY_IMAGE_FILE_IO
+        py_libs_load_image(&image, mp_obj_str_get_str(args[ARG_arg].u_obj));
         #else
         mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("Image I/O is not supported"));
-        #endif // IMLIB_ENABLE_IMAGE_FILE_IO
+        #endif // ESP_VISION_PY_IMAGE_FILE_IO
     #if defined(MODULE_ULAB_ENABLED) && (ULAB_MAX_DIMS >= 3)
     } else if (MP_OBJ_IS_TYPE(args[ARG_arg].u_obj, &ulab_ndarray_type)) {
         ndarray_obj_t *array = MP_OBJ_TO_PTR(args[ARG_arg].u_obj);
@@ -6327,6 +6329,7 @@ mp_obj_t py_image_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw
             if (image_size(&image) > bufinfo.len) {
                 mp_raise_ValueError(MP_ERROR_TEXT("Buffer is too small"));
             }
+            backing = args[ARG_buffer].u_obj;
         } else {
             image_alloc(&image, image_size(&image));
         }
@@ -6376,6 +6379,7 @@ mp_obj_t py_image_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw
         }
 
         if (bufinfo.buf != NULL) {
+            backing = args[ARG_buffer].u_obj;
             image.data = bufinfo.buf;
             if (image_size(&image) > bufinfo.len) {
                 mp_raise_ValueError(MP_ERROR_TEXT("Buffer is too small"));
@@ -6385,7 +6389,9 @@ mp_obj_t py_image_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw
         }
     }
 
-    return py_image_from_struct(&image);
+    mp_obj_t result = py_image_from_struct(&image);
+    ((py_image_obj_t *) MP_OBJ_TO_PTR(result))->_backing = backing;
+    return result;
 }
 
 static const mp_rom_map_elem_t locals_dict_table[] = {
@@ -6418,7 +6424,7 @@ static const mp_rom_map_elem_t locals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR_copy),                MP_ROM_PTR(&py_image_copy_obj)},
     {MP_ROM_QSTR(MP_QSTR_crop),                MP_ROM_PTR(&py_image_crop_obj)},
     {MP_ROM_QSTR(MP_QSTR_scale),               MP_ROM_PTR(&py_image_crop_obj)},
-    #if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+    #if ESP_VISION_PY_IMAGE_FILE_IO
     {MP_ROM_QSTR(MP_QSTR_save),                MP_ROM_PTR(&py_image_save_obj)},
     #else
     {MP_ROM_QSTR(MP_QSTR_save),                MP_ROM_PTR(&py_func_unavailable_obj)},
@@ -6448,19 +6454,11 @@ static const mp_rom_map_elem_t locals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR_mask_circle),         MP_ROM_PTR(&py_image_mask_circle_obj)},
     {MP_ROM_QSTR(MP_QSTR_mask_ellipse),        MP_ROM_PTR(&py_image_mask_ellipse_obj)},
     /* ISP Methods */
-    #ifdef IMLIB_ENABLE_ISP_OPS
-    {MP_ROM_QSTR(MP_QSTR_awb),                 MP_ROM_PTR(&py_awb_obj)},
-    {MP_ROM_QSTR(MP_QSTR_ccm),                 MP_ROM_PTR(&py_ccm_obj)},
-    {MP_ROM_QSTR(MP_QSTR_gamma),               MP_ROM_PTR(&py_image_gamma_obj)},
-    {MP_ROM_QSTR(MP_QSTR_gamma_corr),          MP_ROM_PTR(&py_image_gamma_obj)},
-    #else
     {MP_ROM_QSTR(MP_QSTR_awb),                 MP_ROM_PTR(&py_func_unavailable_obj)},
     {MP_ROM_QSTR(MP_QSTR_ccm),                 MP_ROM_PTR(&py_func_unavailable_obj)},
     {MP_ROM_QSTR(MP_QSTR_gamma),               MP_ROM_PTR(&py_func_unavailable_obj)},
     {MP_ROM_QSTR(MP_QSTR_gamma_corr),          MP_ROM_PTR(&py_func_unavailable_obj)},
-    #endif // IMLIB_ENABLE_ISP_OPS
     /* Binary Methods */
-    #ifdef IMLIB_ENABLE_BINARY_OPS
     {MP_ROM_QSTR(MP_QSTR_binary),              MP_ROM_PTR(&py_image_binary_obj)},
     {MP_ROM_QSTR(MP_QSTR_invert),              MP_ROM_PTR(&py_image_invert_obj)},
     {MP_ROM_QSTR(MP_QSTR_and),                 MP_ROM_PTR(&py_image_b_and_obj)},
@@ -6479,28 +6477,7 @@ static const mp_rom_map_elem_t locals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR_dilate),              MP_ROM_PTR(&py_image_dilate_obj)},
     {MP_ROM_QSTR(MP_QSTR_open),                MP_ROM_PTR(&py_image_open_obj)},
     {MP_ROM_QSTR(MP_QSTR_close),               MP_ROM_PTR(&py_image_close_obj)},
-    #else
-    {MP_ROM_QSTR(MP_QSTR_binary),              MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_invert),              MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_and),                 MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_b_and),               MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_nand),                MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_b_nand),              MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_or),                  MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_b_or),                MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_nor),                 MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_b_nor),               MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_xor),                 MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_b_xor),               MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_xnor),                MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_b_xnor),              MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_erode),               MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_dilate),              MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_open),                MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_close),               MP_ROM_PTR(&py_func_unavailable_obj)},
-    #endif
     /* Math Methods */
-    #ifdef IMLIB_ENABLE_MATH_OPS
     {MP_ROM_QSTR(MP_QSTR_negate),              MP_ROM_PTR(&py_image_invert_obj)},
     {MP_ROM_QSTR(MP_QSTR_assign),              MP_ROM_PTR(&py_image_draw_image_obj)},
     {MP_ROM_QSTR(MP_QSTR_replace),             MP_ROM_PTR(&py_image_draw_image_obj)},
@@ -6512,71 +6489,20 @@ static const mp_rom_map_elem_t locals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR_max),                 MP_ROM_PTR(&py_image_max_obj)},
     {MP_ROM_QSTR(MP_QSTR_difference),          MP_ROM_PTR(&py_image_difference_obj)},
     {MP_ROM_QSTR(MP_QSTR_blend),               MP_ROM_PTR(&py_image_draw_image_obj)},
-    #else
-    {MP_ROM_QSTR(MP_QSTR_negate),              MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_assign),              MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_replace),             MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_set),                 MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_add),                 MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_sub),                 MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_min),                 MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_max),                 MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_difference),          MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_blend),               MP_ROM_PTR(&py_func_unavailable_obj)},
-    #endif
-    #if defined(IMLIB_ENABLE_MATH_OPS) && defined(IMLIB_ENABLE_BINARY_OPS)
     {MP_ROM_QSTR(MP_QSTR_top_hat),             MP_ROM_PTR(&py_image_top_hat_obj)},
     {MP_ROM_QSTR(MP_QSTR_black_hat),           MP_ROM_PTR(&py_image_black_hat_obj)},
-    #else
-    {MP_ROM_QSTR(MP_QSTR_top_hat),             MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_black_hat),           MP_ROM_PTR(&py_func_unavailable_obj)},
-    #endif // defined(IMLIB_ENABLE_MATH_OPS) && defined (IMLIB_ENABLE_BINARY_OPS)
     /* Filtering Methods */
     {MP_ROM_QSTR(MP_QSTR_histeq),              MP_ROM_PTR(&py_image_histeq_obj)},
-    #ifdef IMLIB_ENABLE_MEAN
     {MP_ROM_QSTR(MP_QSTR_mean),                MP_ROM_PTR(&py_image_mean_obj)},
-    #else
-    {MP_ROM_QSTR(MP_QSTR_mean),                MP_ROM_PTR(&py_func_unavailable_obj)},
-    #endif
-    #ifdef IMLIB_ENABLE_MEDIAN
     {MP_ROM_QSTR(MP_QSTR_median),              MP_ROM_PTR(&py_image_median_obj)},
-    #else
-    {MP_ROM_QSTR(MP_QSTR_median),              MP_ROM_PTR(&py_func_unavailable_obj)},
-    #endif
-    #ifdef IMLIB_ENABLE_MODE
     {MP_ROM_QSTR(MP_QSTR_mode),                MP_ROM_PTR(&py_image_mode_obj)},
-    #else
-    {MP_ROM_QSTR(MP_QSTR_mode),                MP_ROM_PTR(&py_func_unavailable_obj)},
-    #endif
-    #ifdef IMLIB_ENABLE_MIDPOINT
     {MP_ROM_QSTR(MP_QSTR_midpoint),            MP_ROM_PTR(&py_image_midpoint_obj)},
-    #else
-    {MP_ROM_QSTR(MP_QSTR_midpoint),            MP_ROM_PTR(&py_func_unavailable_obj)},
-    #endif
-    #ifdef IMLIB_ENABLE_MORPH
     {MP_ROM_QSTR(MP_QSTR_morph),               MP_ROM_PTR(&py_image_morph_obj)},
-    #else
-    {MP_ROM_QSTR(MP_QSTR_morph),               MP_ROM_PTR(&py_func_unavailable_obj)},
-    #endif
-    #ifdef IMLIB_ENABLE_GAUSSIAN
     {MP_ROM_QSTR(MP_QSTR_blur),                MP_ROM_PTR(&py_image_gaussian_obj)},
     {MP_ROM_QSTR(MP_QSTR_gaussian),            MP_ROM_PTR(&py_image_gaussian_obj)},
     {MP_ROM_QSTR(MP_QSTR_gaussian_blur),       MP_ROM_PTR(&py_image_gaussian_obj)},
-    #else
-    {MP_ROM_QSTR(MP_QSTR_blur),                MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_gaussian),            MP_ROM_PTR(&py_func_unavailable_obj)},
-    {MP_ROM_QSTR(MP_QSTR_gaussian_blur),       MP_ROM_PTR(&py_func_unavailable_obj)},
-    #endif
-    #ifdef IMLIB_ENABLE_LAPLACIAN
     {MP_ROM_QSTR(MP_QSTR_laplacian),           MP_ROM_PTR(&py_image_laplacian_obj)},
-    #else
-    {MP_ROM_QSTR(MP_QSTR_laplacian),           MP_ROM_PTR(&py_func_unavailable_obj)},
-    #endif
-    #ifdef IMLIB_ENABLE_BILATERAL
     {MP_ROM_QSTR(MP_QSTR_bilateral),           MP_ROM_PTR(&py_image_bilateral_obj)},
-    #else
-    {MP_ROM_QSTR(MP_QSTR_bilateral),           MP_ROM_PTR(&py_func_unavailable_obj)},
-    #endif
     /* Geometric Methods */
     #ifdef IMLIB_ENABLE_LINPOLAR
     {MP_ROM_QSTR(MP_QSTR_linpolar),            MP_ROM_PTR(&py_image_linpolar_obj)},
@@ -6612,33 +6538,37 @@ static const mp_rom_map_elem_t locals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR_statistics),          MP_ROM_PTR(&py_image_get_statistics_obj)},
     {MP_ROM_QSTR(MP_QSTR_get_regression),      MP_ROM_PTR(&py_image_get_regression_obj)},
     /* Find Methods */
+    #if ESP_VISION_LIBS_HAS_FEATURES
     {MP_ROM_QSTR(MP_QSTR_find_blobs),          MP_ROM_PTR(&py_image_find_blobs_obj)},
-    #ifdef IMLIB_ENABLE_FIND_LINES
+    #else
+    {MP_ROM_QSTR(MP_QSTR_find_blobs),          MP_ROM_PTR(&py_func_unavailable_obj)},
+    #endif
+    #if ESP_VISION_LIBS_HAS_FEATURES
     {MP_ROM_QSTR(MP_QSTR_find_lines),          MP_ROM_PTR(&py_image_find_lines_obj)},
     #else
     {MP_ROM_QSTR(MP_QSTR_find_lines),          MP_ROM_PTR(&py_func_unavailable_obj)},
     #endif
-    #ifdef IMLIB_ENABLE_FIND_LINE_SEGMENTS
+    #if ESP_VISION_LIBS_HAS_FEATURES && ESP_VISION_PY_LINE_SEGMENTS
     {MP_ROM_QSTR(MP_QSTR_find_line_segments),  MP_ROM_PTR(&py_image_find_line_segments_obj)},
     #else
     {MP_ROM_QSTR(MP_QSTR_find_line_segments),  MP_ROM_PTR(&py_func_unavailable_obj)},
     #endif
-    #ifdef IMLIB_ENABLE_FIND_CIRCLES
+    #if ESP_VISION_LIBS_HAS_FEATURES
     {MP_ROM_QSTR(MP_QSTR_find_circles),        MP_ROM_PTR(&py_image_find_circles_obj)},
     #else
     {MP_ROM_QSTR(MP_QSTR_find_circles),        MP_ROM_PTR(&py_func_unavailable_obj)},
     #endif
-    #ifdef IMLIB_ENABLE_FIND_RECTS
+    #if ESP_VISION_LIBS_HAS_FEATURES
     {MP_ROM_QSTR(MP_QSTR_find_rects),          MP_ROM_PTR(&py_image_find_rects_obj)},
     #else
     {MP_ROM_QSTR(MP_QSTR_find_rects),          MP_ROM_PTR(&py_func_unavailable_obj)},
     #endif
-    #ifdef IMLIB_ENABLE_QRCODES
+    #if ESP_VISION_LIBS_HAS_FEATURES
     {MP_ROM_QSTR(MP_QSTR_find_qrcodes),        MP_ROM_PTR(&py_image_find_qrcodes_obj)},
     #else
     {MP_ROM_QSTR(MP_QSTR_find_qrcodes),        MP_ROM_PTR(&py_func_unavailable_obj)},
     #endif
-    #ifdef IMLIB_ENABLE_APRILTAGS
+    #if ESP_VISION_LIBS_HAS_FEATURES
     {MP_ROM_QSTR(MP_QSTR_find_apriltags),      MP_ROM_PTR(&py_image_find_apriltags_obj)},
     #else
     {MP_ROM_QSTR(MP_QSTR_find_apriltags),      MP_ROM_PTR(&py_func_unavailable_obj)},
@@ -6648,7 +6578,7 @@ static const mp_rom_map_elem_t locals_dict_table[] = {
     #else
     {MP_ROM_QSTR(MP_QSTR_find_datamatrices),   MP_ROM_PTR(&py_func_unavailable_obj)},
     #endif
-    #if defined(ESP_VISION_ENABLE_ZXING_1D) || (defined(IMLIB_ENABLE_BARCODES) && (!defined(OMV_NO_GPL)))
+    #if ESP_VISION_LIBS_HAS_BARCODE
     {MP_ROM_QSTR(MP_QSTR_find_barcodes),       MP_ROM_PTR(&py_image_find_barcodes_obj)},
     #else
     {MP_ROM_QSTR(MP_QSTR_find_barcodes),       MP_ROM_PTR(&py_func_unavailable_obj)},
@@ -6658,7 +6588,7 @@ static const mp_rom_map_elem_t locals_dict_table[] = {
     #else
     {MP_ROM_QSTR(MP_QSTR_find_displacement),   MP_ROM_PTR(&py_func_unavailable_obj)},
     #endif
-    #ifdef IMLIB_FIND_TEMPLATE
+    #if ESP_VISION_LIBS_HAS_FEATURES
     {MP_ROM_QSTR(MP_QSTR_find_template),       MP_ROM_PTR(&py_image_find_template_obj)},
     #else
     {MP_ROM_QSTR(MP_QSTR_find_template),       MP_ROM_PTR(&py_func_unavailable_obj)},
@@ -6668,7 +6598,11 @@ static const mp_rom_map_elem_t locals_dict_table[] = {
     #else
     {MP_ROM_QSTR(MP_QSTR_find_features),       MP_ROM_PTR(&py_func_unavailable_obj)},
     #endif
+    #if ESP_VISION_LIBS_HAS_FEATURES
     {MP_ROM_QSTR(MP_QSTR_find_eye),            MP_ROM_PTR(&py_image_find_eye_obj)},
+    #else
+    {MP_ROM_QSTR(MP_QSTR_find_eye),            MP_ROM_PTR(&py_func_unavailable_obj)},
+    #endif
     #ifdef IMLIB_ENABLE_FIND_LBP
     {MP_ROM_QSTR(MP_QSTR_find_lbp),            MP_ROM_PTR(&py_image_find_lbp_obj)},
     #else
@@ -6679,11 +6613,7 @@ static const mp_rom_map_elem_t locals_dict_table[] = {
     #else
     {MP_ROM_QSTR(MP_QSTR_find_keypoints),      MP_ROM_PTR(&py_func_unavailable_obj)},
     #endif
-    #ifdef IMLIB_ENABLE_BINARY_OPS
     {MP_ROM_QSTR(MP_QSTR_find_edges),          MP_ROM_PTR(&py_image_find_edges_obj)},
-    #else
-    {MP_ROM_QSTR(MP_QSTR_find_edges),          MP_ROM_PTR(&py_func_unavailable_obj)},
-    #endif
     #ifdef IMLIB_ENABLE_HOG
     {MP_ROM_QSTR(MP_QSTR_find_hog),            MP_ROM_PTR(&py_image_find_hog_obj)},
     #else
@@ -6718,73 +6648,71 @@ MP_DEFINE_CONST_OBJ_TYPE(
 
 mp_obj_t py_image_binary_to_grayscale(mp_obj_t arg) {
     int8_t b = mp_obj_get_int(arg) & 1;
-    return mp_obj_new_int(COLOR_BINARY_TO_GRAYSCALE(b));
+    esp_vision_libs_color_value_t source = {ESP_VISION_LIBS_COLOR_BINARY, {(uint8_t)b, 0, 0}}, result;
+    py_libs_check(esp_vision_libs_color_convert(&source, ESP_VISION_LIBS_COLOR_GRAY, &result));
+    return mp_obj_new_int(result.channels[0]);
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(py_image_binary_to_grayscale_obj, py_image_binary_to_grayscale);
 
 mp_obj_t py_image_binary_to_rgb(mp_obj_t arg) {
     int8_t b = mp_obj_get_int(arg) & 1;
-    uint16_t rgb565 = COLOR_BINARY_TO_RGB565(b);
-    return mp_obj_new_tuple(3, (mp_obj_t[3])
-                            {mp_obj_new_int(COLOR_RGB565_TO_R8(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_G8(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_B8(rgb565))});
+    esp_vision_libs_color_value_t source = {ESP_VISION_LIBS_COLOR_BINARY, {(uint8_t)b, 0, 0}}, result;
+    py_libs_check(esp_vision_libs_color_convert(&source, ESP_VISION_LIBS_COLOR_RGB, &result));
+    mp_obj_t tuple[3] = {mp_obj_new_int(result.channels[0]), mp_obj_new_int(result.channels[1]), mp_obj_new_int(result.channels[2])};
+    return mp_obj_new_tuple(3, tuple);
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(py_image_binary_to_rgb_obj, py_image_binary_to_rgb);
 
 mp_obj_t py_image_binary_to_lab(mp_obj_t arg) {
     int8_t b = mp_obj_get_int(arg) & 1;
-    uint16_t rgb565 = COLOR_BINARY_TO_RGB565(b);
-    return mp_obj_new_tuple(3, (mp_obj_t[3])
-                            {mp_obj_new_int(COLOR_RGB565_TO_L(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_A(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_B(rgb565))});
+    esp_vision_libs_color_value_t source = {ESP_VISION_LIBS_COLOR_BINARY, {(uint8_t)b, 0, 0}}, result;
+    py_libs_check(esp_vision_libs_color_convert(&source, ESP_VISION_LIBS_COLOR_LAB, &result));
+    mp_obj_t tuple[3] = {mp_obj_new_int(result.channels[0]), mp_obj_new_int(result.channels[1]), mp_obj_new_int(result.channels[2])};
+    return mp_obj_new_tuple(3, tuple);
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(py_image_binary_to_lab_obj, py_image_binary_to_lab);
 
 mp_obj_t py_image_binary_to_yuv(mp_obj_t arg) {
     int8_t b = mp_obj_get_int(arg) & 1;
-    uint16_t rgb565 = COLOR_BINARY_TO_RGB565(b);
-    return mp_obj_new_tuple(3, (mp_obj_t[3])
-                            {mp_obj_new_int(COLOR_RGB565_TO_Y(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_U(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_V(rgb565))});
+    esp_vision_libs_color_value_t source = {ESP_VISION_LIBS_COLOR_BINARY, {(uint8_t)b, 0, 0}}, result;
+    py_libs_check(esp_vision_libs_color_convert(&source, ESP_VISION_LIBS_COLOR_YUV, &result));
+    mp_obj_t tuple[3] = {mp_obj_new_int(result.channels[0]), mp_obj_new_int(result.channels[1]), mp_obj_new_int(result.channels[2])};
+    return mp_obj_new_tuple(3, tuple);
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(py_image_binary_to_yuv_obj, py_image_binary_to_yuv);
 
 mp_obj_t py_image_grayscale_to_binary(mp_obj_t arg) {
     uint8_t g = mp_obj_get_int(arg) & 255;
-    return mp_obj_new_int(COLOR_GRAYSCALE_TO_BINARY(g));
+    esp_vision_libs_color_value_t source = {ESP_VISION_LIBS_COLOR_GRAY, {(uint8_t)g, 0, 0}}, result;
+    py_libs_check(esp_vision_libs_color_convert(&source, ESP_VISION_LIBS_COLOR_BINARY, &result));
+    return mp_obj_new_int(result.channels[0]);
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(py_image_grayscale_to_binary_obj, py_image_grayscale_to_binary);
 
 mp_obj_t py_image_grayscale_to_rgb(mp_obj_t arg) {
     uint8_t g = mp_obj_get_int(arg) & 255;
-    uint16_t rgb565 = COLOR_GRAYSCALE_TO_RGB565(g);
-    return mp_obj_new_tuple(3, (mp_obj_t[3])
-                            {mp_obj_new_int(COLOR_RGB565_TO_R8(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_G8(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_B8(rgb565))});
+    esp_vision_libs_color_value_t source = {ESP_VISION_LIBS_COLOR_GRAY, {(uint8_t)g, 0, 0}}, result;
+    py_libs_check(esp_vision_libs_color_convert(&source, ESP_VISION_LIBS_COLOR_RGB, &result));
+    mp_obj_t tuple[3] = {mp_obj_new_int(result.channels[0]), mp_obj_new_int(result.channels[1]), mp_obj_new_int(result.channels[2])};
+    return mp_obj_new_tuple(3, tuple);
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(py_image_grayscale_to_rgb_obj, py_image_grayscale_to_rgb);
 
 mp_obj_t py_image_grayscale_to_lab(mp_obj_t arg) {
     int8_t g = mp_obj_get_int(arg) & 255;
-    uint16_t rgb565 = COLOR_GRAYSCALE_TO_RGB565(g);
-    return mp_obj_new_tuple(3, (mp_obj_t[3])
-                            {mp_obj_new_int(COLOR_RGB565_TO_L(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_A(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_B(rgb565))});
+    esp_vision_libs_color_value_t source = {ESP_VISION_LIBS_COLOR_GRAY, {(uint8_t)g, 0, 0}}, result;
+    py_libs_check(esp_vision_libs_color_convert(&source, ESP_VISION_LIBS_COLOR_LAB, &result));
+    mp_obj_t tuple[3] = {mp_obj_new_int(result.channels[0]), mp_obj_new_int(result.channels[1]), mp_obj_new_int(result.channels[2])};
+    return mp_obj_new_tuple(3, tuple);
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(py_image_grayscale_to_lab_obj, py_image_grayscale_to_lab);
 
 mp_obj_t py_image_grayscale_to_yuv(mp_obj_t arg) {
     int8_t g = mp_obj_get_int(arg) & 255;
-    uint16_t rgb565 = COLOR_GRAYSCALE_TO_RGB565(g);
-    return mp_obj_new_tuple(3, (mp_obj_t[3])
-                            {mp_obj_new_int(COLOR_RGB565_TO_Y(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_U(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_V(rgb565))});
+    esp_vision_libs_color_value_t source = {ESP_VISION_LIBS_COLOR_GRAY, {(uint8_t)g, 0, 0}}, result;
+    py_libs_check(esp_vision_libs_color_convert(&source, ESP_VISION_LIBS_COLOR_YUV, &result));
+    mp_obj_t tuple[3] = {mp_obj_new_int(result.channels[0]), mp_obj_new_int(result.channels[1]), mp_obj_new_int(result.channels[2])};
+    return mp_obj_new_tuple(3, tuple);
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(py_image_grayscale_to_yuv_obj, py_image_grayscale_to_yuv);
 
@@ -6794,8 +6722,9 @@ mp_obj_t py_image_rgb_to_binary(size_t n_args, const mp_obj_t *args, mp_map_t *k
     uint8_t r = mp_obj_get_int(arg_vec[0]) & 255;
     uint8_t g = mp_obj_get_int(arg_vec[1]) & 255;
     uint8_t b = mp_obj_get_int(arg_vec[2]) & 255;
-    uint16_t rgb565 = COLOR_R8_G8_B8_TO_RGB565(r, g, b);
-    return mp_obj_new_int(COLOR_RGB565_TO_BINARY(rgb565));
+    esp_vision_libs_color_value_t source = {ESP_VISION_LIBS_COLOR_RGB, {r, g, b}}, result;
+    py_libs_check(esp_vision_libs_color_convert(&source, ESP_VISION_LIBS_COLOR_BINARY, &result));
+    return mp_obj_new_int(result.channels[0]);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_rgb_to_binary_obj, 1, py_image_rgb_to_binary);
 
@@ -6805,8 +6734,9 @@ mp_obj_t py_image_rgb_to_grayscale(size_t n_args, const mp_obj_t *args, mp_map_t
     uint8_t r = mp_obj_get_int(arg_vec[0]) & 255;
     uint8_t g = mp_obj_get_int(arg_vec[1]) & 255;
     uint8_t b = mp_obj_get_int(arg_vec[2]) & 255;
-    uint16_t rgb565 = COLOR_R8_G8_B8_TO_RGB565(r, g, b);
-    return mp_obj_new_int(COLOR_RGB565_TO_GRAYSCALE(rgb565));
+    esp_vision_libs_color_value_t source = {ESP_VISION_LIBS_COLOR_RGB, {r, g, b}}, result;
+    py_libs_check(esp_vision_libs_color_convert(&source, ESP_VISION_LIBS_COLOR_GRAY, &result));
+    return mp_obj_new_int(result.channels[0]);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_rgb_to_grayscale_obj, 1, py_image_rgb_to_grayscale);
 
@@ -6816,11 +6746,10 @@ mp_obj_t py_image_rgb_to_lab(size_t n_args, const mp_obj_t *args, mp_map_t *kw_a
     uint8_t r = mp_obj_get_int(arg_vec[0]) & 255;
     uint8_t g = mp_obj_get_int(arg_vec[1]) & 255;
     uint8_t b = mp_obj_get_int(arg_vec[2]) & 255;
-    uint16_t rgb565 = COLOR_R8_G8_B8_TO_RGB565(r, g, b);
-    return mp_obj_new_tuple(3, (mp_obj_t[3])
-                            {mp_obj_new_int(COLOR_RGB565_TO_L(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_A(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_B(rgb565))});
+    esp_vision_libs_color_value_t source = {ESP_VISION_LIBS_COLOR_RGB, {r, g, b}}, result;
+    py_libs_check(esp_vision_libs_color_convert(&source, ESP_VISION_LIBS_COLOR_LAB, &result));
+    mp_obj_t tuple[3] = {mp_obj_new_int(result.channels[0]), mp_obj_new_int(result.channels[1]), mp_obj_new_int(result.channels[2])};
+    return mp_obj_new_tuple(3, tuple);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_rgb_to_lab_obj, 1, py_image_rgb_to_lab);
 
@@ -6830,11 +6759,10 @@ mp_obj_t py_image_rgb_to_yuv(size_t n_args, const mp_obj_t *args, mp_map_t *kw_a
     uint8_t r = mp_obj_get_int(arg_vec[0]) & 255;
     uint8_t g = mp_obj_get_int(arg_vec[1]) & 255;
     uint8_t b = mp_obj_get_int(arg_vec[2]) & 255;
-    uint16_t rgb565 = COLOR_R8_G8_B8_TO_RGB565(r, g, b);
-    return mp_obj_new_tuple(3, (mp_obj_t[3])
-                            {mp_obj_new_int(COLOR_RGB565_TO_Y(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_U(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_V(rgb565))});
+    esp_vision_libs_color_value_t source = {ESP_VISION_LIBS_COLOR_RGB, {r, g, b}}, result;
+    py_libs_check(esp_vision_libs_color_convert(&source, ESP_VISION_LIBS_COLOR_YUV, &result));
+    mp_obj_t tuple[3] = {mp_obj_new_int(result.channels[0]), mp_obj_new_int(result.channels[1]), mp_obj_new_int(result.channels[2])};
+    return mp_obj_new_tuple(3, tuple);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_rgb_to_yuv_obj, 1, py_image_rgb_to_yuv);
 
@@ -6844,8 +6772,9 @@ mp_obj_t py_image_lab_to_binary(size_t n_args, const mp_obj_t *args, mp_map_t *k
     int8_t l = (mp_obj_get_int(arg_vec[0]) & 255) % 100;
     int8_t a = mp_obj_get_int(arg_vec[1]) & 255;
     int8_t b = mp_obj_get_int(arg_vec[2]) & 255;
-    uint16_t rgb565 = COLOR_LAB_TO_RGB565(l, a, b);
-    return mp_obj_new_int(COLOR_RGB565_TO_BINARY(rgb565));
+    esp_vision_libs_color_value_t source = {ESP_VISION_LIBS_COLOR_LAB, {l, a, b}}, result;
+    py_libs_check(esp_vision_libs_color_convert(&source, ESP_VISION_LIBS_COLOR_BINARY, &result));
+    return mp_obj_new_int(result.channels[0]);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_lab_to_binary_obj, 1, py_image_lab_to_binary);
 
@@ -6855,8 +6784,9 @@ mp_obj_t py_image_lab_to_grayscale(size_t n_args, const mp_obj_t *args, mp_map_t
     int8_t l = (mp_obj_get_int(arg_vec[0]) & 255) % 100;
     int8_t a = mp_obj_get_int(arg_vec[1]) & 255;
     int8_t b = mp_obj_get_int(arg_vec[2]) & 255;
-    uint16_t rgb565 = COLOR_LAB_TO_RGB565(l, a, b);
-    return mp_obj_new_int(COLOR_RGB565_TO_GRAYSCALE(rgb565));
+    esp_vision_libs_color_value_t source = {ESP_VISION_LIBS_COLOR_LAB, {l, a, b}}, result;
+    py_libs_check(esp_vision_libs_color_convert(&source, ESP_VISION_LIBS_COLOR_GRAY, &result));
+    return mp_obj_new_int(result.channels[0]);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_lab_to_grayscale_obj, 1, py_image_lab_to_grayscale);
 
@@ -6866,11 +6796,10 @@ mp_obj_t py_image_lab_to_rgb(size_t n_args, const mp_obj_t *args, mp_map_t *kw_a
     int8_t l = (mp_obj_get_int(arg_vec[0]) & 255) % 100;
     int8_t a = mp_obj_get_int(arg_vec[1]) & 255;
     int8_t b = mp_obj_get_int(arg_vec[2]) & 255;
-    uint16_t rgb565 = COLOR_LAB_TO_RGB565(l, a, b);
-    return mp_obj_new_tuple(3, (mp_obj_t[3])
-                            {mp_obj_new_int(COLOR_RGB565_TO_R8(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_G8(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_B8(rgb565))});
+    esp_vision_libs_color_value_t source = {ESP_VISION_LIBS_COLOR_LAB, {l, a, b}}, result;
+    py_libs_check(esp_vision_libs_color_convert(&source, ESP_VISION_LIBS_COLOR_RGB, &result));
+    mp_obj_t tuple[3] = {mp_obj_new_int(result.channels[0]), mp_obj_new_int(result.channels[1]), mp_obj_new_int(result.channels[2])};
+    return mp_obj_new_tuple(3, tuple);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_lab_to_rgb_obj, 1, py_image_lab_to_rgb);
 
@@ -6880,11 +6809,10 @@ mp_obj_t py_image_lab_to_yuv(size_t n_args, const mp_obj_t *args, mp_map_t *kw_a
     int8_t l = (mp_obj_get_int(arg_vec[0]) & 255) % 100;
     int8_t a = mp_obj_get_int(arg_vec[1]) & 255;
     int8_t b = mp_obj_get_int(arg_vec[2]) & 255;
-    uint16_t rgb565 = COLOR_LAB_TO_RGB565(l, a, b);
-    return mp_obj_new_tuple(3, (mp_obj_t[3])
-                            {mp_obj_new_int(COLOR_RGB565_TO_Y(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_U(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_V(rgb565))});
+    esp_vision_libs_color_value_t source = {ESP_VISION_LIBS_COLOR_LAB, {l, a, b}}, result;
+    py_libs_check(esp_vision_libs_color_convert(&source, ESP_VISION_LIBS_COLOR_YUV, &result));
+    mp_obj_t tuple[3] = {mp_obj_new_int(result.channels[0]), mp_obj_new_int(result.channels[1]), mp_obj_new_int(result.channels[2])};
+    return mp_obj_new_tuple(3, tuple);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_lab_to_yuv_obj, 1, py_image_lab_to_yuv);
 
@@ -6894,8 +6822,9 @@ mp_obj_t py_image_yuv_to_binary(size_t n_args, const mp_obj_t *args, mp_map_t *k
     int8_t y = mp_obj_get_int(arg_vec[0]) & 255;
     int8_t u = mp_obj_get_int(arg_vec[1]) & 255;
     int8_t v = mp_obj_get_int(arg_vec[2]) & 255;
-    uint16_t rgb565 = COLOR_YUV_TO_RGB565(y, u, v);
-    return mp_obj_new_int(COLOR_RGB565_TO_BINARY(rgb565));
+    esp_vision_libs_color_value_t source = {ESP_VISION_LIBS_COLOR_YUV, {(uint8_t)(y + 128), u, v}}, result;
+    py_libs_check(esp_vision_libs_color_convert(&source, ESP_VISION_LIBS_COLOR_BINARY, &result));
+    return mp_obj_new_int(result.channels[0]);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_yuv_to_binary_obj, 1, py_image_yuv_to_binary);
 
@@ -6905,8 +6834,9 @@ mp_obj_t py_image_yuv_to_grayscale(size_t n_args, const mp_obj_t *args, mp_map_t
     int8_t y = mp_obj_get_int(arg_vec[0]) & 255;
     int8_t u = mp_obj_get_int(arg_vec[1]) & 255;
     int8_t v = mp_obj_get_int(arg_vec[2]) & 255;
-    uint16_t rgb565 = COLOR_YUV_TO_RGB565(y, u, v);
-    return mp_obj_new_int(COLOR_RGB565_TO_GRAYSCALE(rgb565));
+    esp_vision_libs_color_value_t source = {ESP_VISION_LIBS_COLOR_YUV, {(uint8_t)(y + 128), u, v}}, result;
+    py_libs_check(esp_vision_libs_color_convert(&source, ESP_VISION_LIBS_COLOR_GRAY, &result));
+    return mp_obj_new_int(result.channels[0]);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_yuv_to_grayscale_obj, 1, py_image_yuv_to_grayscale);
 
@@ -6916,11 +6846,10 @@ mp_obj_t py_image_yuv_to_rgb(size_t n_args, const mp_obj_t *args, mp_map_t *kw_a
     int8_t y = mp_obj_get_int(arg_vec[0]) & 255;
     int8_t u = mp_obj_get_int(arg_vec[1]) & 255;
     int8_t v = mp_obj_get_int(arg_vec[2]) & 255;
-    uint16_t rgb565 = COLOR_YUV_TO_RGB565(y, u, v);
-    return mp_obj_new_tuple(3, (mp_obj_t[3])
-                            {mp_obj_new_int(COLOR_RGB565_TO_R8(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_G8(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_B8(rgb565))});
+    esp_vision_libs_color_value_t source = {ESP_VISION_LIBS_COLOR_YUV, {(uint8_t)(y + 128), u, v}}, result;
+    py_libs_check(esp_vision_libs_color_convert(&source, ESP_VISION_LIBS_COLOR_RGB, &result));
+    mp_obj_t tuple[3] = {mp_obj_new_int(result.channels[0]), mp_obj_new_int(result.channels[1]), mp_obj_new_int(result.channels[2])};
+    return mp_obj_new_tuple(3, tuple);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_yuv_to_rgb_obj, 1, py_image_yuv_to_rgb);
 
@@ -6930,11 +6859,10 @@ mp_obj_t py_image_yuv_to_lab(size_t n_args, const mp_obj_t *args, mp_map_t *kw_a
     int8_t y = mp_obj_get_int(arg_vec[0]) & 255;
     int8_t u = mp_obj_get_int(arg_vec[1]) & 255;
     int8_t v = mp_obj_get_int(arg_vec[2]) & 255;
-    uint16_t rgb565 = COLOR_YUV_TO_RGB565(y, u, v);
-    return mp_obj_new_tuple(3, (mp_obj_t[3])
-                            {mp_obj_new_int(COLOR_RGB565_TO_L(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_A(rgb565)),
-                             mp_obj_new_int(COLOR_RGB565_TO_B(rgb565))});
+    esp_vision_libs_color_value_t source = {ESP_VISION_LIBS_COLOR_YUV, {(uint8_t)(y + 128), u, v}}, result;
+    py_libs_check(esp_vision_libs_color_convert(&source, ESP_VISION_LIBS_COLOR_LAB, &result));
+    mp_obj_t tuple[3] = {mp_obj_new_int(result.channels[0]), mp_obj_new_int(result.channels[1]), mp_obj_new_int(result.channels[2])};
+    return mp_obj_new_tuple(3, tuple);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_yuv_to_lab_obj, 1, py_image_yuv_to_lab);
 
@@ -6945,6 +6873,7 @@ mp_obj_t py_image(int w, int h, pixformat_t pixfmt, uint32_t size, void *pixels)
     o->_cobj.h = h;
     o->_cobj.size = size;
     o->_cobj.pixfmt = pixfmt;
+    o->_cobj._raw = NULL;
     o->_cobj.pixels = pixels;
     o->_backing = mp_const_none;
     return o;
@@ -7003,7 +6932,7 @@ static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_load_cascade_obj, 1, py_image_load_ca
 #endif // IMLIB_ENABLE_FEATURES
 
 #if defined(IMLIB_ENABLE_DESCRIPTOR)
-#if defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+#if ESP_VISION_PY_IMAGE_FILE_IO
 mp_obj_t py_image_load_descriptor(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args) {
     file_t fp;
 
@@ -7110,7 +7039,7 @@ mp_obj_t py_image_save_descriptor(size_t n_args, const mp_obj_t *args, mp_map_t 
     return mp_const_true;
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_save_descriptor_obj, 2, py_image_save_descriptor);
-#endif //IMLIB_ENABLE_IMAGE_FILE_IO
+#endif //ESP_VISION_PY_IMAGE_FILE_IO
 
 static mp_obj_t py_image_match_descriptor(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args) {
     mp_obj_t match_obj = mp_const_none;
@@ -7196,7 +7125,7 @@ static mp_obj_t py_image_match_descriptor(size_t n_args, const mp_obj_t *args, m
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_match_descriptor_obj, 2, py_image_match_descriptor);
 #endif //IMLIB_ENABLE_DESCRIPTOR
 
-#if defined(IMLIB_ENABLE_FIND_KEYPOINTS) && defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+#if defined(IMLIB_ENABLE_FIND_KEYPOINTS) && ESP_VISION_PY_IMAGE_FILE_IO
 int py_image_descriptor_from_roi(image_t *img, const char *path, rectangle_t *roi) {
     file_t fp;
     array_t *kpts = orb_find_keypoints(img, false, 20, 1.5f, 100, CORNER_AGAST, roi);
@@ -7207,7 +7136,7 @@ int py_image_descriptor_from_roi(image_t *img, const char *path, rectangle_t *ro
     }
     return 0;
 }
-#endif // IMLIB_ENABLE_KEYPOINTS && IMLIB_ENABLE_IMAGE_FILE_IO
+#endif // IMLIB_ENABLE_KEYPOINTS && ESP_VISION_PY_IMAGE_FILE_IO
 
 static const mp_rom_map_elem_t globals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR___name__),            MP_OBJ_NEW_QSTR(MP_QSTR_image)},
@@ -7248,7 +7177,7 @@ static const mp_rom_map_elem_t globals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR_JPEG_SUBSAMPLING_444), MP_ROM_INT(JPEG_SUBSAMPLING_444)},
     {MP_ROM_QSTR(MP_QSTR_JPEG_SUBSAMPLING_422), MP_ROM_INT(JPEG_SUBSAMPLING_422)},
     {MP_ROM_QSTR(MP_QSTR_JPEG_SUBSAMPLING_420), MP_ROM_INT(JPEG_SUBSAMPLING_420)},
-    #ifdef IMLIB_FIND_TEMPLATE
+    #if ESP_VISION_LIBS_HAS_FEATURES
     {MP_ROM_QSTR(MP_QSTR_SEARCH_EX),           MP_ROM_INT(SEARCH_EX)},
     {MP_ROM_QSTR(MP_QSTR_SEARCH_DS),           MP_ROM_INT(SEARCH_DS)},
     #endif
@@ -7256,27 +7185,14 @@ static const mp_rom_map_elem_t globals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR_EDGE_SIMPLE),         MP_ROM_INT(EDGE_SIMPLE)},
     {MP_ROM_QSTR(MP_QSTR_CORNER_FAST),         MP_ROM_INT(CORNER_FAST)},
     {MP_ROM_QSTR(MP_QSTR_CORNER_AGAST),        MP_ROM_INT(CORNER_AGAST)},
-    #ifdef IMLIB_ENABLE_APRILTAGS
-    #ifdef IMLIB_ENABLE_APRILTAGS_TAG16H5
-    {MP_ROM_QSTR(MP_QSTR_TAG16H5),             MP_ROM_INT(TAG16H5)},
+    #if ESP_VISION_LIBS_HAS_FEATURES
+    {MP_ROM_QSTR(MP_QSTR_TAG16H5),             MP_ROM_INT(ESP_VISION_LIBS_TAG16H5)},
+    {MP_ROM_QSTR(MP_QSTR_TAG25H7),             MP_ROM_INT(ESP_VISION_LIBS_TAG25H7)},
+    {MP_ROM_QSTR(MP_QSTR_TAG25H9),             MP_ROM_INT(ESP_VISION_LIBS_TAG25H9)},
+    {MP_ROM_QSTR(MP_QSTR_TAG36H10),            MP_ROM_INT(ESP_VISION_LIBS_TAG36H10)},
+    {MP_ROM_QSTR(MP_QSTR_TAG36H11),            MP_ROM_INT(ESP_VISION_LIBS_TAG36H11)},
     #endif
-    #ifdef IMLIB_ENABLE_APRILTAGS_TAG25H7
-    {MP_ROM_QSTR(MP_QSTR_TAG25H7),             MP_ROM_INT(TAG25H7)},
-    #endif
-    #ifdef IMLIB_ENABLE_APRILTAGS_TAG25H9
-    {MP_ROM_QSTR(MP_QSTR_TAG25H9),             MP_ROM_INT(TAG25H9)},
-    #endif
-    #ifdef IMLIB_ENABLE_APRILTAGS_TAG36H10
-    {MP_ROM_QSTR(MP_QSTR_TAG36H10),            MP_ROM_INT(TAG36H10)},
-    #endif
-    #ifdef IMLIB_ENABLE_APRILTAGS_TAG36H11
-    {MP_ROM_QSTR(MP_QSTR_TAG36H11),            MP_ROM_INT(TAG36H11)},
-    #endif
-    #ifdef IMLIB_ENABLE_APRILTAGS_TAG36ARTOOLKIT
-    {MP_ROM_QSTR(MP_QSTR_ARTOOLKIT),           MP_ROM_INT(ARTOOLKIT)},
-    #endif
-    #endif
-    #if defined(IMLIB_ENABLE_BARCODES) || defined(ESP_VISION_ENABLE_ZXING_1D)
+    #if ESP_VISION_LIBS_HAS_BARCODE
     {MP_ROM_QSTR(MP_QSTR_EAN2),                MP_ROM_INT(BARCODE_EAN2)},
     {MP_ROM_QSTR(MP_QSTR_EAN5),                MP_ROM_INT(BARCODE_EAN5)},
     {MP_ROM_QSTR(MP_QSTR_EAN8),                MP_ROM_INT(BARCODE_EAN8)},
@@ -7295,7 +7211,7 @@ static const mp_rom_map_elem_t globals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR_CODE128),             MP_ROM_INT(BARCODE_CODE128)},
     #endif
     {MP_ROM_QSTR(MP_QSTR_Image),               MP_ROM_PTR(&py_image_type)},
-    #if defined(IMLIB_ENABLE_IMAGE_IO)
+    #if ESP_VISION_PY_IMAGEIO
     {MP_ROM_QSTR(MP_QSTR_ImageIO),             MP_ROM_PTR(&py_imageio_type) },
     #else
     {MP_ROM_QSTR(MP_QSTR_ImageIO),             MP_ROM_PTR(&py_func_unavailable_obj)},
@@ -7323,13 +7239,13 @@ static const mp_rom_map_elem_t globals_dict_table[] = {
     #ifdef IMLIB_ENABLE_FEATURES
     {MP_ROM_QSTR(MP_QSTR_HaarCascade),         MP_ROM_PTR(&py_image_load_cascade_obj)},
     #endif
-    #if defined(IMLIB_ENABLE_DESCRIPTOR) && defined(IMLIB_ENABLE_IMAGE_FILE_IO)
+    #if defined(IMLIB_ENABLE_DESCRIPTOR) && ESP_VISION_PY_IMAGE_FILE_IO
     {MP_ROM_QSTR(MP_QSTR_load_descriptor),     MP_ROM_PTR(&py_image_load_descriptor_obj)},
     {MP_ROM_QSTR(MP_QSTR_save_descriptor),     MP_ROM_PTR(&py_image_save_descriptor_obj)},
     #else
     {MP_ROM_QSTR(MP_QSTR_load_descriptor),     MP_ROM_PTR(&py_func_unavailable_obj)},
     {MP_ROM_QSTR(MP_QSTR_save_descriptor),     MP_ROM_PTR(&py_func_unavailable_obj)},
-    #endif //IMLIB_ENABLE_DESCRIPTOR && IMLIB_ENABLE_IMAGE_FILE_IO
+    #endif //IMLIB_ENABLE_DESCRIPTOR && ESP_VISION_PY_IMAGE_FILE_IO
     #if defined(IMLIB_ENABLE_DESCRIPTOR)
     {MP_ROM_QSTR(MP_QSTR_match_descriptor),    MP_ROM_PTR(&py_image_match_descriptor_obj)}
     #else

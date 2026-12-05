@@ -1,0 +1,8 @@
+# ESP-VISION firmware consumes the public synchronous image/codec ABI.
+# Shared image/tasks and inference backends used by the Python firmware.
+CONFIG_ESP_VISION_LIBS_IMAGE=y
+CONFIG_ESP_VISION_LIBS_CODEC=y
+CONFIG_ESP_VISION_LIBS_FEATURES=y
+CONFIG_ESP_VISION_LIBS_TFLITE=y
+CONFIG_ESP_VISION_LIBS_ESPDL=y
+CONFIG_ESP_VISION_LIBS_TRACKING=y

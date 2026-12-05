@@ -6,7 +6,7 @@ exclude: |
   (?x)^(
     build/|
     dist/|
-    components/imlib/|
+    modules/image_compat/|
     components/esp_vision_libs/src/backends/imlib/third_party/|
     components/esp_vision_libs/src/backends/esp_dl/third_party/|
     components/esp_vision_libs/src/backends/zxing/third_party/|
@@ -17,10 +17,15 @@ exclude: |
     overlay/micropython/|
     tools/tests/tinyusb_video_stubs/upstream_transfer\.c$|
     tools/tests/fixtures/ov2710/upstream\.c$|
+    tools/tests/fixtures/openmv_io_reference/|
     boards/[^/]+/port/|
     modules/py_assert\.h$|
     modules/py_helper\.[ch]$|
     modules/py_image\.[ch]$|
+    modules/py_image_storage\.c$|
+    modules/py_image_list\.c$|
+    modules/py_image_file\.c$|
+    modules/py_image_alloc\.c$|
     modules/py_imageio\.[ch]$
   )
 

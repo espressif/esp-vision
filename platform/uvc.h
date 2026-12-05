@@ -10,7 +10,7 @@
 #include <stdint.h>
 #include "esp_err.h"
 
-typedef struct image image_t;
+#include "image_source.h"
 
 typedef struct {
     uint16_t width;
@@ -33,4 +33,4 @@ void esp_vision_uvc_bind_preview(bool enabled);
 uint32_t esp_vision_uvc_preview_epoch(void);
 // The bound preview can wait briefly to replace its in-flight output frame.
 esp_err_t esp_vision_uvc_publish(uint32_t epoch, const uint8_t *jpeg, size_t size, bool *accepted);
-esp_err_t esp_vision_uvc_write(const image_t *img, bool detach_preview, bool *accepted);
+esp_err_t esp_vision_uvc_write(const esp_vision_image_source_t *source, bool detach_preview, bool *accepted);

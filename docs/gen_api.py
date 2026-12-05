@@ -154,8 +154,10 @@ def _emit_block(lines_out: List[str], directive: str, signatures: List[str],
 
 def _wrap_only(lines: List[str], targets: Optional[Tuple[str, ...]],
                indent: str = '') -> List[str]:
-    if not targets:
+    if targets is None:
         return lines
+    if not targets:
+        return []
     out = ['{}.. only:: {}'.format(indent, only_expression(targets)), '']
     out.extend(indent + '   ' + line if line else '' for line in lines)
     out.append('')

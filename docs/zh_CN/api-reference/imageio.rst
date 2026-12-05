@@ -54,7 +54,7 @@ image.ImageIO -- 图像流
    print("buffer bytes:", stream.buffer_size())
    stream.close()
 
-内存流不产生存储 I/O，适合保存短时间图像历史或实现帧差处理，但创建流时会在 RAM 或 PSRAM 中一次性分配全部容量。
+内存流不产生存储 I/O，适合保存短时间图像历史或实现帧差处理，但创建流时会在 RAM 或 PSRAM 中一次性分配全部容量。写入会将帧复制到流拥有的槽位。读取会返回持有独立像素的 Image，使用 ``copy_to_fb=True`` 时则写入帧缓冲。读取尚未写入的槽位会抛出 ``EOFError``\ 。
 
 .. seealso::
 

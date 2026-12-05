@@ -290,7 +290,7 @@ def build_website(cfg: dict, images: dict, tag: str) -> dict:
             "micropython": list(info["port_features"]),
             "vision": [
                 VISION_TOKEN.get(label, _slugify(label))
-                for label in info["imlib_features"]
+                for label in info["vision_features"]
             ],
             "flashable": flashable,
         }

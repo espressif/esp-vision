@@ -34,10 +34,10 @@ class RepositoryHygieneTests(unittest.TestCase):
             capture_output=True, text=True,
         )
 
-    def stage(self, path):
+    def stage(self, path, contents='fixture\n'):
         file = self.repo / path
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text('fixture\n', encoding='utf-8')
+        file.write_text(contents, encoding='utf-8')
         self.git('add', '-f', '--', path)
 
     def check(self):
@@ -112,6 +112,21 @@ class RepositoryHygieneTests(unittest.TestCase):
         self.env['GIT_CEILING_DIRECTORIES'] = str(self.repo.parent)
         shutil.rmtree(self.repo / '.git')
         self.assertEqual(self.check().returncode, 2)
+
+    def test_python_image_compat_headers_stay_inside_bindings(self):
+        self.stage('modules/example.c', '#include "esp_vision_image_compat.h"\n')
+        self.stage('components/esp_vision_runtime/example.c', '#include <esp_vision_libs.h>\n')
+        self.assertEqual(self.check().returncode, 0)
+        self.stage('platform/example.c', '#include "py_image_view.h"\n')
+        self.stage('boards/board/camera.c', '#include "esp_vision_image_compat.h"\n')
+        self.stage('components/esp_vision_libs/private.h', '# include "../platform/esp_vision_image_compat.h"\n')
+        self.stage('components/esp_vision_runtime/example.c', '#include <esp_vision_image.h>\n')
+        result = self.check()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('platform/example.c:1:', result.stderr)
+        self.assertIn('boards/board/camera.c:1:', result.stderr)
+        self.assertIn('components/esp_vision_libs/private.h:1:', result.stderr)
+        self.assertIn('components/esp_vision_runtime/example.c:1:', result.stderr)
 
 
 if __name__ == '__main__':

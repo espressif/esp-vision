@@ -99,12 +99,36 @@ USB Serial/JTAG 压力测试
 
 在接有该接口的 target runner 上，可将相同测试名、明确的端口和角色、候选构建和 ``--verify-flash`` 一起传给 ``tools/ci/flash_and_test.py`` 生成 JUnit 回执。即使使用 ``--checks all``，这两项仍需显式选择。
 
+Mosaico 媒体压力与固定回放
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+使用运行普通 factory 布局候选 app 的 ESP32-S31 Mosaico。将板卡直连 Linux 主机的 USB 根端口，独占 CDC 和 UVC 设备，主机需安装 FFmpeg。提供候选 app、CI 构建身份和板载 ESPDet 人脸模型的 SHA-256。测试核对运行 app 和模型，抓取 480×480 LCD 后重载模型，同时执行 180 秒 240×320 UVC 解码和控制 RPC。按提示依次触碰并松开实体屏幕的四角。
+
+.. code-block:: console
+
+   node host/device-core/tests/mosaico-pressure.mjs --port "$CDC_PORT" --video "$UVC_PORT" \
+       --app "$APP_BIN" --artifact "$BUILD_IDENTITY" --model-device-path "$MODEL_PATH" \
+       --model-sha256 "$MODEL_SHA256" --output "$ESP_VISION_WORK_DIR/mosaico-media"
+
+DVP 测试在分配 4 MiB 前、持有期间和释放后分别采集 36 帧。要求相机驱动记录两块及一块捕获缓冲的重试，释放压力后的采集时间不超过基线的 1.33 倍。按板保留内存与采集回执。历史压力夹具使用 SC101IOT。
+
+固定回放需要外部归档的 s31-ab 目录和板上的对应 Mikan 固定资产。将新测结果写入新的输出目录。验证固件、模型和回放输入指纹，并比较 140 个绘制记录、72 个眼区裁剪、两阶段 PFLD 张量和 44 个边界视图。三个模式的耗时和内存数据单独记录。资产缺失时保持待验。省略采集参数可离线核对已有 CLI 回执。
+
+.. code-block:: console
+
+   python tools/ci/verify_mosaico_replay.py --record --device-cli "$ESP_VISION_DEVICE_CLI" \
+       --port "$CDC_PORT" --app "$APP_BIN" --artifact "$BUILD_IDENTITY" \
+       --source-sha "$SOURCE_SHA" --app-sha256 "$APP_SHA256" \
+       --reference-root "$REPLAY_REFERENCE" --run "$ESP_VISION_WORK_DIR/mosaico-replay"
+
 CI target test 契约
 ~~~~~~~~~~~~~~~~~~~
 
 CI 硬件门禁使用 ESP-IDF v5.5.6，在 P4 Function EV Board 上执行显式选定的 18 项运行时检查，包括 ``espdl_inference``。两项 ISP 检查保留为照亮的静止目标上的单独人工验收；新增注册检查不会静默扩大无人值守 CI 套件。CI 同时保存摄像头 JPEG 与 LCD 测试图案 JPEG，并将截图尺寸与活动显示对象核对。所有选中项必须通过（``--require-all``），不支持能力的 SKIP 也会使该板卡门禁失败。摄像头模式循环仅容忍明确的不支持错误；内存分配失败、超时及非预期的模式切换错误都会使检查失败。这只验证所选开发板与 IDF 组合，不代表编译矩阵中的其它板卡。驱动会将 ``--expect-board`` 和下载构建的 ``project_description.json`` 中的精确 ``project_version`` 同时传给启动探测与完整套件，在执行 Python、摄像头和显示检查前拒绝错误板型或旧固件。
 
 通过 CI 验证单块开发板时，将 ``ESP_VISION_TEST_BOARD`` 和 ``ESP_VISION_TEST_IDF_IMAGE`` 设为固件矩阵中的准确组合，并显式设置 ``ESP_VISION_TEST_HARDWARE=1``。P4 Function EV Board 使用 ``ESP32_P4X_FUNCTION_EV_BOARD`` 和 ``v5.5.6``。此时只选择匹配的固件和硬件任务；未启用硬件开关的定向任务仅构建固件。``ESP_VISION_DEVICE_CORE_ONLY=1`` 仍禁用所有固件和硬件任务。
+
+只构建全部支持板卡而不运行远端硬件任务时，设置 ``ESP_VISION_BUILD_FIRMWARE=1`` 并显式设置 ``ESP_VISION_TEST_HARDWARE=0``，不设置板卡/IDF 过滤项。这不提供硬件验收证据，也不放宽发布所需的 Target 任务门禁。不设置硬件变量时保留现有流水线选择行为。
 
 运行时辅助脚本通过有界的 ``python.execute()`` 调用装载到独立 RAM 命名空间。每条编码后命令都满足固件声明的 ``replInputMax`` （最多 511 字节）；更长的请求会触发 Device Core 的临时文件执行路径。成功、失败或取消后都会释放辅助命名空间和 LCD 资源，因此内存、摄像头和显示检查不依赖可写文件系统。
 

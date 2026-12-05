@@ -19,3 +19,22 @@ test('API aliases remain available and link to the canonical documentation', () 
   assert.equal(result.matches[0].available, true);
   assert.equal(result.matches[0].canonicalUrl, 'https://example.invalid/api-reference/display.html#display.ESP32Display');
 });
+
+test('barcode capabilities reflect the selected board when the snapshot has board data', () => {
+  const boards = ['ESP32_P4X_EYE', 'ESP32_P4X_FUNCTION_EV_BOARD', 'ESP32_P4X_VISION'];
+  const current = new Pack({
+    capabilities: [{
+      target: 'esp32p4', boards, modules: ['image'],
+      features: { barcode: true, barcodeBoards: boards.slice(0, 2) },
+    }],
+  });
+  assert.equal(current.getCapabilities('p4').features.barcode, true);
+  assert.equal(current.getCapabilities('ESP32_P4X_EYE').features.barcode, true);
+  assert.equal(current.getCapabilities('ESP32_P4X_FUNCTION_EV_BOARD').features.barcode, true);
+  assert.equal(current.getCapabilities('ESP32_P4X_VISION').features.barcode, false);
+
+  const historical = new Pack({
+    capabilities: [{ target: 'esp32p4', boards, modules: ['image'], features: { barcode: true } }],
+  });
+  assert.deepEqual(historical.getCapabilities('ESP32_P4X_VISION').features, { barcode: true });
+});

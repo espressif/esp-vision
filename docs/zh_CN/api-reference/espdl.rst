@@ -10,6 +10,8 @@ espdl -- 模型推理
 
 ``espdl.NanoTrack`` 运行 NanoTrack V2 全 INT8 模型。将 ``models/nanotrack_v2/`` 中的三个 ``.espdl`` 文件复制到设备的 ``/sdcard/nanotrack_v2/`` 即可，本地量化实验保存在被忽略的 ``build/experiments/nanotrack-v2``，不包含在全新检出的仓库中。P4/S31 使用 ESP32-P4 导出物；本封装不接受混合 INT16 实验模型。S3 需要面向 S3 重新量化并单独验证。
 
+原生实现与同步 Libs API 共用。构造时通过 MicroPython VFS 读取 search/head 资产，保留其不可变字节到 ``deinit()`` 或对象回收；模板路径作为 Python 对象保留。每次 ``init()`` 才通过 VFS 读取模板资产，把字节传给同步 Libs 初始化入口，并在成功或失败时释放模板字节。模板文件在 ``init()`` 时才必须存在，构造时不读取。``track()`` 仅保留目标特征及 search/head 模型。
+
 ``example/03-Machine-Learning/00-ESP-DL/nanotrack.py`` 默认显示中心 64x64 选框。将目标放入框内，按 BOOT 键（ESP32-P4X-EYE 和 P4 Function EV Board 均为 GPIO35）开始追踪；再次按键返回选框状态。丢失目标后保留原模板并继续局部搜索。相机图像按原尺寸显示，小屏幕只裁切中心区域，不缩放。可通过 ``BUTTON_PIN`` 和 ``BOX_SIZE`` 适配其他硬件或目标尺寸。推理在绘制标注前完成，避免图形进入模型输入。
 
 示例使用可配置的 ``MATCH_THRESHOLD = 0.95``，画面上的 ``match`` 是模型匹配分数，不是目标身份正确的概率。
@@ -96,7 +98,7 @@ PedestrianDetect
    finally:
        classifier.deinit()
 
-分类结果按照模型输出顺序返回最多 ``topk`` 个 ``(label, score)`` 元组。必要时应将文件图像转换为 RGB565，确保输入格式可被封装层接受。
+分类结果按照分数降序返回最多 ``topk`` 个 ``(label, score)`` 元组，仅包含分数严格大于配置阈值的结果。必要时应将文件图像转换为 RGB565，确保输入格式可被封装层接受。
 
 姿态估计
 --------
@@ -114,7 +116,7 @@ PedestrianDetect
    finally:
        pose.deinit()
 
-每个姿态结果包含 17 个 COCO 关键点。缺失或低置信度关键点会返回为 ``(0, 0)``，绘图或计算关节几何关系前应将其跳过。
+每个姿态结果包含 17 个 COCO 关键点。置信度低于 0.5 的关键点会返回为 ``(0, 0)``，绘图或计算关节几何关系前应将其跳过。
 
 运行时调整阈值
 --------------

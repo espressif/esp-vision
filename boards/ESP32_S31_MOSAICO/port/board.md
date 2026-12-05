@@ -4,6 +4,6 @@ The board configuration enables the ESP32-S31 target, native USB 2.0 High Speed 
 
 ## Hardware revisions
 
-The board configuration files describe the latest v1.2 hardware. Hardware v1.1 and v1.2 have identical camera and display wiring. Hardware v1.0 differs only in the LCD QSPI clock and reset pins: v1.0 uses CLK=GPIO44/RESET=GPIO42, while v1.1 and v1.2 use CLK=GPIO42/RESET=GPIO44. Camera SCCB remains SDA=GPIO0/SCL=GPIO1 and all DVP pins remain unchanged across v1.0, v1.1, and v1.2.
+The board configuration files describe the latest v1.2 hardware. Hardware v1.1 and v1.2 have identical camera and display wiring. Hardware v1.0 also swaps the LCD QSPI clock and reset pins: v1.0 uses CLK=GPIO44/RESET=GPIO42, while v1.1 and v1.2 use CLK=GPIO42/RESET=GPIO44. Camera SCCB remains SDA=GPIO0/SCL=GPIO1 and all DVP pins remain unchanged across v1.0, v1.1, and v1.2. V1.0 shares the camera bus with CST9220 touch. V1.1 and v1.2 route CST9220 to SDA=GPIO56/SCL=GPIO3.
 
 At cold boot the firmware reads the first two bytes of `BLOCK_USR_DATA` as a little-endian 16-bit hardware version. Legacy v1.0 boards have an unprogrammed all-zero block; the stored byte sequence `00 01` (`0x0100`) is also accepted as v1.0. Stored byte sequences `01 01` (`0x0101`) and `02 01` (`0x0102`) identify v1.1 and v1.2 respectively. Hardware v1.0 receives the legacy LCD pin override, while v1.1 and v1.2 use the latest board configuration directly. A read failure or any other unsupported value falls back to the shared v1.1/v1.2 pin map with a warning.

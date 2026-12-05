@@ -17,6 +17,7 @@ DOCS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = DOCS_DIR.parent
 MICROPYTHON_CMAKE = REPO_ROOT / 'micropython.cmake'
 MP_CONFIG_PORT = REPO_ROOT / 'overlay/micropython/ports/esp32/mpconfigport.h'
+LIBS_DEFAULTS = MP_CONFIG_PORT.parent / 'boards' / 'sdkconfig.esp_vision_libs'
 BOARD_ROOT = REPO_ROOT / 'boards'
 # Each board's MicroPython-port files live under boards/<BOARD>/port/ and are
 # projected onto ports/esp32/boards/<BOARD>/ at build time.
@@ -96,12 +97,30 @@ def _read_board_targets():
     return {target: tuple(names) for target, names in boards.items()}
 
 
-def _barcode_enabled(board):
-    path = BOARD_ROOT / board / 'board.cmake'
-    if not path.exists():
-        return False
-    text = path.read_text(encoding='utf-8')
-    return bool(re.search(r'set\(ESP_VISION_ENABLE_BARCODE\s+ON\)', text))
+def enabled_libs_defaults(board):
+    """Read Libs options from the board presets and the shared firmware defaults."""
+    board_dir = BOARD_ROOT / board
+    config = board_dir / 'port' / 'mpconfigboard.cmake'
+    defaults = re.search(r'^[ \t]*set\(SDKCONFIG_DEFAULTS\s+(.*?)\)', config.read_text(encoding='utf-8'),
+                         re.MULTILINE | re.DOTALL)
+    if defaults is None:
+        raise RuntimeError('Cannot find SDKCONFIG_DEFAULTS in {}'.format(config))
+
+    # idf_ext.py projects board port files and copies the Board Manager defaults
+    # over the matching board path before CMake reads it.
+    prefix = r'^[ \t]*boards/{}/(sdkconfig\.[\w.-]+)[ \t]*$'.format(re.escape(board))
+    fragments = []
+    for name in re.findall(prefix, defaults.group(1), re.MULTILINE):
+        board_manager = board_dir / 'bmgr' / name
+        if name == 'sdkconfig.defaults.board' and board_manager.is_file():
+            fragments.append(board_manager)
+        else:
+            fragments.append(board_dir / 'port' / name)
+    fragments.append(LIBS_DEFAULTS)
+    contents = '\n'.join(path.read_text(encoding='utf-8') for path in fragments)
+    pattern = r'^(?:(CONFIG_ESP_VISION_LIBS_\w+)=(y|n)|# (CONFIG_ESP_VISION_LIBS_\w+) is not set)[ \t]*$'
+    values = {key or unset: value == 'y' for key, value, unset in re.findall(pattern, contents, re.MULTILINE)}
+    return {key for key, enabled in values.items() if enabled}
 
 
 _MODULE_TARGETS = _read_module_targets()
@@ -112,7 +131,8 @@ TARGET_CAPABILITIES = {
         'modules': _MODULE_TARGETS[target],
         'boards': _BOARD_TARGETS[target],
         'barcode_boards': tuple(
-            board for board in _BOARD_TARGETS[target] if _barcode_enabled(board)
+            board for board in _BOARD_TARGETS[target]
+            if 'CONFIG_ESP_VISION_LIBS_BARCODE' in enabled_libs_defaults(board)
         ),
     }
     for target in TARGETS
@@ -124,13 +144,10 @@ for _target, _capabilities in TARGET_CAPABILITIES.items():
             'No MicroPython board maps to documentation target {!r}'.format(_target)
         )
 
-# A symbol is included in target-level documentation only when all current
-# boards for that target enable the board-level feature.
+# Describe board-dependent APIs on chips with at least one enabled board.
+# The board support table identifies which standard profiles enable them.
 _barcode_targets = tuple(
-    target for target in TARGETS
-    if TARGET_CAPABILITIES[target]['boards']
-    and (TARGET_CAPABILITIES[target]['barcode_boards']
-         == TARGET_CAPABILITIES[target]['boards'])
+    target for target in TARGETS if TARGET_CAPABILITIES[target]['barcode_boards']
 )
 
 SYMBOL_TARGETS = {

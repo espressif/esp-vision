@@ -15,6 +15,7 @@
 #include "display.h"
 #include "fb_alloc.h"
 #include "py_helper.h"
+#include "py_image_view.h"
 
 typedef struct {
     mp_obj_base_t base;
@@ -189,17 +190,20 @@ static mp_obj_t py_display_write(size_t n_args, const mp_obj_t *pos_args, mp_map
     image_t *img = py_helper_arg_to_image(args[ARG_image].u_obj, ARG_IMAGE_ANY | ARG_IMAGE_ALLOC);
     rectangle_t roi = py_helper_arg_to_roi(args[ARG_roi].u_obj, img);
 
+    const esp_vision_libs_rect_t area = {.x = roi.x, .y = roi.y, .width = roi.w, .height = roi.h};
     esp_vision_display_draw_config_t config = {
         .x = args[ARG_x].u_int,
         .y = args[ARG_y].u_int,
         .x_scale = 1.0f,
         .y_scale = 1.0f,
         .fit = args[ARG_fit].u_bool,
-        .roi = &roi,
+        .roi = &area,
     };
     py_helper_arg_to_scale(args[ARG_x_scale].u_obj, args[ARG_y_scale].u_obj, &config.x_scale, &config.y_scale);
 
-    esp_err_t ret = esp_vision_display_write(img, &config);
+    esp_vision_image_source_t source;
+    esp_err_t ret = py_image_borrow_source(img, &source) ?
+                    esp_vision_display_write(&source, &config) : ESP_ERR_NOT_SUPPORTED;
     nlr_pop_jump_callback(true);
     if (ret != ESP_OK) {
         py_display_raise_esp_err(ret);

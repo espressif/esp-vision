@@ -89,6 +89,56 @@ test('functional CLI preserves all legacy checks, validates options and honors e
   for (const args of [['--checks', 'bogus'], ['--frames', '0'], ['--framesize', 'QVGA;print(1)'], ['--quality', '101'], ['--frame-timeout', '0'], ['--display-hold', '-1']]) assert.throws(() => parseArgs(['--tcp', 'test', ...args]))
 })
 
+test('model owner check requires four warm loads and inference in the acknowledged reset epoch', async () => {
+  for (const mode of ['pass', 'stale-reset', 'partial-warm']) {
+    const device = devicePeer(), reports = []
+    let epoch = 1, resetCalls = 0, inferenceCalls = 0
+    const inspect = device.inspect.bind(device), execute = device.python.execute.bind(device.python)
+    device.inspect = async request => {
+      const result = await inspect(request)
+      result.runtime.vmEpoch = epoch
+      return result
+    }
+    device.control = async request => {
+      assert.equal(request.action, 'reset')
+      assert.equal(request.mode, 'soft')
+      resetCalls++
+      if (mode !== 'stale-reset') epoch++
+      device.fixtureChunks.clear()
+      return { acknowledged: true, vmReady: true, vmEpoch: epoch }
+    }
+    device.python.execute = async request => {
+      if (!request.source.includes("['run_check'](\"python_owner_reload\"")) return execute(request)
+      inferenceCalls++
+      const recovery = request.source.includes('afterReset')
+      assert.equal(epoch, recovery ? 2 : 1)
+      assert.match(request.source, /resident\.espdl/)
+      const data = recovery
+        ? { frames: 30, warmReopens: 0, loads: [{}] }
+        : { frames: mode === 'partial-warm' ? 90 : 120, warmReopens: 3, loads: [{}, {}, {}, {}] }
+      return { ok: true, output: '__EVDEVICECHECK__' + JSON.stringify({ name: 'python_owner_reload', status: 'PASS', data }) }
+    }
+    const options = parseArgs(['--tcp', 'test', '--checks', 'python_owner_reload', '--require-all',
+      '--model-device-path', '/models/resident.espdl', '--model-sha256', 'a'.repeat(64)])
+    const run = runDeviceChecks(device, options, { nonce: 'abc123', report: value => reports.push(value) })
+    if (mode === 'pass') {
+      await run
+      const { data } = reports.find(result => result.check === 'python_owner_reload')
+      assert.equal(data.vmEpoch, 1)
+      assert.equal(data.recovery.vmEpoch, 2)
+      assert.equal(data.recovery.modelSha256, data.modelSha256)
+      assert.equal(resetCalls, 1)
+      assert.equal(inferenceCalls, 2)
+    } else {
+      await assert.rejects(run, { code: 'DEVICE_CHECKS_FAILED' })
+      const { error } = reports.find(result => result.check === 'python_owner_reload')
+      assert.equal(error.code, mode === 'stale-reset' ? 'VM_RESET_UNCONFIRMED' : 'MODEL_RELOAD_INCOMPLETE')
+      assert.equal(resetCalls, mode === 'stale-reset' ? 1 : 0)
+      assert.equal(inferenceCalls, 1)
+    }
+  }
+})
+
 test('device check reports reject stale, duplicated and malformed markers', () => {
   const valid = '__EVDEVICECHECK__{"name":"memory","status":"PASS","data":{"heapFree":1}}'
   assert.equal(parseCheckResult(valid, 'memory').data.heapFree, 1)

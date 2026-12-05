@@ -20,6 +20,8 @@ MicroPython 移植侧
      - ``IDF_TARGET`` 配置值与 ``SDKCONFIG_DEFAULTS`` 链。
    * - ``mpconfigboard.h``
      - MicroPython 功能开关与 USB 字符串。
+   * - ``sdkconfig.<board>``
+     - ESP-IDF 板级选项，包括原生 Libs 能力差异。
    * - ``sdkconfig.board``
      - 板级 ESP-IDF Kconfig 覆盖项。
    * - ``partitions-*.csv``
@@ -39,9 +41,7 @@ ESP-VISION 侧
    * - 文件
      - 用途
    * - ``boardconfig.h``
-     - 引脚分配与板级运行时常量。
-   * - ``imlib_config.h``
-     - OpenMV ``imlib`` 功能开关。
+     - 引脚分配、运行时常量与可选的 Python 图像策略覆盖。
    * - ``manifest.py``
      - 冻结的 Python 模块。
    * - ``camera.c``
@@ -52,6 +52,8 @@ ESP-VISION 侧
      - SD 卡供电与插卡检测实现。
 
 当板目录下存在 ``camera.c``、``display.c``、``sdcard.c`` 时，``micropython.cmake`` 会 自动选用它们，并包含板卡可选的 ``board.cmake``。
+
+模板继承固件的 Libs 算法默认值，并将 Python ImageIO 和图像文件 I/O 设为 0。按板卡需要设置这两个选项。
 
 构建与烧录
 ----------

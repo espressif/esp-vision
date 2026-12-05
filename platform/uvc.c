@@ -17,12 +17,6 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#ifndef CMSIS_MCU_H
-#define CMSIS_MCU_H "cmsis_compiler.h"
-#endif
-#ifndef NO_QSTR
-#include "imlib.h"
-#endif
 #include "jpeg.h"
 #include "uvc_logo.h"
 
@@ -355,7 +349,7 @@ esp_err_t esp_vision_uvc_publish(uint32_t epoch, const uint8_t *jpeg, size_t siz
     return esp_vision_uvc_submit(epoch, jpeg, size, true, false, accepted);
 }
 
-esp_err_t esp_vision_uvc_write(const image_t *img, bool detach_preview, bool *accepted)
+esp_err_t esp_vision_uvc_write(const esp_vision_image_source_t *source, bool detach_preview, bool *accepted)
 {
     *accepted = false;
     mp_usbd_lock();
@@ -364,16 +358,15 @@ esp_err_t esp_vision_uvc_write(const image_t *img, bool detach_preview, bool *ac
     mp_usbd_unlock();
     // A JPEG input is checked for size by the cheap passthrough path even
     // when busy. Avoid running the encoder for a raw frame we cannot accept.
-    if (epoch == 0 || (application_frame_busy && img != NULL && img->pixfmt != PIXFORMAT_JPEG)) {
+    if (epoch == 0 || (application_frame_busy && source != NULL && !source->compressed)) {
         return ESP_OK;
     }
     // Encode on the VM task and copy before returning. The USB task only
     // references the independent UVC buffer or the generated logo.
-    uint8_t *jpeg = NULL;
-    size_t size = 0;
-    esp_err_t result = esp_vision_jpeg_encode(img, 50, &jpeg, &size);
+    esp_vision_libs_bytes_view_t jpeg;
+    esp_err_t result = esp_vision_jpeg_prepare(source, 50, &jpeg);
     if (result == ESP_OK) {
-        result = esp_vision_uvc_submit(epoch, jpeg, size, false, detach_preview, accepted);
+        result = esp_vision_uvc_submit(epoch, jpeg.data, jpeg.size_bytes, false, detach_preview, accepted);
     }
     return result;
 }
@@ -421,9 +414,9 @@ esp_err_t esp_vision_uvc_publish(uint32_t epoch, const uint8_t *jpeg, size_t siz
     return ESP_ERR_NOT_SUPPORTED;
 }
 
-esp_err_t esp_vision_uvc_write(const image_t *img, bool detach_preview, bool *accepted)
+esp_err_t esp_vision_uvc_write(const esp_vision_image_source_t *source, bool detach_preview, bool *accepted)
 {
-    (void)img;
+    (void)source;
     (void)detach_preview;
     *accepted = false;
     return ESP_ERR_NOT_SUPPORTED;

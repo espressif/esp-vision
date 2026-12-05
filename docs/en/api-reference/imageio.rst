@@ -54,7 +54,7 @@ Use an In-Memory Stream
    print("buffer bytes:", stream.buffer_size())
    stream.close()
 
-Memory streams avoid storage I/O and are useful for short frame histories or frame-difference workflows, but their full capacity is allocated in RAM or PSRAM when the stream is created.
+Memory streams avoid storage I/O and are useful for short frame histories or frame-difference workflows, but their full capacity is allocated in RAM or PSRAM when the stream is created. Writing copies the frame into a stream-owned slot. Reading returns pixels separately owned by the returned Image or writes into the framebuffer with ``copy_to_fb=True``. Reading an unwritten slot raises ``EOFError``.
 
 .. seealso::
 

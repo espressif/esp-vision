@@ -12,7 +12,7 @@ devices:
       - name: gpio_lcd_en
         active_level: 0
 
-  # CST9220 touch controller on the shared I2C0 bus.
+  # CST9220 on the V1.1/V1.2 onboard bus. V1.0 selects the shared bus at startup.
   - name: lcd_touch
     chip: cst9220
     type: lcd_touch
@@ -43,7 +43,7 @@ devices:
           mirror_x: false
           mirror_y: false
     peripherals:
-      - name: i2c_master
+      - name: i2c_touch
         # Board Manager uses 8-bit addresses (CST9220 7-bit address: 0x5A).
         i2c_addr: [0xB4]
 

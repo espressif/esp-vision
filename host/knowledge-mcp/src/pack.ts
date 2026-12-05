@@ -202,7 +202,13 @@ export class Pack {
     const target = normalizeTarget(name);
     if (target && this.capabilities[target]) return { type: "target", ...this.capabilities[target] };
     for (const cap of Object.values(this.capabilities)) {
-      if ((cap.boards ?? []).includes(name)) return { type: "board", board: name, ...cap };
+      if (!(cap.boards ?? []).includes(name)) continue;
+      const result = { type: "board", board: name, ...cap };
+      const barcodeBoards = cap.features?.barcodeBoards;
+      if (Array.isArray(barcodeBoards)) {
+        result.features = { ...cap.features, barcode: barcodeBoards.includes(name) };
+      }
+      return result;
     }
     return { type: "not_found", query: name, knownTargets: Object.keys(this.capabilities) };
   }

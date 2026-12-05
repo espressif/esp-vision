@@ -10,13 +10,11 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "image_source.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-typedef struct image image_t;
-typedef struct rectangle rectangle_t;
 
 typedef struct {
     int x;
@@ -24,7 +22,7 @@ typedef struct {
     float x_scale;
     float y_scale;
     bool fit;
-    const rectangle_t *roi;
+    const esp_vision_libs_rect_t *roi;
 } esp_vision_display_draw_config_t;
 
 void esp_vision_display_init0(void);
@@ -38,10 +36,10 @@ uint32_t esp_vision_display_get_height(void);
 uint32_t esp_vision_display_get_backlight(void);
 esp_err_t esp_vision_display_set_backlight(uint32_t backlight);
 esp_err_t esp_vision_display_clear(bool display_off);
-esp_err_t esp_vision_display_write(const image_t *img, const esp_vision_display_draw_config_t *config);
+esp_err_t esp_vision_display_write(const esp_vision_image_source_t *input, const esp_vision_display_draw_config_t *config);
 // Borrow the last RGB565 frame submitted to the panel. Call on the VM task;
 // the view expires on the next display write, clear or deinit. No panel readback.
-esp_err_t esp_vision_display_get_frame(image_t *frame);
+esp_err_t esp_vision_display_get_frame(esp_vision_libs_image_view_t *frame);
 
 #ifdef __cplusplus
 }

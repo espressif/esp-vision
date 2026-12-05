@@ -6,6 +6,7 @@
 
 #include "display.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "esp_heap_caps.h"
@@ -25,11 +26,9 @@
 #include "esp_log.h"
 #endif
 
-#ifndef CMSIS_MCU_H
-#define CMSIS_MCU_H "cmsis_compiler.h"
-#endif
-
-#include "imlib.h"
+#include "esp_vision_libs/image/codec.h"
+#include "esp_vision_libs/image/draw.h"
+#include "esp_log.h"
 
 #ifndef ESP_VISION_LCD_WIDTH
 #define ESP_VISION_LCD_WIDTH (0)
@@ -212,6 +211,53 @@ typedef struct {
 } esp_vision_display_context_t;
 
 static esp_vision_display_context_t s_display;
+static esp_vision_libs_context_t s_display_libs;
+static size_t s_display_workspace;
+
+static esp_err_t esp_vision_display_libs_error(esp_vision_libs_status_t status)
+{
+    switch (status) {
+    case ESP_VISION_LIBS_OK: return ESP_OK;
+    case ESP_VISION_LIBS_NO_MEMORY:
+    case ESP_VISION_LIBS_BUFFER_TOO_SMALL: return ESP_ERR_NO_MEM;
+    case ESP_VISION_LIBS_INVALID_ARGUMENT: return ESP_ERR_INVALID_ARG;
+    case ESP_VISION_LIBS_UNSUPPORTED: return ESP_ERR_NOT_SUPPORTED;
+    case ESP_VISION_LIBS_BUSY: return ESP_ERR_INVALID_STATE;
+    default: return ESP_FAIL;
+    }
+}
+
+static esp_err_t esp_vision_display_workspace(size_t bytes)
+{
+    if (s_display_libs && s_display_workspace >= bytes) {
+        return ESP_OK;
+    }
+    if (s_display_libs) {
+        esp_vision_libs_status_t status = esp_vision_libs_context_destroy(&s_display_libs);
+        if (status != ESP_VISION_LIBS_OK) {
+            return esp_vision_display_libs_error(status);
+        }
+        s_display_workspace = 0;
+    }
+    const size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    const size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (bytes > free_psram) {
+        return ESP_ERR_NO_MEM;
+    }
+    esp_vision_libs_context_config_t config = {
+        .workspace_psram_bytes = bytes,
+        .persistent_psram_limit = free_psram,
+        .persistent_internal_limit = free_internal,
+        .total_peak_psram_limit = free_psram,
+        .total_peak_internal_limit = free_internal,
+        .allow_psram_fallback_to_internal = true,
+    };
+    esp_vision_libs_status_t status = esp_vision_libs_context_create(&config, &s_display_libs);
+    if (status == ESP_VISION_LIBS_OK) {
+        s_display_workspace = bytes;
+    }
+    return esp_vision_display_libs_error(status);
+}
 
 static uint32_t esp_vision_display_clamp_backlight(uint32_t backlight)
 {
@@ -344,6 +390,14 @@ esp_err_t esp_vision_display_init(uint32_t width, uint32_t height, uint32_t back
 
 void esp_vision_display_deinit(void)
 {
+    if (s_display_libs) {
+        esp_vision_libs_status_t status = esp_vision_libs_context_destroy(&s_display_libs);
+        if (status == ESP_VISION_LIBS_OK) {
+            s_display_workspace = 0;
+        } else {
+            ESP_LOGE("display", "Libs context cleanup failed (%d)", (int)status);
+        }
+    }
     if ((s_display.panel_handle != NULL) || (s_display.io_handle != NULL)) {
         esp_vision_board_display_deinit_panel(s_display.io_handle, s_display.panel_handle);
         s_display.panel_handle = NULL;
@@ -361,7 +415,7 @@ bool esp_vision_display_is_ready(void)
     return s_display.ready;
 }
 
-esp_err_t esp_vision_display_get_frame(image_t *frame)
+esp_err_t esp_vision_display_get_frame(esp_vision_libs_image_view_t *frame)
 {
     if (frame == NULL) {
         return ESP_ERR_INVALID_ARG;
@@ -372,12 +426,13 @@ esp_err_t esp_vision_display_get_frame(image_t *frame)
     if (!s_display.ready || !s_display.frame_valid || (s_display.framebuffer == NULL)) {
         return ESP_ERR_INVALID_STATE;
     }
-    *frame = (image_t) {
-        .w = (int)s_display.width,
-        .h = (int)s_display.height,
-        .pixfmt = PIXFORMAT_RGB565,
-        .size = s_display.framebuffer_size,
-        .data = (uint8_t *)s_display.framebuffer,
+    *frame = (esp_vision_libs_image_view_t) {
+        .data = (const uint8_t *)s_display.framebuffer,
+        .size_bytes = s_display.framebuffer_size,
+        .width = s_display.width,
+        .height = s_display.height,
+        .stride_bytes = (size_t)s_display.width * sizeof(uint16_t),
+        .format = ESP_VISION_LIBS_RGB565_LE,
     };
     return ESP_OK;
 }
@@ -427,20 +482,17 @@ esp_err_t esp_vision_display_clear(bool display_off)
     return esp_vision_display_submit_frame();
 }
 
-static void esp_vision_display_get_fit_transform(const image_t *img,
-                                                 const rectangle_t *roi,
+static void esp_vision_display_get_fit_transform(const esp_vision_libs_rect_t *roi,
                                                  int *x,
                                                  int *y,
                                                  float *x_scale,
                                                  float *y_scale)
 {
-    float scale_x = (float)s_display.width / (float)roi->w;
-    float scale_y = (float)s_display.height / (float)roi->h;
+    float scale_x = (float)s_display.width / (float)roi->width;
+    float scale_y = (float)s_display.height / (float)roi->height;
     float scale = (scale_x < scale_y) ? scale_x : scale_y;
-    int out_w = (int)((float)roi->w * scale);
-    int out_h = (int)((float)roi->h * scale);
-
-    (void)img;
+    int out_w = (int)((float)roi->width * scale);
+    int out_h = (int)((float)roi->height * scale);
 
     *x = ((int)s_display.width - out_w) / 2;
     *y = ((int)s_display.height - out_h) / 2;
@@ -448,56 +500,118 @@ static void esp_vision_display_get_fit_transform(const image_t *img,
     *y_scale = scale;
 }
 
-esp_err_t esp_vision_display_write(const image_t *img, const esp_vision_display_draw_config_t *config)
+esp_err_t esp_vision_display_write(const esp_vision_image_source_t *input, const esp_vision_display_draw_config_t *config)
 {
     if (!s_display.ready) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (img == NULL) {
+    if (input == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
 
-    rectangle_t full_roi = {
-        .x = 0,
-        .y = 0,
-        .w = img->w,
-        .h = img->h,
-    };
-    const rectangle_t *roi = (config != NULL && config->roi != NULL) ? config->roi : &full_roi;
-    int x = (config != NULL) ? config->x : 0;
-    int y = (config != NULL) ? config->y : 0;
-    float x_scale = (config != NULL) ? config->x_scale : 1.0f;
-    float y_scale = (config != NULL) ? config->y_scale : 1.0f;
-
-    if ((config == NULL) || config->fit) {
-        esp_vision_display_get_fit_transform(img, roi, &x, &y, &x_scale, &y_scale);
+    uint32_t width = esp_vision_image_source_width(input);
+    uint32_t height = esp_vision_image_source_height(input);
+    if (!width || !height || width > INT32_MAX || height > INT32_MAX) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    esp_vision_libs_rect_t full_roi = {.width = (int32_t)width, .height = (int32_t)height};
+    const esp_vision_libs_rect_t *roi = config && config->roi ? config->roi : &full_roi;
+    int x = config ? config->x : 0;
+    int y = config ? config->y : 0;
+    float x_scale = config ? config->x_scale : 1.0f;
+    float y_scale = config ? config->y_scale : 1.0f;
+    if (roi->width <= 0 || roi->height <= 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!config || config->fit) {
+        esp_vision_display_get_fit_transform(roi, &x, &y, &x_scale, &y_scale);
     }
 
-    image_t dst_img = {
-        .w = (int)s_display.width,
-        .h = (int)s_display.height,
-        .pixfmt = PIXFORMAT_RGB565,
-        .size = s_display.framebuffer_size,
+    esp_vision_libs_image_buffer_t destination = {
         .data = (uint8_t *)s_display.framebuffer,
+        .capacity_bytes = s_display.framebuffer_size,
+        .width = s_display.width,
+        .height = s_display.height,
+        .stride_bytes = (size_t)s_display.width * sizeof(uint16_t),
+                                         .format = ESP_VISION_LIBS_RGB565_LE,
     };
+    size_t source_bytes;
+    if (input->compressed) {
+        if (width > SIZE_MAX / sizeof(uint16_t) / height) {
+            return ESP_ERR_INVALID_SIZE;
+        }
+        source_bytes = (size_t)width * height * sizeof(uint16_t);
+    } else {
+        source_bytes = input->raw.size_bytes;
+    }
+    size_t workspace_bytes;
+    if (!input->compressed && input->raw.format == ESP_VISION_LIBS_RGB565_LE &&
+            input->raw.stride_bytes == (size_t)width * sizeof(uint16_t) &&
+            !((width | destination.width) & 1) &&
+            !(((uintptr_t)input->raw.data | (uintptr_t)destination.data) & 3)) {
+        // Libs borrows both packed RGB565 images for opaque scaling. Only
+        // the destination row and the backend allocator's bookkeeping need space.
+        workspace_bytes = destination.stride_bytes + 4096;
+    } else {
+        const size_t extra_workspace = 512 * 1024;
+        if (destination.capacity_bytes > (SIZE_MAX - extra_workspace) / 2 ||
+                source_bytes > (SIZE_MAX - extra_workspace - destination.capacity_bytes * 2) / 4) {
+            return ESP_ERR_NO_MEM;
+        }
+        workspace_bytes = source_bytes * 4 + destination.capacity_bytes * 2 + extra_workspace;
+    }
+    esp_err_t ret = esp_vision_display_workspace(workspace_bytes);
+    if (ret != ESP_OK) {
+        return ret;
+    }
 
-    memset(dst_img.data, 0, dst_img.size);
-    imlib_draw_image(&dst_img,
-                     (image_t *)img,
-                     x,
-                     y,
-                     x_scale,
-                     y_scale,
-                     (rectangle_t *)roi,
-                     -1,
-                     255,
-                     NULL,
-                     NULL,
-                     IMAGE_HINT_BLACK_BACKGROUND,
-                     NULL,
-                     NULL,
-                     NULL,
-                     NULL);
+    const esp_vision_libs_image_view_t *source = &input->raw;
+    esp_vision_libs_image_view_t decoded;
+    uint8_t *decoded_pixels = NULL;
+    if (input->compressed) {
+        decoded_pixels = esp_vision_memory_malloc(source_bytes, MALLOC_CAP_8BIT);
+        if (!decoded_pixels) {
+            return ESP_ERR_NO_MEM;
+        }
+        esp_vision_libs_image_buffer_t buffer = {
+            .data = decoded_pixels,
+            .capacity_bytes = source_bytes,
+            .width = width,
+            .height = height,
+            .stride_bytes = (size_t)width * sizeof(uint16_t),
+            .format = ESP_VISION_LIBS_RGB565_LE,
+        };
+        const esp_vision_libs_decode_config_t decode = {
+            .codec = input->encoded.codec,
+            .png_background_set = true,
+            .png_background = {0, 0, 0},
+        };
+        esp_vision_libs_status_t status = esp_vision_libs_image_decode(s_display_libs, input->encoded.bytes, &decode, &buffer);
+        if (status == ESP_VISION_LIBS_OK) {
+            status = esp_vision_libs_image_buffer_as_view(&buffer, source_bytes, &decoded);
+        }
+        if (status != ESP_VISION_LIBS_OK) {
+            free(decoded_pixels);
+            return esp_vision_display_libs_error(status);
+        }
+        source = &decoded;
+    }
 
-    return esp_vision_display_submit_frame();
+    memset(destination.data, 0, destination.capacity_bytes);
+    esp_vision_libs_operand_t operand = {.kind = ESP_VISION_LIBS_OPERAND_IMAGE, .image = source};
+    esp_vision_libs_transform_config_t transform = {
+        .x_scale = fabsf(x_scale),
+        .y_scale = fabsf(y_scale),
+        .mirror_x = x_scale < 0,
+        .mirror_y = y_scale < 0,
+        .black_background = true,
+        .rgb_channel = -1,
+        .alpha = 255,
+    };
+    ret = esp_vision_display_libs_error(esp_vision_libs_draw_image(s_display_libs, &destination, &operand,
+    (esp_vision_libs_point_t) {
+        x, y
+    }, roi, &transform));
+    free(decoded_pixels);
+    return ret == ESP_OK ? esp_vision_display_submit_frame() : ret;
 }

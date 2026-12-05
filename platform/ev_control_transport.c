@@ -55,12 +55,6 @@
 #include "sdcard.h"
 #include "storage.h"
 #include "storage_writer.h"
-#ifndef CMSIS_MCU_H
-#define CMSIS_MCU_H "cmsis_compiler.h"
-#endif
-#ifndef NO_QSTR
-#include "imlib.h"
-#endif
 
 #if MICROPY_HW_ESP_USB_SERIAL_JTAG
 #include "usb_serial_jtag.h"
@@ -2023,6 +2017,9 @@ static esp_err_t ev_control_send_debug_info_sensor(uint32_t seq)
         return ev_control_send_error("debug.info", seq, "SENSOR_FAILED", esp_err_to_name(ret));
     }
 
+    // Preserve EV-MUX v4 wire IDs for gray8 and RGB565.
+    unsigned int wire_pixformat = status.pixfmt == ESP_VISION_LIBS_GRAY8 ? 0x08020001U :
+                                  status.pixfmt == ESP_VISION_LIBS_RGB565_LE ? 0x0c030002U : 0;
     char payload[512];
     int len = snprintf(payload,
                        sizeof(payload),
@@ -2033,7 +2030,7 @@ static esp_err_t ev_control_send_debug_info_sensor(uint32_t seq)
                        (unsigned int)status.sensor_id,
                        (unsigned int)status.width,
                        (unsigned int)status.height,
-                       (unsigned int)status.pixfmt,
+                       wire_pixformat,
                        ev_control_bool_str(status.hmirror),
                        ev_control_bool_str(status.vflip));
     if ((len <= 0) || ((size_t)len >= sizeof(payload))) {
@@ -2218,7 +2215,7 @@ static esp_err_t ev_control_send_debug_capture_frame(uint32_t seq, const char *r
     }
     // Passive observation: no camera initialization, physical capture or writes
     // to the application's Image. All publication and encoding is VM-task-only.
-    image_t img;
+    esp_vision_libs_image_view_t img;
     esp_err_t ret = esp_vision_camera_get_observed_frame(&img);
     if (ret != ESP_OK) {
         return ev_control_send_error("debug.capture_frame", seq,
@@ -2234,7 +2231,7 @@ static esp_err_t ev_control_send_debug_capture_frame(uint32_t seq, const char *r
     }
 
     ret = ev_control_send_binary_rsp("debug.capture_frame", "image/jpeg", jpeg_buf, jpeg_size,
-                                     seq, img.w, img.h);
+                                     seq, img.width, img.height);
     if (ret != ESP_OK) {
         return ev_control_send_error("debug.capture_frame", seq, "SEND_FAILED", esp_err_to_name(ret));
     }
@@ -2249,7 +2246,7 @@ static esp_err_t ev_control_send_debug_capture_screen(uint32_t seq, const char *
     }
     // All display writes and this borrowed framebuffer view run on the VM
     // task, so encoding cannot race a write/deinit and needs no second frame.
-    image_t frame;
+    esp_vision_libs_image_view_t frame;
     esp_err_t ret = esp_vision_display_get_frame(&frame);
     if (ret != ESP_OK) {
         return ev_control_send_error("debug.capture_screen", seq,
@@ -2263,7 +2260,7 @@ static esp_err_t ev_control_send_debug_capture_screen(uint32_t seq, const char *
         return ev_control_send_error("debug.capture_screen", seq, "JPEG_FAILED", esp_err_to_name(ret));
     }
     ret = ev_control_send_binary_rsp("debug.capture_screen", "image/jpeg", jpeg_buf, jpeg_size,
-                                     seq, frame.w, frame.h);
+                                     seq, frame.width, frame.height);
     if (ret != ESP_OK) {
         return ev_control_send_error("debug.capture_screen", seq, "SEND_FAILED", esp_err_to_name(ret));
     }

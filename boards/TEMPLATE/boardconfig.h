@@ -13,6 +13,9 @@
 #define ESP_VISION_BOARD_TYPE                  "TEMPLATE"
 #define ESP_VISION_PORT_ESP32                       (1)
 
+#define ESP_VISION_PY_IMAGEIO                       (0)
+#define ESP_VISION_PY_IMAGE_FILE_IO                (0)
+
 #define ESP_VISION_IMLIB_PROFILER_ENABLE            (0)
 #define ESP_VISION_IMLIB_GPU_ENABLE                 (0)
 #define ESP_VISION_IMLIB_JPEG_CODEC_ENABLE          (0)

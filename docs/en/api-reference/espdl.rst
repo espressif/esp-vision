@@ -10,6 +10,8 @@ Button-Confirmed Single-Object Tracking
 
 ``espdl.NanoTrack`` runs NanoTrack V2 full-INT8 models. Copy the three ``.espdl`` files from ``models/nanotrack_v2/`` to ``/sdcard/nanotrack_v2/``. Local quantization experiments live under ignored ``build/experiments/nanotrack-v2`` and are not included in a clean checkout. Use the ESP32-P4 exports for P4/S31; the mixed INT16 experiment exports are not accepted by this wrapper. S3 requires target-specific quantization and separate validation.
 
+The native implementation is shared with the synchronous Libs API. Construction reads the search/head assets through MicroPython VFS and retains their immutable bytes until ``deinit()`` or finalization. The template path is retained as a Python object; each ``init()`` reads that asset through VFS, supplies its bytes to the synchronous Libs initializer, and releases the bytes on success or failure. The template file is required at ``init()``, not at construction. ``track()`` keeps only cached target features and the search/head models.
+
 ``example/03-Machine-Learning/00-ESP-DL/nanotrack.py`` displays a centered 64x64 selection box. Place the target inside it and press BOOT (GPIO35 on ESP32-P4X-EYE and P4 Function EV Board) to start tracking; press again to return to selection. Missed matches keep the original template and continue local searching. The camera image is displayed at native size, center-cropped on smaller LCDs. Change ``BUTTON_PIN`` and ``BOX_SIZE`` for other hardware or target sizes. Inference precedes drawing so overlays do not enter model inputs.
 
 The example uses a configurable ``MATCH_THRESHOLD = 0.95``. The displayed ``match`` value is a model score, not a target-identity probability.
@@ -96,7 +98,7 @@ Image Classification
    finally:
        classifier.deinit()
 
-Classification returns up to ``topk`` ``(label, score)`` pairs ordered by the model output. Convert file images to RGB565 when necessary so the input format is accepted by the wrapper.
+Classification returns up to ``topk`` ``(label, score)`` pairs in descending score order, including only scores strictly greater than the configured threshold. Convert file images to RGB565 when necessary so the input format is accepted by the wrapper.
 
 Pose Estimation
 ---------------
@@ -114,7 +116,7 @@ Pose Estimation
    finally:
        pose.deinit()
 
-Each pose result contains 17 COCO keypoints. A missing or low-confidence point is returned as ``(0, 0)`` and should be skipped before drawing or computing joint geometry.
+Each pose result contains 17 COCO keypoints. A point with confidence below 0.5 is returned as ``(0, 0)`` and should be skipped before drawing or computing joint geometry.
 
 Adjust Thresholds at Runtime
 ----------------------------

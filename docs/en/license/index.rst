@@ -69,19 +69,27 @@ The following table lists the direct dependencies most relevant to redistributio
      - Array and numerical computing
      - MIT
    * - `OpenMV v5.0.0 <https://github.com/openmv/openmv/tree/v5.0.0>`__ ``imlib`` subset
-     - ``components/imlib``
-     - Image processing and drawing algorithms
+     - ``components/esp_vision_libs/src/backends/imlib/third_party``; consumer headers in ``modules/image_compat``; frozen MIT I/O fixtures in ``tools/tests/fixtures/openmv_io_reference``
+     - Shared image algorithms and consumer image storage types
      - MIT, with separately licensed files
+   * - OpenMV image storage adaptation
+     - ``modules/py_image_storage.c``, ``modules/py_image_list.c``, ``modules/py_image_alloc.c``, ``modules/py_image_file.c``
+     - Consumer image allocation and layout helpers extracted from the MIT imlib source; algorithms run in Libs
+     - MIT (original header retained)
+   * - OpenMV Python image compatibility
+     - ``modules/image_compat/esp_vision_image_compat.h``, adapted from OpenMV ``imlib.h``
+     - Retains firmware storage, pixel format and access macros, and Python value types. Engine handles and algorithm declarations are omitted.
+     - MIT (original notice retained)
    * - OpenMV Python binding code
      - ``modules/py_image*``, ``modules/py_helper*``
      - OpenMV-style ``image`` API bindings
      - MIT
    * - OpenMV software JPEG adaptation
-     - ``components/imlib/upstream/jpege.c``
+     - ``components/esp_vision_libs/src/backends/imlib/third_party/upstream/jpege.c``
      - Initialize the quantizer cache with an invalid sentinel so a first encode at quality 100 initializes its tables; original OpenMV MIT notice retained
      - MIT
    * - OpenMV AprilTag implementation
-     - ``components/imlib/upstream/apriltag.c``
+     - ``components/esp_vision_libs/src/backends/imlib/third_party/upstream/apriltag.c``
      - AprilTag and rectangle detection
      - BSD-2-Clause
    * - `ZXing-C++ <https://github.com/zxing-cpp/zxing-cpp>`__ v3.0.2
@@ -100,6 +108,10 @@ The following table lists the direct dependencies most relevant to redistributio
      - Component Registry
      - Software JPEG codec
      - Espressif MIT (product-scope)
+   * - libpng 1.6.59~1 and zlib 1.4.0
+     - Component Registry, when Libs PNG decode is enabled
+     - PNG image decoding
+     - libpng license and Zlib license; Espressif wrapper code Apache-2.0. Distribute the actual linked packages' license texts and notices with firmware.
    * - `esp32-camera <https://github.com/espressif/esp32-camera>`__
      - Component Registry
      - Camera driver
@@ -135,7 +147,7 @@ Before distributing source or firmware, check at least:
 OpenMV and GPL Code Paths
 -------------------------
 
-Not every optional OpenMV upstream algorithm uses the same license. ESP-VISION sets ``OMV_NO_GPL=1`` in ``micropython.cmake`` and ``components/imlib/CMakeLists.txt`` so GPL-conditioned OpenMV code paths are not compiled. This switch only describes what the default build excludes; it is not an automatic license classification for newly added files.
+Not every optional OpenMV upstream algorithm uses the same license. ESP-VISION sets ``OMV_NO_GPL=1`` in ``micropython.cmake`` and ``components/esp_vision_libs/src/image/image.cmake`` so GPL-conditioned OpenMV code paths are not compiled. This switch only describes what the default build excludes; it is not an automatic license classification for newly added files.
 
 When changing ``imlib`` feature switches, synchronizing OpenMV upstream code, or adding algorithms, inspect each file's license. Do not infer a license only from the directory containing the file.
 

@@ -30,7 +30,9 @@
 #define CMSIS_MCU_H "cmsis_compiler.h"
 #endif
 
-#include "imlib.h"
+#include "esp_vision_image_compat.h"
+
+void py_image_flush_preview(const image_t *image);
 #include "py/obj.h"
 
 extern const mp_obj_type_t py_image_type;

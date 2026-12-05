@@ -5,8 +5,8 @@
 """Single source of derived board capability data for ESP-VISION.
 
 The *raw* truth is the firmware configuration itself (``boards/<BOARD>/...``
-config files plus the registries below). :func:`board_info` is the **one and
-only** place that parses those files into a normalized capability record.
+config files plus the registries below). :func:`board_info` assembles the
+normalized capability record, using the Libs default reader in ``targets``.
 
 Every downstream renderer must consume :func:`board_info` rather than
 re-parsing the firmware config or hand-copying the data:
@@ -22,7 +22,7 @@ the same derived data.
 import json
 import re
 
-from targets import BOARD_ROOT, MP_BOARD_ROOT, MP_CONFIG_PORT, TARGET_CAPABILITIES
+from targets import BOARD_ROOT, MP_BOARD_ROOT, MP_CONFIG_PORT, REPO_ROOT, TARGET_CAPABILITIES, enabled_libs_defaults
 
 LOCAL_STATIC_PREFIX = '../../_static/'
 WEBSITE_STATIC_PREFIX = (
@@ -93,33 +93,20 @@ PORT_FEATURES = (
     ('MICROPY_PY_MACHINE_WDT', 'WDT'),
 )
 
-IMLIB_GROUPS = (
-    (('IMLIB_ENABLE_BINARY_OPS', 'IMLIB_ENABLE_MATH_OPS'), 'pixel/math'),
-    (
-        (
-            'IMLIB_ENABLE_MEAN',
-            'IMLIB_ENABLE_MEDIAN',
-            'IMLIB_ENABLE_MODE',
-            'IMLIB_ENABLE_MIDPOINT',
-            'IMLIB_ENABLE_MORPH',
-            'IMLIB_ENABLE_GAUSSIAN',
-            'IMLIB_ENABLE_LAPLACIAN',
-            'IMLIB_ENABLE_BILATERAL',
-        ),
-        'filters',
-    ),
-    (
-        (
-            'IMLIB_ENABLE_FIND_LINES',
-            'IMLIB_ENABLE_FIND_CIRCLES',
-            'IMLIB_ENABLE_FIND_RECTS',
-        ),
-        'geometry',
-    ),
-    (('IMLIB_FIND_TEMPLATE',), 'template matching'),
-    (('IMLIB_ENABLE_QRCODES',), 'QR code'),
-    (('IMLIB_ENABLE_APRILTAGS',), 'AprilTag'),
-)
+PY_IMAGE_CONFIG = REPO_ROOT / 'modules' / 'py_image_config.h'
+VISION_GROUPS = {
+    'CONFIG_ESP_VISION_LIBS_IMAGE': ('pixel/math', 'filters'),
+    'CONFIG_ESP_VISION_LIBS_FEATURES': ('geometry', 'template matching', 'QR code', 'AprilTag'),
+    'CONFIG_ESP_VISION_LIBS_BARCODE': ('barcode',),
+}
+
+
+def _python_image_options(board_config):
+    pattern = (r'^[ \t]*#define[ \t]+(ESP_VISION_PY_(?:IMAGEIO|IMAGE_FILE_IO|LINE_SEGMENTS))'
+               r'[ \t]+\(?([01])\)?[ \t]*(?://|/\*|$)')
+    defaults = dict(re.findall(pattern, PY_IMAGE_CONFIG.read_text(encoding='utf-8'), re.MULTILINE))
+    defaults.update(re.findall(pattern, board_config.read_text(encoding='utf-8'), re.MULTILINE))
+    return {name for name, value in defaults.items() if value == '1'}
 
 
 def _defined_macros(path):
@@ -143,15 +130,16 @@ def board_info(board, target):
     )
     port_macros = _defined_macros(MP_CONFIG_PORT)
     port_macros.update(_defined_macros(MP_BOARD_ROOT / board / 'port' / 'mpconfigboard.h'))
-    imlib_macros = _defined_macros(BOARD_ROOT / board / 'imlib_config.h')
+    libs_defaults = enabled_libs_defaults(board)
+    image_options = _python_image_options(BOARD_ROOT / board / 'boardconfig.h')
     modules = TARGET_CAPABILITIES[target]['modules']
     if any(re.search(r'#define\s+' + name + r'\s+\(?0\)?\s*(?://.*)?$',
                      (MP_BOARD_ROOT / board / 'port' / 'mpconfigboard.h').read_text(),
                      re.MULTILINE)
            for name in ('MICROPY_HW_ENABLE_USBDEV', 'MICROPY_HW_USB_UVC')):
         modules = tuple(module for module in modules if module != 'uvc')
-    if board in TARGET_CAPABILITIES[target]['barcode_boards']:
-        modules = modules + ('barcode',)
+    if 'ESP_VISION_PY_IMAGEIO' not in image_options:
+        modules = tuple(module for module in modules if module != 'imageio')
     image = BOARD_IMAGES[board]
     return {
         'name': metadata['product'],
@@ -163,11 +151,12 @@ def board_info(board, target):
         'port_features': tuple(
             label for macro, label in PORT_FEATURES if macro in port_macros
         ),
-        'imlib_features': tuple(
-            label
-            for macros, label in IMLIB_GROUPS
-            if all(macro in imlib_macros for macro in macros)
+        'vision_features': tuple(
+            label for config, labels in VISION_GROUPS.items() if config in libs_defaults for label in labels
         ),
+        'line_segments': ('CONFIG_ESP_VISION_LIBS_FEATURES' in libs_defaults
+                           and 'ESP_VISION_PY_LINE_SEGMENTS' in image_options),
+        'image_file_io': 'ESP_VISION_PY_IMAGE_FILE_IO' in image_options,
     }
 
 

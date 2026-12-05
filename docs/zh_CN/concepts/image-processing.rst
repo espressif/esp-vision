@@ -3,7 +3,7 @@
 
 :link_to_translation:`en:[English]`
 
-:doc:`../api-reference/image` 模块中的视觉算法来自 OpenMV 的 ``imlib`` 库，在本仓库 中以 ``components/imlib`` IDF 组件的形式维护。它们大致分为几类：点变换与几何变换、 邻域滤波、统计分析，以及特征检测。本页说明每一类的作用与适用场景。
+:doc:`../api-reference/image` 模块调用共享的 ``esp_vision_libs`` C API。OpenMV 的 ``imlib`` 算法作为私有后端维护在 ``components/esp_vision_libs/src/backends/imlib/`` 下。它们大致分为几类：点变换与几何变换、邻域滤波、统计分析，以及特征检测。本页说明每一类的作用与适用场景。
 
 典型处理流水线
 --------------
@@ -75,8 +75,8 @@
 
 .. only:: esp32p4
 
-   当前 ESP32-P4 板级配置还通过 ZXing-C++ 后端提供 :py:meth:`image.Image.find_barcodes`\ 。
+   P4X-EYE 和 P4X-Function-EV-Board 的标准固件启用 ZXing-C++ 条形码后端。 这些板型提供 :py:meth:`image.Image.find_barcodes`\ 。
 
 .. note::
 
-   本构建禁用了 OpenMV 中受 GPL 许可的代码路径（``OMV_NO_GPL=1``\ ），因此少量上游 算法被有意排除。每块板子的 ``imlib_config.h`` 决定编译哪些可选算法；未启用的方法 会在调用时抛出异常。
+   本构建禁用了 OpenMV 中受 GPL 许可的代码路径（``OMV_NO_GPL=1``\ ），因此少量上游 算法被有意排除。Libs Kconfig 选择可选的原生能力，Python 再结合板级策略决定接口可用性。调用未启用的方法会抛出异常。

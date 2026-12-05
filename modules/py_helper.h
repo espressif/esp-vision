@@ -30,7 +30,7 @@
 #define CMSIS_MCU_H "cmsis_compiler.h"
 #endif
 
-#include "imlib.h"
+#include "esp_vision_image_compat.h"
 
 typedef enum py_helper_arg_image_flags {
     ARG_IMAGE_ANY          = (0 << 0),

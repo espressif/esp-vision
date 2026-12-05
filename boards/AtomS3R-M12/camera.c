@@ -18,41 +18,9 @@
 #include "debug.h"
 #include "jpeg.h"
 
-/*
- * esp32-camera uses OpenMV-style PIXFORMAT_* names that conflict with imlib.
- * Keep those names local to this include and expose them with an ESP32_CAMERA_
- * prefix inside this board backend.
- */
-#define pixformat_t         esp32_camera_pixformat_t
-#define PIXFORMAT_RGB565    ESP32_CAMERA_PIXFORMAT_RGB565
-#define PIXFORMAT_YUV422    ESP32_CAMERA_PIXFORMAT_YUV422
-#define PIXFORMAT_YUV420    ESP32_CAMERA_PIXFORMAT_YUV420
-#define PIXFORMAT_GRAYSCALE ESP32_CAMERA_PIXFORMAT_GRAYSCALE
-#define PIXFORMAT_JPEG      ESP32_CAMERA_PIXFORMAT_JPEG
-#define PIXFORMAT_RGB888    ESP32_CAMERA_PIXFORMAT_RGB888
-#define PIXFORMAT_RAW       ESP32_CAMERA_PIXFORMAT_RAW
-#define PIXFORMAT_RGB444    ESP32_CAMERA_PIXFORMAT_RGB444
-#define PIXFORMAT_RGB555    ESP32_CAMERA_PIXFORMAT_RGB555
-#define PIXFORMAT_RAW8      ESP32_CAMERA_PIXFORMAT_RAW8
 #include "esp_camera.h"
-#undef pixformat_t
-#undef PIXFORMAT_RGB565
-#undef PIXFORMAT_YUV422
-#undef PIXFORMAT_YUV420
-#undef PIXFORMAT_GRAYSCALE
-#undef PIXFORMAT_JPEG
-#undef PIXFORMAT_RGB888
-#undef PIXFORMAT_RAW
-#undef PIXFORMAT_RGB444
-#undef PIXFORMAT_RGB555
-#undef PIXFORMAT_RAW8
-
-#ifndef CMSIS_MCU_H
-#define CMSIS_MCU_H "cmsis_compiler.h"
-#endif
 
 #ifndef NO_QSTR
-#include "imlib.h"
 #endif
 
 #define ESP_VISION_CAMERA_CAPTURE_RETRY_COUNT 3
@@ -69,14 +37,14 @@ typedef struct {
     uint32_t active_input_offset_y;
     uint32_t width;
     uint32_t height;
-    pixformat_t output_pixfmt;
+    esp_vision_libs_pixel_format_t output_pixfmt;
 } esp_vision_camera_context_t;
 
 static const char *TAG = "esp_vision_camera";
 static esp_vision_camera_context_t s_camera = {
     .width = ESP_VISION_CAMERA_OUTPUT_QVGA_WIDTH,
     .height = ESP_VISION_CAMERA_OUTPUT_QVGA_HEIGHT,
-    .output_pixfmt = PIXFORMAT_RGB565,
+    .output_pixfmt = ESP_VISION_LIBS_RGB565_LE,
 };
 
 static void esp_vision_camera_set_dimensions(uint32_t width, uint32_t height)
@@ -95,7 +63,7 @@ static void esp_vision_camera_set_defaults(void)
 {
     esp_vision_camera_set_dimensions(ESP_VISION_CAMERA_OUTPUT_QVGA_WIDTH,
                                      ESP_VISION_CAMERA_OUTPUT_QVGA_HEIGHT);
-    s_camera.output_pixfmt = PIXFORMAT_RGB565;
+    s_camera.output_pixfmt = ESP_VISION_LIBS_RGB565_LE;
 }
 
 void esp_vision_camera_init0(void)
@@ -109,19 +77,19 @@ void esp_vision_camera_init0(void)
     esp_vision_camera_set_defaults();
 }
 
-static size_t esp_vision_camera_bpp(uint32_t pixfmt)
+static size_t esp_vision_camera_bpp(esp_vision_libs_pixel_format_t pixfmt)
 {
     switch (pixfmt) {
-    case PIXFORMAT_GRAYSCALE:
+    case ESP_VISION_LIBS_GRAY8:
         return sizeof(uint8_t);
-    case PIXFORMAT_RGB565:
+    case ESP_VISION_LIBS_RGB565_LE:
         return sizeof(uint16_t);
     default:
         return 0;
     }
 }
 
-static size_t esp_vision_camera_output_size(uint32_t width, uint32_t height, uint32_t pixfmt)
+static size_t esp_vision_camera_output_size(uint32_t width, uint32_t height, esp_vision_libs_pixel_format_t pixfmt)
 {
     return (size_t)width * (size_t)height * esp_vision_camera_bpp(pixfmt);
 }
@@ -180,7 +148,7 @@ static void esp_vision_camera_log_jpeg_frame(const char *reason, const camera_fb
                             t1);
 }
 
-static bool esp_vision_camera_get_jpeg_payload(const camera_fb_t *fb, image_t *src)
+static bool esp_vision_camera_get_jpeg_payload(const camera_fb_t *fb, esp_vision_libs_bytes_view_t *src)
 {
     if ((fb == NULL) || (src == NULL) || (fb->buf == NULL) || (fb->len < 4)) {
         return false;
@@ -217,12 +185,8 @@ static bool esp_vision_camera_get_jpeg_payload(const camera_fb_t *fb, image_t *s
         logged_adjustment = true;
     }
 
-    *src = (image_t) {
-        .w = (int32_t)fb->width,
-        .h = (int32_t)fb->height,
-        .pixfmt = PIXFORMAT_JPEG,
-        .size = end - start,
-        .pixels = fb->buf + start,
+    *src = (esp_vision_libs_bytes_view_t) {
+        fb->buf + start, end - start
     };
     return true;
 }
@@ -258,7 +222,7 @@ esp_err_t esp_vision_camera_init(void)
         return ESP_OK;
     }
 
-    if ((s_camera.width == 0) || (s_camera.height == 0) || (s_camera.output_pixfmt == PIXFORMAT_INVALID)) {
+    if ((s_camera.width == 0) || (s_camera.height == 0) || (s_camera.output_pixfmt == 0)) {
         esp_vision_camera_set_defaults();
     }
 
@@ -317,6 +281,7 @@ void esp_vision_camera_deinit(void)
         (void)esp_board_manager_deinit_device_by_name(ESP_BOARD_DEVICE_NAME_CAMERA);
         s_camera.initialized = false;
     }
+    esp_vision_jpeg_decode_deinit();
 }
 
 bool esp_vision_camera_is_ready(void)
@@ -326,7 +291,7 @@ bool esp_vision_camera_is_ready(void)
            (s_camera.height != 0);
 }
 
-esp_err_t esp_vision_camera_set_pixformat(uint32_t pixfmt)
+esp_err_t esp_vision_camera_set_pixformat(esp_vision_libs_pixel_format_t pixfmt)
 {
     if (!esp_vision_camera_is_vm_task()) {
         return ESP_ERR_INVALID_STATE;
@@ -334,15 +299,15 @@ esp_err_t esp_vision_camera_set_pixformat(uint32_t pixfmt)
     if (pixfmt != esp_vision_camera_get_pixformat()) {
         esp_vision_camera_invalidate_observed_frame();
     }
-    if ((pixfmt != PIXFORMAT_RGB565) && (pixfmt != PIXFORMAT_GRAYSCALE)) {
+    if ((pixfmt != ESP_VISION_LIBS_RGB565_LE) && (pixfmt != ESP_VISION_LIBS_GRAY8)) {
         return ESP_ERR_NOT_SUPPORTED;
     }
 
-    s_camera.output_pixfmt = (pixformat_t)pixfmt;
+    s_camera.output_pixfmt = pixfmt;
     return ESP_OK;
 }
 
-uint32_t esp_vision_camera_get_pixformat(void)
+esp_vision_libs_pixel_format_t esp_vision_camera_get_pixformat(void)
 {
     return s_camera.output_pixfmt;
 }
@@ -471,24 +436,25 @@ esp_err_t esp_vision_camera_capture_into(uint8_t *pixels, size_t pixels_size)
         }
 
         esp_err_t ret = ESP_OK;
-        image_t src;
-        image_t dst = {
-            .w = (int32_t)s_camera.width,
-            .h = (int32_t)s_camera.height,
-            .pixfmt = s_camera.output_pixfmt,
-            .size = 0,
-            .pixels = pixels,
+        esp_vision_libs_bytes_view_t src;
+        esp_vision_libs_image_buffer_t dst = {
+            .data = pixels,
+            .capacity_bytes = expected_size,
+            .width = s_camera.width,
+            .height = s_camera.height,
+            .stride_bytes = expected_size / s_camera.height,
+            .format = s_camera.output_pixfmt,
         };
 
-        if ((fb->format != ESP32_CAMERA_PIXFORMAT_JPEG) ||
+        if ((fb->format != PIXFORMAT_JPEG) ||
                 !esp_vision_camera_get_jpeg_payload(fb, &src)) {
             esp_vision_camera_log_jpeg_frame("invalid", fb);
             ret = ESP_ERR_INVALID_RESPONSE;
-        } else if (((uint32_t)src.w != s_camera.width) || ((uint32_t)src.h != s_camera.height)) {
+        } else if (fb->width != dst.width || fb->height != dst.height) {
             esp_vision_camera_log_jpeg_frame("unexpected size", fb);
             ret = ESP_ERR_INVALID_RESPONSE;
         } else {
-            ret = esp_vision_jpeg_decode(src.pixels, src.size, &dst);
+            ret = esp_vision_jpeg_decode(src, &dst);
             if (ret != ESP_OK) {
                 esp_vision_camera_log_jpeg_frame("decode failed", fb);
             }
@@ -501,26 +467,6 @@ esp_err_t esp_vision_camera_capture_into(uint8_t *pixels, size_t pixels_size)
     }
 
     return ESP_ERR_INVALID_RESPONSE;
-}
-
-esp_err_t esp_vision_camera_snapshot(image_t *img, uint8_t *pixels, size_t pixels_size)
-{
-    if (img == NULL) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    esp_err_t ret = esp_vision_camera_capture(pixels, pixels_size);
-    if (ret != ESP_OK) {
-        return ret;
-    }
-
-    img->w = s_camera.width;
-    img->h = s_camera.height;
-    img->pixfmt = s_camera.output_pixfmt;
-    img->size = 0;
-    img->_raw = NULL;
-    img->pixels = pixels;
-    return ESP_OK;
 }
 
 esp_err_t esp_vision_camera_get_status(esp_vision_camera_status_t *status)

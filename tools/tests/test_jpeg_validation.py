@@ -69,7 +69,10 @@ class JpegValidationTests(unittest.TestCase):
         cls.addClassCleanup(cls.directory.cleanup)
         library = Path(cls.directory.name) / 'jpeg.so'
         subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
-                        str(ROOT / 'platform/jpeg_validate.c'), '-o', str(library)], check=True,
+                        '-DCONFIG_ESP_VISION_LIBS_CODEC=1',
+                        '-I', str(ROOT / 'components/esp_vision_libs/include'), '-I', str(ROOT / 'platform'),
+                        str(ROOT / 'platform/jpeg_validate.c'),
+                        str(ROOT / 'components/esp_vision_libs/src/image/jpeg_validate.c'), '-o', str(library)], check=True,
                        capture_output=True, text=True)
         cls.library = ctypes.CDLL(str(library))
         cls.validate = cls.library.esp_vision_jpeg_validate
@@ -179,7 +182,10 @@ class JpegEncoderOutputTests(unittest.TestCase):
             path.write_text(source)
             result = subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror',
                                      '-I', str(ROOT / 'platform'), str(path),
-                                     str(ROOT / 'platform/jpeg_validate.c'), '-o', str(binary)],
+                                     '-DCONFIG_ESP_VISION_LIBS_CODEC=1',
+                                     '-I', str(ROOT / 'components/esp_vision_libs/include'), '-I', str(ROOT / 'platform'),
+                                     str(ROOT / 'platform/jpeg_validate.c'),
+                                     str(ROOT / 'components/esp_vision_libs/src/image/jpeg_validate.c'), '-o', str(binary)],
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             result = subprocess.run([str(binary)], capture_output=True, text=True)
@@ -200,8 +206,9 @@ class JpegEncoderOutputTests(unittest.TestCase):
 #include <stddef.h>
 #include <string.h>
 #include "jpeg_validate.h"
+#include "image_source.h"
+#include "esp_vision_libs/image/codec.h"
 typedef int esp_err_t;
-typedef struct {int32_t w,h;uint32_t pixfmt,size;uint8_t *pixels;} image_t;
 #define ESP_OK 0
 #define ESP_ERR_INVALID_ARG 1
 #define ESP_ERR_INVALID_SIZE 2
@@ -210,11 +217,10 @@ typedef struct {int32_t w,h;uint32_t pixfmt,size;uint8_t *pixels;} image_t;
 #define ESP_ERR_INVALID_STATE 5
 #define ESP_ERR_NO_MEM 6
 #define ESP_ERR_TIMEOUT 7
-#define PIXFORMAT_GRAYSCALE 1
-#define PIXFORMAT_RGB565 2
-#define PIXFORMAT_JPEG 5
-static uint8_t input_pixels[1]={80},encoder_input_pixels[1],encoded[2048];
-static image_t test_image={.w=1,.h=1,.pixfmt=PIXFORMAT_GRAYSCALE,.pixels=input_pixels};
+static uint8_t input_pixels[1]={80},encoder_input_pixels[1] __attribute__((unused)),encoded[16384];
+static const esp_vision_image_source_t test_image={
+    .raw={.width=1,.height=1,.stride_bytes=1,.size_bytes=1,.format=ESP_VISION_LIBS_GRAY8,.data=input_pixels}
+};
 static int codec_result,ensure_result,returned_size,corruption;
 static int opened,closed;
 static void fill_encoded(uint8_t *output) {
@@ -238,26 +244,27 @@ static void fill_encoded(uint8_t *output) {
 #define ESP_RETURN_ON_ERROR(call,tag,text) do { int err=(call);(void)(tag);(void)(text);if(err!=ESP_OK)return err; } while(0)
 static const char *TAG="jpeg-test";
 static uint32_t s_last_usj_flush_ms;
-static int queued,errors;
+static int queued,errors,uvc_attempts;
 static uint32_t esp_vision_uvc_preview_epoch(void) {return 7;}
 static bool ev_mux_preview_observers_ready(void) {return true;}
 static int esp_vision_uvc_publish(uint32_t epoch,const uint8_t *data,size_t length,bool *accepted) {
-    assert(epoch==7 && data==encoded && length==sizeof(valid_jpeg));*accepted=true;return ESP_OK;
+    assert(queued==1 && epoch==7 && data==encoded && length==sizeof(valid_jpeg));
+    ++uvc_attempts;*accepted=false;return ESP_ERR_NO_MEM;
 }
 static bool esp_vision_preview_is_ready(void) {return true;}
 static const char *ev_channel_get(int stream) {assert(stream==EV_STREAM_USER);return "uart";}
 static uint64_t esp_timer_get_time(void) {return 1000000;}
 static bool ev_mux_preview_available(int stream) {assert(stream==EV_STREAM_USER);return true;}
 static void ev_mux_record_tx_drop(void) {}
-static int esp_vision_preview_write_frame(const image_t *image,const uint8_t *data,size_t length,bool owner,bool observers) {
+static int esp_vision_preview_write_frame(uint32_t width,uint32_t height,const uint8_t *data,size_t length,bool owner,bool observers) {
     assert(owner && observers);
-    assert(image==&test_image && data==encoded && length==sizeof(valid_jpeg));queued++;return 0;
+    assert(width==1 && height==1 && data==encoded && length==sizeof(valid_jpeg));queued++;return 0;
 }
 static uint32_t ev_control_json_get_u32(const char *request,const char *key,uint32_t fallback) {
     (void)request;(void)key;return fallback;
 }
-static int esp_vision_camera_get_observed_frame(image_t *image) {*image=test_image;return ESP_OK;}
-static int esp_vision_display_get_frame(image_t *image) {*image=test_image;return ESP_OK;}
+static int esp_vision_camera_get_observed_frame(esp_vision_libs_image_view_t *image) {*image=test_image.raw;return ESP_OK;}
+static int esp_vision_display_get_frame(esp_vision_libs_image_view_t *image) {*image=test_image.raw;return ESP_OK;}
 static const char *esp_err_to_name(int result) {(void)result;return "mock";}
 static int ev_control_send_error(const char *method,uint32_t seq,const char *code,const char *message) {
     assert(method && seq==7 && strcmp(code,"JPEG_FAILED")==0 && message);errors++;return -1;
@@ -271,7 +278,7 @@ static int ev_control_send_binary_rsp(const char *method,const char *mime,const 
         main = r'''
 static void rejected(int expected) {
     uint8_t *data=(uint8_t *)(uintptr_t)1;size_t size=123;
-    assert(esp_vision_jpeg_encode(&test_image,60,&data,&size)==expected);
+    assert(esp_vision_jpeg_encode(&test_image.raw,60,&data,&size)==expected);
     assert(data==NULL && size==0);
     int before=queued,prior_errors=errors;
     assert(esp_vision_preview_flush(&test_image)==expected && queued==before);
@@ -281,21 +288,25 @@ static void rejected(int expected) {
 }
 int main(void) {
     uint8_t *data=(uint8_t *)(uintptr_t)1;size_t size=123;
-    image_t compressed={.w=1,.h=1,.pixfmt=PIXFORMAT_JPEG,.size=sizeof(valid_jpeg),.pixels=(uint8_t *)valid_jpeg};
-    assert(esp_vision_jpeg_encode(&compressed,60,&data,&size)==ESP_OK);
-    assert(data==valid_jpeg && size==sizeof(valid_jpeg));
+    esp_vision_image_source_t compressed={
+        .compressed=true,.encoded={.width=1,.height=1,.codec=ESP_VISION_LIBS_CODEC_JPEG,
+                                   .bytes={.data=valid_jpeg,.size_bytes=sizeof(valid_jpeg)}}
+    };
+    esp_vision_libs_bytes_view_t borrowed;
+    assert(esp_vision_jpeg_prepare(&compressed,60,&borrowed)==ESP_OK);
+    assert(borrowed.data==valid_jpeg && borrowed.size_bytes==sizeof(valid_jpeg));
     for(size_t end=0;end<sizeof(valid_jpeg);end++) {
-        compressed.size=end;data=(void *)(uintptr_t)1;size=123;
-        assert(esp_vision_jpeg_encode(&compressed,60,&data,&size)==ESP_ERR_INVALID_RESPONSE);
-        assert(data==NULL && size==0);
+        compressed.encoded.bytes.size_bytes=end;
+        assert(esp_vision_jpeg_prepare(&compressed,60,&borrowed)==ESP_ERR_INVALID_RESPONSE);
+        assert(borrowed.data==NULL && borrowed.size_bytes==0);
     }
-    compressed.size=sizeof(valid_jpeg);compressed.w=2;
-    assert(esp_vision_jpeg_encode(&compressed,60,&data,&size)==ESP_ERR_INVALID_RESPONSE);
-    assert(data==NULL && size==0);
+    compressed.encoded.bytes.size_bytes=sizeof(valid_jpeg);compressed.encoded.width=2;
+    assert(esp_vision_jpeg_prepare(&compressed,60,&borrowed)==ESP_ERR_INVALID_RESPONSE);
+    assert(borrowed.data==NULL && borrowed.size_bytes==0);
     returned_size=(int)sizeof(valid_jpeg);
-    assert(esp_vision_jpeg_encode(&test_image,60,&data,&size)==ESP_OK);
+    assert(esp_vision_jpeg_encode(&test_image.raw,60,&data,&size)==ESP_OK);
     assert(data==encoded && size==sizeof(valid_jpeg));
-    assert(esp_vision_preview_flush(&test_image)==ESP_OK && queued==1);
+    assert(esp_vision_preview_flush(&test_image)==ESP_OK && queued==1 && uvc_attempts==1);
     assert(ev_control_send_debug_capture_frame(7,"{}")==ESP_OK && queued==2);
     assert(ev_control_send_debug_capture_screen(7,"{}")==ESP_OK && queued==3);
     returned_size=0;rejected(ESP_ERR_INVALID_SIZE);
@@ -304,7 +315,11 @@ int main(void) {
     returned_size=(int)sizeof(valid_jpeg);
     for(corruption=1;corruption<=3;corruption++)rejected(ESP_ERR_INVALID_RESPONSE);
     corruption=0;codec_result=ESP_ERR_INVALID_STATE;rejected(ESP_ERR_INVALID_STATE);
-    codec_result=0;ensure_result=ESP_ERR_NO_MEM;rejected(ESP_ERR_NO_MEM);
+    codec_result=0;ensure_result=ESP_ERR_NO_MEM;
+#if !SOC_JPEG_ENCODE_SUPPORTED
+    s_software_capacity=0;
+#endif
+    rejected(ESP_ERR_NO_MEM);
     ensure_result=0;
 #if SOC_JPEG_ENCODE_SUPPORTED
     s_jpeg_hw_unavailable=false;
@@ -312,10 +327,10 @@ int main(void) {
     data=(uint8_t *)(uintptr_t)1;size=123;
     assert(esp_vision_jpeg_encode(NULL,60,&data,&size)==ESP_ERR_INVALID_ARG && data==NULL && size==0);
     data=(uint8_t *)(uintptr_t)1;size=123;
-    assert(esp_vision_jpeg_encode(&test_image,0,&data,&size)==ESP_ERR_INVALID_ARG && data==NULL && size==0);
+    assert(esp_vision_jpeg_encode(&test_image.raw,0,&data,&size)==ESP_ERR_INVALID_ARG && data==NULL && size==0);
     data=(uint8_t *)(uintptr_t)1;size=123;
-    assert(esp_vision_jpeg_encode(&test_image,60,NULL,&size)==ESP_ERR_INVALID_ARG && size==0);
-    assert(esp_vision_jpeg_encode(&test_image,60,&data,NULL)==ESP_ERR_INVALID_ARG && data==NULL);
+    assert(esp_vision_jpeg_encode(&test_image.raw,60,NULL,&size)==ESP_ERR_INVALID_ARG && size==0);
+    assert(esp_vision_jpeg_encode(&test_image.raw,60,&data,NULL)==ESP_ERR_INVALID_ARG && data==NULL);
     assert(opened==closed);
     return 0;
 }
@@ -343,7 +358,7 @@ static int esp_vision_jpeg_ensure_encoder(void) {return ensure_result;}
 static int jpeg_del_encoder_engine(void *encoder) {assert(encoder);return ESP_OK;}
 static void esp_vision_jpeg_free_cpu_buffer(void) {}
 static int esp_vision_jpeg_ensure_buffers(size_t size) {assert(size==1);return 0;}
-static int esp_vision_jpeg_encode_cpu(const image_t *image,int quality,uint8_t **data,size_t *size) {
+static int esp_vision_jpeg_encode_cpu(const esp_vision_libs_image_view_t *image,int quality,uint8_t **data,size_t *size) {
     (void)image;(void)quality;(void)data;(void)size;return ESP_ERR_NO_MEM;
 }
 static int jpeg_encoder_process(void *encoder,const jpeg_encode_cfg_t *cfg,const uint8_t *input,
@@ -353,71 +368,28 @@ static int jpeg_encoder_process(void *encoder,const jpeg_encode_cfg_t *cfg,const
 }
 '''
         software = r'''
-#define ESP_VISION_HAS_NEW_JPEG_ENCODER 1
-#define JPEG_ERR_OK 0
-#define JPEG_ROTATE_0D 0
-#define DEFAULT_JPEG_ENC_CONFIG() ((jpeg_enc_config_t){0})
-#define JPEG_PIXEL_FORMAT_RGB565_LE 2
-#define JPEG_PIXEL_FORMAT_GRAY 1
-#define JPEG_SUBSAMPLE_420 2
-#define JPEG_SUBSAMPLE_GRAY 1
-typedef int jpeg_pixel_format_t,esp_new_jpeg_subsampling_t,jpeg_error_t;
-typedef void *jpeg_enc_handle_t;
-typedef struct {int width,height,src_type,subsampling,rotate;uint8_t quality;bool task_enable;} jpeg_enc_config_t;
-static struct {uint8_t *input_buf,*jpeg_buf;size_t jpeg_buf_size;} s_new_jpeg={
-    .input_buf=encoder_input_pixels,.jpeg_buf=encoded,.jpeg_buf_size=sizeof(encoded)};
-static size_t esp_vision_new_jpeg_capacity(size_t raw_size) {return raw_size+2048;}
-static int esp_vision_new_jpeg_ensure_buffers(size_t size) {assert(size==1);return ensure_result;}
-static int esp_vision_jpeg_error_to_esp_err(int error) {return error;}
-static int jpeg_enc_open(const jpeg_enc_config_t *config,jpeg_enc_handle_t *encoder) {
-    assert(config->width==1 && config->height==1 && config->quality==60);
-    opened++;*encoder=(void *)(uintptr_t)1;return 0;
+#define MALLOC_CAP_8BIT 1
+static uint8_t *s_software_jpeg=encoded;
+static size_t s_software_capacity=sizeof(encoded);
+static void *esp_vision_memory_realloc(void *p,size_t n,int caps) {
+    (void)p;assert(n<=sizeof(encoded) && caps==MALLOC_CAP_8BIT);return ensure_result?NULL:encoded;
 }
-static int jpeg_enc_process(jpeg_enc_handle_t encoder,const uint8_t *input,int input_size,
-                            uint8_t *output,int capacity,int *length) {
-    assert(encoder && input && input_size==1 && capacity==sizeof(encoded));
-    fill_encoded(output);*length=returned_size;return codec_result;
+esp_vision_libs_status_t esp_vision_libs_jpeg_encode_into(const esp_vision_libs_image_view_t *src,int quality,esp_vision_libs_subsampling_t sub,esp_vision_libs_bytes_buffer_t *out) {
+    assert(src->width==1 && src->height==1 && quality==60 && sub==ESP_VISION_LIBS_JPEG_AUTO);
+    fill_encoded(out->data);out->size_bytes=(size_t)returned_size;
+    return codec_result?ESP_VISION_LIBS_BUSY:ESP_VISION_LIBS_OK;
 }
-static void jpeg_enc_close(jpeg_enc_handle_t encoder) {assert(encoder);closed++;}
 '''
         for backend in ('hardware', 'software'):
             with self.subTest(backend=backend):
                 if backend == 'hardware':
                     production = function(source, 'static esp_err_t esp_vision_jpeg_image_format(')
+                    production += function(source, 'static esp_err_t esp_vision_jpeg_process(')
                     production += function(source, 'esp_err_t esp_vision_jpeg_encode(')
                     definitions = hardware
                 else:
-                    production = function(source, 'static esp_err_t esp_vision_new_jpeg_image_format(')
-                    production += function(source, 'static esp_err_t esp_vision_new_jpeg_encode(')
+                    production = function(source, 'static esp_err_t jpeg_libs_error(')
                     production += function(source, 'esp_err_t esp_vision_jpeg_encode(', last=True)
                     definitions = software
+                production += function(source, 'esp_err_t esp_vision_jpeg_prepare(')
                 self.compile_run(common + definitions + production + route_stubs + handlers + preview + main)
-
-    def test_unsupported_encoder_also_clears_available_outputs(self):
-        source = function((ROOT / 'platform/jpeg.c').read_text(), 'esp_err_t esp_vision_jpeg_encode(', last=True)
-        harness = r'''
-#include <assert.h>
-#include <stddef.h>
-#include <stdint.h>
-typedef int esp_err_t;
-typedef struct {int32_t w,h;uint32_t pixfmt,size;uint8_t *pixels;} image_t;
-#define PIXFORMAT_JPEG 5
-#include "jpeg_validate.h"
-#define ESP_VISION_HAS_NEW_JPEG_ENCODER 0
-#define ESP_OK 0
-#define ESP_ERR_INVALID_ARG 1
-#define ESP_ERR_NOT_SUPPORTED 2
-#define ESP_ERR_INVALID_RESPONSE 3
-'''
-        main = r'''
-int main(void) {
-    uint8_t pixels[1]={80};image_t image={.w=1,.h=1,.pixels=pixels};uint8_t *data=(uint8_t *)(uintptr_t)1;size_t size=123;
-    assert(esp_vision_jpeg_encode(&image,60,&data,&size)==ESP_ERR_NOT_SUPPORTED && data==NULL && size==0);
-    size=123;
-    assert(esp_vision_jpeg_encode(&image,60,NULL,&size)==ESP_ERR_INVALID_ARG && size==0);
-    data=(uint8_t *)(uintptr_t)1;
-    assert(esp_vision_jpeg_encode(&image,60,&data,NULL)==ESP_ERR_INVALID_ARG && data==NULL);
-    return 0;
-}
-'''
-        self.compile_run(harness + source + main)

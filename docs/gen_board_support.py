@@ -30,10 +30,14 @@ def _render(lang):
             'modules': 'Modules',
             'micropython': 'MicroPython',
             'vision': 'Vision',
+            'line_segments': 'line segments',
+            'image_file_io': 'image files',
+            'barcode': 'barcode decoding',
             'note': (
                 'The support summary is generated from ``mpconfigport.h``, '
-                'each board ``mpconfigboard.h`` and ``imlib_config.h``, and '
-                'the chip-specific module selection.'
+                "each board's ``mpconfigboard.h`` and ``boardconfig.h``, "
+                'the board sdkconfig presets and shared ``sdkconfig.esp_vision_libs``, '
+                '``py_image_config.h``, and the chip-specific module selection.'
             ),
         },
         'zh_CN': {
@@ -45,10 +49,14 @@ def _render(lang):
             'modules': '模块',
             'micropython': 'MicroPython',
             'vision': '视觉能力',
+            'line_segments': '线段检测',
+            'image_file_io': '图像文件',
+            'barcode': '条形码解码',
             'note': (
                 '支持摘要根据 ``mpconfigport.h``、各开发板的 '
-                '``mpconfigboard.h`` 与 ``imlib_config.h``，以及芯片相关的'
-                '模块选择自动生成。'
+                '``mpconfigboard.h`` 与 ``boardconfig.h``、'
+                '板级 sdkconfig 预设、共用 ``sdkconfig.esp_vision_libs``、'
+                '``py_image_config.h`` 和芯片相关的模块选择自动生成。'
             ),
         },
     }[lang]
@@ -72,6 +80,8 @@ def _render(lang):
             board_name = info['name']
             if info['url']:
                 board_name = '`{} <{}>`__'.format(info['name'], info['url'])
+            vision = [labels.get(feature, feature) for feature in info['vision_features']]
+            vision.extend(labels[key] for key in ('line_segments', 'image_file_io') if info[key])
             support = (
                 '**{supported}** | {modules}: ``{module_values}`` | '
                 '{micropython}: {port_values} | {vision}: {vision_values}'
@@ -82,7 +92,7 @@ def _render(lang):
                 micropython=labels['micropython'],
                 port_values=', '.join(info['port_features']),
                 vision=labels['vision'],
-                vision_values=', '.join(info['imlib_features']),
+                vision_values=', '.join(vision) or '–',
             )
             out.extend(
                 [

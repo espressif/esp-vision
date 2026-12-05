@@ -62,7 +62,7 @@ build-docs -t esp32p4 esp32s3 esp32s31
 
 The rendered site is written to `docs/_build/<lang>/<chip>/html/`.
 
-Whole chip-specific pages are excluded in `conf_common.py`. Use Sphinx `.. only:: <chip>` blocks for chip-specific paragraphs and references. Keep chip conditions aligned with `micropython.cmake`, board `board.cmake` files, and `imlib_config.h`.
+Whole chip-specific pages are excluded in `conf_common.py`. Use Sphinx `.. only:: <chip>` blocks for chip-specific paragraphs and references. Keep chip conditions aligned with `micropython.cmake`, board `board.cmake` files, `sdkconfig.esp_vision_libs`, and the Python policy in `boardconfig.h`.
 
 ## Live preview
 

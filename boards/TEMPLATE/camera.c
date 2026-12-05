@@ -37,7 +37,7 @@ bool esp_vision_camera_is_ready(void)
     return false;
 }
 
-esp_err_t esp_vision_camera_set_pixformat(uint32_t pixfmt)
+esp_err_t esp_vision_camera_set_pixformat(esp_vision_libs_pixel_format_t pixfmt)
 {
     if (!esp_vision_camera_is_vm_task()) {
         return ESP_ERR_INVALID_STATE;
@@ -49,7 +49,7 @@ esp_err_t esp_vision_camera_set_pixformat(uint32_t pixfmt)
     return ESP_ERR_NOT_SUPPORTED;
 }
 
-uint32_t esp_vision_camera_get_pixformat(void)
+esp_vision_libs_pixel_format_t esp_vision_camera_get_pixformat(void)
 {
     return 0;
 }
@@ -151,14 +151,6 @@ esp_err_t esp_vision_camera_capture_into(uint8_t *pixels, size_t pixels_size)
     if (!esp_vision_camera_is_vm_task()) {
         return ESP_ERR_INVALID_STATE;
     }
-    (void)pixels;
-    (void)pixels_size;
-    return ESP_ERR_NOT_SUPPORTED;
-}
-
-esp_err_t esp_vision_camera_snapshot(image_t *img, uint8_t *pixels, size_t pixels_size)
-{
-    (void)img;
     (void)pixels;
     (void)pixels_size;
     return ESP_ERR_NOT_SUPPORTED;

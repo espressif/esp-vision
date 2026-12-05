@@ -7,7 +7,7 @@ The ``image`` module provides the :py:class:`Image` object and the vision algori
 
 .. only:: esp32p4
 
-   The current ESP32-P4 board profiles also enable the ZXing-C++ barcode backend and :py:meth:`image.Image.find_barcodes`.
+   :py:meth:`image.Image.find_barcodes` requires the ZXing-C++ backend. The standard P4X-EYE and P4X-Function-EV-Board firmware enable it. Check the :doc:`board support table <../target-support/index>` for board capabilities.
 
 Drawing and Color-Blob Tracking
 -------------------------------
@@ -75,6 +75,28 @@ Line, Segment, and Circle Detection
 
 ``find_lines()`` and ``find_circles()`` use Hough accumulator thresholds. ``find_line_segments()`` uses the Edge Drawing Lines detector, where ``threshold`` is the minimum Sobel gradient magnitude and ``merge_distance`` joins nearby segments. Increasing thresholds reduces weak detections; constraining the radius range, ROI, or image resolution lowers computation and usually improves stability.
 
+``find_rects()`` retains the original corners when an edge lacks enough gradient samples for refinement. When two detections overlap, it prefers a fully refined fit.
+
+Reuse a Destination Image
+-------------------------
+
+Allocate a destination once for repeated GRAYSCALE or RGB565 transforms. The ``out`` keyword on ``to_grayscale()``, ``to_rgb565()``, ``copy()``, ``crop()``, and ``scale()`` writes directly to that image and returns it. When supplied, ``out`` takes precedence over ``copy``.
+
+.. code-block:: python
+
+   import image
+
+   gray = image.Image(rgb.width(), rgb.height(), image.GRAYSCALE)
+   rgb.to_grayscale(out=gray)
+
+The source and destination must have separate pixel spans. The destination must be writable and match the result's dimensions and format. This path supports nearest-neighbor cropping, scaling, and conversion between packed GRAYSCALE and RGB565 with default channel, alpha, and palettes. The same destination receives updated pixels on every call. To supply your own bytes, construct the destination with ``Image(width, height, pixel_format, buffer=pixels)`` and keep the backing buffer at a fixed size while the image uses it.
+
+For unscaled GRAYSCALE or BINARY input, ``to_rgb565(color_palette=palette, out=destination)`` writes directly into the supplied RGB565 image. Pass a 256-pixel RGB565 palette image and use the default channel and alpha. The destination dimensions must match the selected ROI.
+
+For an unscaled Bayer crop whose left and right edges lie strictly inside the source image, ``to_rgb565(roi=roi, out=destination)`` writes directly into a 16-bit-aligned RGB565 destination. Use nearest-neighbor interpolation, default channel and alpha, and no palettes, mirroring, or transpose.
+
+A plain full-frame GRAYSCALE/RGB565 conversion with ``copy=True`` owns a separate pixel buffer. Its ``bytearray()`` and memory views keep these pixels alive after the image is released. Equal-length writes update the shared pixels. Resizing that bytearray detaches it from the image.
+
 Encode and Save an Image
 ------------------------
 
@@ -88,6 +110,10 @@ Encode and Save an Image
    print("encoded bytes:", jpg.size())
 
 JPEG quality trades encoded size for detail, and 4:2:0 chroma subsampling usually produces the smallest color image. Saving requires the destination filesystem to be mounted and writable.
+
+``Image(path)`` can load baseline and progressive JPEGs as compressed images. Loading preserves the encoded bytes. Operations that need decoded pixels require a JPEG mode supported by the firmware decoder. ``Image.save(path)`` accepts binary, grayscale, RGB565, Bayer and YUV422 images when saving to JPEG.
+
+JPEG grayscale conversion and palette lookup use the decoded JPEG luma. Supplying ``rgb_channel`` selects a channel from the decoded color image.
 
 Most in-place methods return the image itself, so operations can be chained: ``img.to_grayscale().gaussian(1).binary([(128, 255)])``.
 

@@ -9,17 +9,16 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "image_source.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-typedef struct image image_t;
-
 void esp_vision_preview_init0(void);
 void esp_vision_preview_deinit(void);
 
-esp_err_t esp_vision_preview_flush(const image_t *img);
+esp_err_t esp_vision_preview_flush(const esp_vision_image_source_t *source);
 
 #ifdef __cplusplus
 }

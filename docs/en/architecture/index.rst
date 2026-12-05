@@ -21,9 +21,9 @@ Layered Overview
 - **Device Core** (``host/device-core``): the independently versioned ``@esp-vision/device-core`` npm package owns protocol parsing, request correlation, sessions, keepalive and operation lifecycles. The diagram selects representative API names instead of listing every method; complete contracts are in :doc:`../device-core/api`.
 - **EV-MUX v4**: the runtime wire protocol between Core and firmware, covering framing, logical channels, ownership and VM epochs across USB CDC, USJ, UART and TCP. Host adapters and network bridges carry bytes without creating another session owner.
 - **Device application**: MicroPython scripts run on the board and call its Python bindings. They can continue running after a host disconnects.
-- **Bindings** (``modules/``): the ``USER_C_MODULES`` layer. The main modules ``image``, ``sensor``, ``display``, ``espdl``, and ``tflite`` self-register via ``MP_REGISTER_MODULE``. ``py_imageio.c`` provides the ``image.ImageIO`` type, and ``py_helper.c`` is shared helper code. Bindings only do object conversion and light API adaptation; heavy logic lives in pure C or ``platform/``.
+- **Bindings** (``modules/``): the ``USER_C_MODULES`` layer. The main modules ``image``, ``sensor``, ``display``, ``espdl``, and ``tflite`` self-register via ``MP_REGISTER_MODULE``. ``py_imageio.c`` provides the ``image.ImageIO`` type, and ``py_helper.c`` is shared helper code. Bindings only do object conversion and light API adaptation; synchronous vision/inference algorithms live in Libs, and hardware coordination lives in ``platform/``.
 - **Platform services** (``platform/``): self-written ESP32 glue. ``ev_channel.c`` / ``ev_mux.c`` / ``ev_control_transport.c`` / ``ev_stdio.c`` (EV-MUX / EV-ATP transport), ``preview.c`` (EV-MUX JPEG preview), ``display.c`` (generic display layer), ``sdcard.c`` (mount at ``/sdcard``), ``usb_msc.c`` (exposes the ``ffat`` partition over TinyUSB MSC), ``usb_auto_download.c`` (S3/P4 OTG CDC reset/download protocol), ``jpeg.c`` (hardware or software JPEG), ``debug.c``, and ``main.c`` (startup init plus the soft-reset loop).
-- **imlib component** (``components/imlib/``): pure-C vision algorithms, an IDF component maintained as MIT, derived from OpenMV ``lib/imlib``.
+- **Native Libs** (``components/esp_vision_libs/``): shared synchronous image processing, inference and task C ABI. OpenMV/ESP-DL/TFLite/ZXing engines are private backends. Python retains OpenMV-compatible storage, GC owners and VFS handling in the binding. It passes borrowed Libs views or encoded byte spans to platform consumers. Camera observation and LCD capture also publish Libs views. :doc:`/native-framework/index`.
 - **Board backends** (``boards/<BOARD>/``): per-board configuration and the real camera/display/sdcard implementations. P4X and S31 use ``esp_video``/V4L2; P4X also uses PPA, while S3 uses ``esp32-camera``.
 - **MicroPython + overlay**: MicroPython v1.28.0 is the fixed baseline; project changes live in ``overlay/micropython/`` and are applied to a generated build copy under ``build/micropython/``.
 
@@ -40,7 +40,7 @@ Capture-to-Output Data Flow
      sensor [label = "Camera sensor"];
      snap   [label = "sensor.snapshot()"];
      img    [label = "image.Image\n(reusable framebuffer)"];
-     proc   [label = "imlib processing /\nAI inference"];
+     proc   [label = "Libs processing /\nAI inference"];
      lcd    [label = "display.write()\n-> LCD"];
      prev   [label = "img.flush()\n-> EV-MUX preview"];
 
@@ -50,7 +50,7 @@ Capture-to-Output Data Flow
      img -> prev;
    }
 
-``sensor.snapshot()`` captures a frame into a reusable framebuffer wrapped as an ``image.Image``. Scripts then run ``imlib`` processing, ESP-DL inference, or TFLite Micro inference on the image, and send it to the LCD with ``display.write()`` or to the host preview with ``img.flush()``.
+``sensor.snapshot()`` captures a frame into a reusable framebuffer wrapped as an ``image.Image``. Scripts then invoke the shared synchronous Libs algorithms through Python bindings, and send it to the LCD with ``display.write()`` or to the host preview with ``img.flush()``.
 
 Communication Subsystem
 -----------------------
@@ -79,9 +79,9 @@ Source Tree
    * - ``idf_ext.py``
      - Board-aware ``idf.py`` extension for the repository root.
    * - ``micropython.cmake``
-     - Integration hub: registers user modules, platform and board sources, include paths, conditional ``zxing``, and ``ulab``.
+     - Integration hub: registers user modules, platform and board sources, include paths, the public Libs component, and ``ulab``.
    * - ``lib/``
-     - Pinned third-party submodules (MicroPython, ``ulab``, ZXing-C++).
+     - Pinned third-party submodules (MicroPython and ``ulab``).
    * - ``overlay/micropython/``
      - ESP-VISION MicroPython delta, using the MicroPython path layout.
    * - ``boards/``
@@ -91,7 +91,7 @@ Source Tree
    * - ``modules/``
      - MicroPython C/C++ bindings (``sensor``, ``image``, ``display``, ``imageio``, ``espdl``, ``tflite``, plus chip-dependent ``h264`` and ``rtsp``).
    * - ``components/``
-     - ESP-IDF components, including OpenMV ``imlib`` and the ZXing backend.
+     - ESP-IDF components, including native Libs with its private engines and ZXing-C++ submodule.
    * - ``models/``
      - Optional model assets loaded from board storage at runtime.
    * - ``example/``
@@ -104,7 +104,7 @@ Board Composition
 
 A board is defined in a single tree, ``boards/<BOARD>/``:
 
-- ESP-VISION side (top level): ``boardconfig.h``, ``imlib_config.h``, ``manifest.py``, and optional ``camera.c`` / ``display.c`` / ``sdcard.c``.
+- ESP-VISION side (top level): ``boardconfig.h``, ``manifest.py``, and optional ``camera.c`` / ``display.c`` / ``sdcard.c``.
 - MicroPython port side (``boards/<BOARD>/port/``): ``IDF_TARGET`` value, sdkconfig, partitions, and USB strings. The build projects this subdirectory onto ``ports/esp32/boards/<BOARD>/`` of the generated MicroPython copy.
 
 See :doc:`../how-to/add-board` for the step-by-step procedure.
@@ -112,7 +112,7 @@ See :doc:`../how-to/add-board` for the step-by-step procedure.
 Chip-Dependent Sources
 ----------------------
 
-``micropython.cmake`` selects modules from ``IDF_TARGET`` and the board profile. The ESP32-P4 build includes ``h264`` and ``rtsp``; the current P4 board profiles also enable the ZXing-C++ barcode backend. See :doc:`../target-support/index` for the resulting public API matrix.
+``micropython.cmake`` selects modules from ``IDF_TARGET`` and the board profile. The ESP32-P4 build includes ``h264`` and ``rtsp``. P4X-EYE and P4X-Function-EV-Board also enable the ZXing-C++ barcode backend in their standard firmware. See :doc:`../target-support/index` for the resulting public API matrix.
 
 MicroPython Overlay
 -------------------

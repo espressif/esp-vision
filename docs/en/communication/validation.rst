@@ -99,12 +99,36 @@ Select ``usj_burst`` and ``usj_reconnect`` explicitly on an ESP32-P4 port with t
 
 On a target runner with this interface, pass the same check names, explicit port and role, candidate build and ``--verify-flash`` to ``tools/ci/flash_and_test.py`` to collect JUnit results. These opt-in checks require explicit selection, including when using ``--checks all``.
 
+Mosaico media pressure and fixed replay
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use an ESP32-S31 Mosaico running the candidate ordinary factory app. Connect the board directly to a Linux USB root port, reserve its CDC and UVC nodes, and install FFmpeg on the host. Provide the candidate app, its build identity from CI and the SHA-256 of a resident ESPDet face model. The media test verifies the running app and model, captures the 480×480 LCD, reloads the model, and runs 180 seconds of 240×320 UVC decoding while issuing control RPCs. Tap and release the physical LCD corners as prompted.
+
+.. code-block:: console
+
+   node host/device-core/tests/mosaico-pressure.mjs --port "$CDC_PORT" --video "$UVC_PORT" \
+       --app "$APP_BIN" --artifact "$BUILD_IDENTITY" --model-device-path "$MODEL_PATH" \
+       --model-sha256 "$MODEL_SHA256" --output "$ESP_VISION_WORK_DIR/mosaico-media"
+
+The DVP test measures three 36-frame windows before, during and after a 4 MiB allocation. It requires the camera driver to report retries with two and one capture buffers, plus recovery to within 33% of the baseline capture time after releasing pressure. Record the measured memory and capture reports on each board. The historical pressure fixture used the SC101IOT camera.
+
+The fixed replay requires the external archived s31-ab directory and the corresponding fixed Mikan assets on the board. Record in a fresh output directory. The verifier checks pinned app and model hashes, 140 drawings, 72 eye crops, both PFLD tensor phases and 44 boundary views. It reports timing and heap observations for all three modes. Missing assets leave the replay pending. Omit the recording options to verify existing CLI receipts offline.
+
+.. code-block:: console
+
+   python tools/ci/verify_mosaico_replay.py --record --device-cli "$ESP_VISION_DEVICE_CLI" \
+       --port "$CDC_PORT" --app "$APP_BIN" --artifact "$BUILD_IDENTITY" \
+       --source-sha "$SOURCE_SHA" --app-sha256 "$APP_SHA256" \
+       --reference-root "$REPLAY_REFERENCE" --run "$ESP_VISION_WORK_DIR/mosaico-replay"
+
 CI target-test contract
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 The CI hardware gate runs eighteen explicitly selected runtime checks, including ``espdl_inference``, on the P4 Function EV Board with ESP-IDF v5.5.6. The two ISP checks remain separate manual acceptance on an illuminated stationary target; adding a registered check does not silently expand the unattended CI suite. CI retains both the camera JPEG and the LCD test-pattern JPEG, with dimensions validated against the live display. All selected checks must pass (``--require-all``); an unsupported-capability skip fails this board's gate. Camera-mode loops tolerate only explicit unsupported errors; allocation failures, timeouts and unexpected mode-switch errors fail the check. This proves the selected board/IDF pair, not the other boards in the compilation matrix. The driver passes ``--expect-board`` and the exact ``project_version`` from the downloaded build's ``project_description.json`` to both startup probes and the full suite, rejecting the wrong board or stale firmware before Python/camera/display tests.
 
 To qualify one board through CI, set ``ESP_VISION_TEST_BOARD`` and ``ESP_VISION_TEST_IDF_IMAGE`` to its exact firmware matrix pair, and explicitly set ``ESP_VISION_TEST_HARDWARE=1``. For P4 Function EV Board use ``ESP32_P4X_FUNCTION_EV_BOARD`` and ``v5.5.6``. Only the matching firmware and hardware jobs are selected; without the hardware opt-in, a targeted run only builds firmware. ``ESP_VISION_DEVICE_CORE_ONLY=1`` still disables all firmware and hardware jobs.
+
+To build the complete supported-board matrix without remote hardware jobs, set ``ESP_VISION_BUILD_FIRMWARE=1`` and explicitly set ``ESP_VISION_TEST_HARDWARE=0``; omit the board/IDF filters. This does not provide hardware acceptance or waive the target-job requirements for publication. Leaving the hardware variable unset preserves the existing pipeline selection.
 
 Runtime fixtures load into an isolated RAM namespace using bounded ``python.execute()`` calls. Each encoded command fits the firmware's advertised ``replInputMax`` (at most 511 bytes); a larger request would otherwise use Device Core's temporary-file execution path. The fixture namespace and LCD resources are released after success, failure or cancellation. Memory, camera and display checks therefore do not require a writable filesystem.
 

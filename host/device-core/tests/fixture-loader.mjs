@@ -8,7 +8,8 @@ const failure = (code, message) => Object.assign(new Error(message), { code })
 
 // This is an application fixture transfer, not a transport. Each attempt enters
 // the public Python API afresh, including its interrupt/synchronization path.
-export async function loadFixture(source, { namespace, nonce, inputLimit, execute, signal, report }) {
+export async function loadFixture(source, { namespace, nonce, inputLimit, execute, signal, report,
+  entryPoints = ['run_check', 'close_display', 'close_model', 'model_command'] }) {
   const started = performance.now()
   let lastSuccessfulOperation = null, retries = 0
   const scoped = body => `exec(${JSON.stringify(body)},${namespace})`
@@ -89,7 +90,7 @@ export async function loadFixture(source, { namespace, nonce, inputLimit, execut
     // A lost response after state=2 is recoverable. An interrupted installation
     // left in state=1 is deliberately not executed again: it may be partial.
     scoped('if _state==0:\n _state=1\n exec(_text,globals())\n _state=2\nassert _state==2'),
-    scoped("_ready=_state==2 and all(callable(globals().get(k)) for k in ('run_check','close_display','close_model','model_command'))"),
+    scoped(`_ready=_state==2 and all(callable(globals().get(k)) for k in ${JSON.stringify(entryPoints)})`),
     scoped("assert _state==2;_source.clear();globals().pop('_text',None)"),
     scoped(ack('install', "[_digest,_ready,len(_source),'_text' in globals()]")),
   ], [sha256, true, 0, false], { bytes })
