@@ -99,6 +99,17 @@ Select ``usj_burst`` and ``usj_reconnect`` explicitly on an ESP32-P4 port with t
 
 On a target runner with this interface, pass the same check names, explicit port and role, candidate build and ``--verify-flash`` to ``tools/ci/flash_and_test.py`` to collect JUnit results. These opt-in checks require explicit selection, including when using ``--checks all``.
 
+P4 H.264 color and reopen checks
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Select these checks explicitly on an ESP32-P4X-EYE with the candidate firmware, and make ffmpeg and ffprobe available on the host. The color check generates 36 fixed 320×240 RGB565 motion frames at 30 fps with GOP 15. It verifies sampled input colors, decodes the complete stream, checks keyframes at indices 0, 15 and 30, and reports per-frame color and encode-call P50/P95. A frame is classified as magenta when the smaller red or blue mean is at least 150 and exceeds the green mean by at least 80. Any magenta frame fails this fixed dark-motion scene.
+
+.. code-block:: console
+
+   npm --prefix host/device-core run test:hardware -- --serial <P4-port> --role usj --checks h264_color_replay,h264_reopen --expect-board ESP32_P4X_EYE --expect-firmware-version <installed-version> --require-all
+
+The reopen check opens and closes the encoder three times and decodes six frames from each stream. It records PSRAM snapshots and fails if the final warm run leaves over 64 KiB less free PSRAM than another warm sample. Both checks load test code into RAM. Their JSON reports include sample and encoded stream hashes, board identity and the host decoder version.
+
 Mosaico media pressure and fixed replay
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

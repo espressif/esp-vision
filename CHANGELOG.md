@@ -14,6 +14,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Compare board PIE settings with fixed image inputs and same-board A1/B1/B2/A2 timing evidence. Match both logs to the built app and verify that only the expected PIE options changed.
 
+- Add opt-in P4 target checks for H.264 color replay and encoder reopen.
+
 - Extend target acceptance with Python image contracts, model warm reopens and S3 caller-buffer checks. Allow a SHA-256-verified resident model for warm reopens on targets with limited Python heap. Verify that model inference resumes in an acknowledged new VM epoch after a soft reset.
 
 - Offer a dedicated P4 Vision model-reload and soft-reset CI reservation when explicitly selected.
@@ -93,6 +95,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Synchronize USB Serial/JTAG receive-ring access across interrupt, transport, and VM consumers.
 - Drain bounded USB Serial/JTAG receive bursts so sustained binary frames can complete while other transports are serviced.
 - Write the USB Serial/JTAG TX FIFO without consuming concurrent RX bytes.
+
+- Preserve P4 dark-frame H.264 colors by packing input into the hardware YUV420 layout.
 
 - Advertise accurate Knowledge MCP tool behavior hints, including the conditional write to internal aggregate statistics, in Knowledge MCP 0.3.1.
 - Generate the UVC idle logo as a color MJPEG frame so hosts can start decoding color before the first camera frame.
