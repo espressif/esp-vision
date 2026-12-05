@@ -8,6 +8,7 @@ exclude: |
     dist/|
     components/imlib/|
     components/esp_vision_libs/src/backends/imlib/third_party/|
+    components/esp_vision_libs/src/backends/esp_dl/third_party/|
     components/esp_vision_libs/src/backends/zxing/third_party/|
     components/esp_vision_libs/src/task/image_blobs\.c$|
     components/esp_vision_libs/src/backends/imlib/task/image_blobs\.c$|

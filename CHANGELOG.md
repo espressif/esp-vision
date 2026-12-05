@@ -6,11 +6,17 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Added
 
+- Explain native model inference, classification, detection, pose, OCR, and tracking in the Libs component guide, with references to the original algorithms.
+
 - Explain native image processing, codecs, and classical vision in the Libs component guide.
 
 - Run USB Serial/JTAG burst and reconnect acceptance on the P4 Vision target runner.
 
+- Add archive-installed native target tests for model reload and ESPDet workspace budget recovery, with target-specific PSRAM setup, typed detector output checks, independent backend installation checks and an explicit test application partition.
+
 - Add native Libs target scenarios for drawing, filtering and codecs, plus an EAN-13 firmware hardware check gated to the P4 Function board.
+
+- Add ESP-DL and TFLite Micro inference, typed tasks and tracking to the native Libs C API with opt-in dependencies and a standalone example. Document the native build defaults and adoption boundary.
 
 - Add the standalone ESP Vision Libs C component for image processing, codecs and traditional vision tasks. Verify archive installation and preserve existing firmware consumers.
 
@@ -23,10 +29,14 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Changed
 
+- Record S31 native ESPDet target-test PSRAM peaks and contiguous availability across workspace preparation and inference, including the duplicate preparation result.
+
 - Use the `i2c_master` driver for `machine.I2C` on ESP-IDF 6.0 and later to remove the legacy I2C driver deprecation warning. Report a busy port as `OSError` instead of aborting.
 - Use one lazily allocated UVC application frame buffer and generate the fallback logo at runtime. Keep published UVC APIs and accept application JPEG dimensions independently of the negotiated mode.
 
 ### Fixed
+
+- Explain that native Libs can fall back from PSRAM to internal RAM when the context permits it.
 
 - Keep legacy EAN-13 enabled on P4 Function after relocating the ZXing submodule.
 

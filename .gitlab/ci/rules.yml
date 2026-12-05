@@ -5,6 +5,7 @@
   - ".gitlab-ci.yml"
   - ".gitlab/ci/**/*"
   - "docs/**/*"
+  - "components/esp_vision_libs/include/**/*"
   - "stubs/**/*"
   - "example/**/*"
   - "modules/**/*"

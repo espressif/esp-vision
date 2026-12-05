@@ -2,3 +2,4 @@
 # Install with: pip install -r docs/requirements.txt
 esp-docs==2.5.1
 sphinxcontrib-mermaid==1.2.3
+breathe==4.35.0

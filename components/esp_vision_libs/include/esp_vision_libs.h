@@ -32,4 +32,19 @@
 #include "esp_vision_libs/task/barcode.h"
 #endif
 
+#if ESP_VISION_LIBS_HAS_INFERENCE
+#include "esp_vision_libs/model/model.h"
+#include "esp_vision_libs/task/classification.h"
+#endif
+
+#if ESP_VISION_LIBS_HAS_ESPDL
+#include "esp_vision_libs/task/detection.h"
+#include "esp_vision_libs/task/ocr.h"
+#include "esp_vision_libs/task/pose.h"
+#endif
+
+#if ESP_VISION_LIBS_HAS_TRACKING && ESP_VISION_LIBS_HAS_ESPDL
+#include "esp_vision_libs/task/tracking.h"
+#endif
+
 #endif /* ESP_VISION_LIBS_UMBRELLA_H */

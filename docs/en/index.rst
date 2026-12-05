@@ -22,3 +22,4 @@ This guide is organized as follows.
    device-core/index
    project-relationship/index
    license/index
+   native-framework/index
