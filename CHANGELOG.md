@@ -23,6 +23,14 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Add native Libs target scenarios for drawing, filtering and codecs, plus an EAN-13 firmware hardware check gated to the P4 Function board.
 
+- Build the native Runtime target and five-model test images in CI and document their physical board acceptance.
+
+- Add an archive-installed Runtime target app for queue ownership and real TFLite inference.
+
+- Verify five-model Runtime target log coverage and match the running ELF to the archived build.
+
+- Add the optional native ESP Vision Runtime component with bounded scheduling, model adapters, archive validation and an installed all-in-one ESP-IDF example. Link to the bilingual Runtime guide from the repository guide.
+
 - Add ESP-DL and TFLite Micro inference, typed tasks and tracking to the native Libs C API with opt-in dependencies and a standalone example. Document the native build defaults and adoption boundary.
 
 - Add the standalone ESP Vision Libs C component for image processing, codecs and traditional vision tasks. Verify archive installation and preserve existing firmware consumers.
@@ -43,6 +51,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Route firmware image processing, vision tasks and model inference through shared Libs, preserving Python image storage and VFS ownership. Use borrowed image views across camera, LCD and media paths.
 - Restore Mosaico camera, touch and UVC compatibility and preserve caller-owned buffers on S3 capture failure.
 
+- Build the native component guide after host checks and include Runtime public header changes in documentation pipelines.
+
 - Use the `i2c_master` driver for `machine.I2C` on ESP-IDF 6.0 and later to remove the legacy I2C driver deprecation warning. Report a busy port as `OSError` instead of aborting.
 - Use one lazily allocated UVC application frame buffer and generate the fallback logo at runtime. Keep published UVC APIs and accept application JPEG dimensions independently of the negotiated mode.
 
@@ -55,6 +65,20 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Keep legacy EAN-13 enabled on P4 Function after relocating the ZXing submodule.
 
 - Keep the USB Serial/JTAG adaptation entry with the corresponding firmware change in both license inventories.
+
+- Require ordered Runtime state transitions and monotonic epochs in five-model qualification logs.
+
+- Keep native Runtime out of the MicroPython component graph so firmware builds do not depend on the published Libs registry package.
+
+- Tie physical Runtime qualification to the inspected board, prepared serial interface, verified app and captured transcript.
+
+- Verify explicit Runtime job cancellation separately from the cancellation caused by stopping a running plan.
+
+- Synchronize the Runtime target stop test with a blocked FreeRTOS task before releasing the active model.
+
+- Read the full embedded ELF identity in Runtime target apps even when IDF caches only a short digest for panic output.
+
+- Fit the native Runtime TFLite arena probe to the available heap while preserving the 16 MiB ceiling.
 
 - Synchronize USB Serial/JTAG receive-ring access across interrupt, transport, and VM consumers.
 - Drain bounded USB Serial/JTAG receive bursts so sustained binary frames can complete while other transports are serviced.

@@ -1,0 +1,100 @@
+# SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+# SPDX-License-Identifier: Apache-2.0
+
+# Build the actual archives as an external native consumer. This job neither
+# programs hardware nor publishes component packages.
+native_runtime_components:
+  stage: build
+  extends: .rules:build:firmware
+  needs: [pre_commit, python_stubs, evmux_host_checks]
+  tags: [build]
+  image:
+    name: espressif/idf:$IDF_IMAGE
+    entrypoint: [""]
+  parallel:
+    matrix:
+      - IDF_IMAGE: [v5.5.6]
+        NATIVE_TARGET: [esp32p4, esp32s3]
+      - IDF_IMAGE: [release-v6.1]
+        NATIVE_TARGET: [esp32s31]
+  variables:
+    NINJA_MAX_JOBS: "2"
+  before_script:
+    - git submodule sync -- components/esp_vision_libs/src/backends/zxing/third_party/zxing-cpp
+    - git submodule update --init --depth 1 components/esp_vision_libs/src/backends/zxing/third_party/zxing-cpp
+    - . /opt/esp/idf/export.sh
+    - REAL_NINJA="$(command -v ninja)"
+    - mkdir -p "$CI_PROJECT_DIR/.ci-bin"
+    - printf '#!/bin/sh\nexec "%s" -j "%s" "$@"\n' "$REAL_NINJA" "${NINJA_MAX_JOBS:-2}" > "$CI_PROJECT_DIR/.ci-bin/ninja"
+    - chmod +x "$CI_PROJECT_DIR/.ci-bin/ninja"
+    - export PATH="$CI_PROJECT_DIR/.ci-bin:$PATH"
+    - export ESP_VISION_WORK_DIR="$CI_PROJECT_DIR/build/native-runtime-$NATIVE_TARGET"
+    - mkdir -p "$ESP_VISION_WORK_DIR/tmp"
+    - export TMPDIR="$ESP_VISION_WORK_DIR/tmp" TMP="$ESP_VISION_WORK_DIR/tmp" TEMP="$ESP_VISION_WORK_DIR/tmp"
+  script:
+    - python tools/ci/build_vision_component_consumer.py --profile runtime --target "$NATIVE_TARGET" --workspace "$ESP_VISION_WORK_DIR/package" --build-dir "$ESP_VISION_WORK_DIR/build"
+  artifacts:
+    when: always
+    expire_in: 2 weeks
+    paths:
+      - build/native-runtime-*/package/candidate-installation.json
+      - build/native-runtime-*/package/profile-app/dependencies.lock
+      - build/native-runtime-*/package/profile-app/sdkconfig
+      - build/native-runtime-*/package/mirror/archives/*.tgz
+      - build/native-runtime-*/build/*.bin
+      - build/native-runtime-*/build/*.elf
+      - build/native-runtime-*/build/log/
+
+# Build portable target apps from the same archives. The board operator gathers
+# a console transcript after matching the board's installed layout.
+.native_runtime_target_app:
+  extends: native_runtime_components
+  rules:
+    - if: '$ESP_VISION_IRISFW_ONLY == "1" || $ESP_VISION_DEVICE_CORE_ONLY == "1" || $CI_COMMIT_TAG =~ /^device-core-v/'
+      when: never
+    - if: '$ESP_VISION_NATIVE_TARGET && $NATIVE_TARGET != $ESP_VISION_NATIVE_TARGET'
+      when: never
+    - if: '$ESP_VISION_NATIVE_TARGET == $NATIVE_TARGET'
+    - if: '$ESP_VISION_TEST_BOARD'
+      when: never
+    - if: '$ESP_VISION_BUILD_FIRMWARE == "1" || $CI_COMMIT_TAG'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes: &runtime_target_paths
+        - "components/esp_vision_libs/**/*"
+        - "components/esp_vision_runtime/**/*"
+        - "models/**/*"
+        - "tools/tests/native/runtime_target.c"
+        - "tools/ci/build_vision_component_consumer.py"
+        - ".gitlab/ci/native-runtime.yml"
+    - if: '$CI_COMMIT_BRANCH'
+      changes:
+        compare_to: "refs/heads/master"
+        paths: *runtime_target_paths
+  script:
+    - python tools/ci/build_vision_component_consumer.py --profile "$NATIVE_PROFILE" --target "$NATIVE_TARGET" --workspace "$ESP_VISION_WORK_DIR/package" --build-dir "$ESP_VISION_WORK_DIR/build"
+  artifacts:
+    when: always
+    expire_in: 2 weeks
+    paths:
+      - build/native-runtime-*/package/candidate-installation.json
+      - build/native-runtime-*/package/*/dependencies.lock
+      - build/native-runtime-*/package/*/sdkconfig
+      - build/native-runtime-*/package/mirror/archives/*.tgz
+      - build/native-runtime-*/build/*.bin
+      - build/native-runtime-*/build/*.elf
+      - build/native-runtime-*/build/partition_table/partition-table.bin
+      - build/native-runtime-*/build/log/
+
+native_runtime_target_app:
+  extends: .native_runtime_target_app
+  variables:
+    NATIVE_PROFILE: runtime-target
+
+native_runtime_all_in_one:
+  extends: .native_runtime_target_app
+  parallel:
+    matrix:
+      - IDF_IMAGE: [v5.5.6]
+        NATIVE_TARGET: [esp32p4]
+  variables:
+    NATIVE_PROFILE: all-in-one

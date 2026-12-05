@@ -1,0 +1,30 @@
+Validate native Runtime
+======================================================================
+
+:link_to_translation:`zh_CN:[中文]`
+
+Use the existing native ``examples/all_in_one`` application with explicit model groups. It supplies synthetic RGB565/tensor inputs and a read-only ROM VFS without accessing FAT/SD. Model execution does not establish accuracy; missing assets, failed inference and truncated logs must not be counted as passes.
+
+Complete implementation before fixing a candidate for directed validation. Run the maintained ``test_vision_runtime.py`` and ``test_vision_runtime_adapters.py`` host checks for admission/release, result publication, cleanup retry, lifecycle, backend selection and model projection. FreeRTOS/Libs host substitutes prove these contracts, not physical DMA or real model execution.
+
+Use ``tools/ci/build_vision_component_consumer.py --profile runtime --workspace <work> --build-dir <build> --target esp32p4`` in an appropriate IDF environment to pack and install the actual Runtime/Libs archives into an external C11/C++17 application. The tool verifies installed hashes, private dependency direction and interpreter-free ELF symbols. The ``all-in-one`` profile builds the existing model example from those packages; its asset requirements match the example README.
+
+For hardware acceptance, record source/firmware/ELF identity, SDK and backend versions, board identity, asset/input hashes and raw output. Group assets to fit the installed application partition, and update only the application after matching the installed layout and boot configuration. Do not format storage or silently resize partitions. Inspect ``CASE_PASS``, ``MANUAL_PASS``, ``SWITCH_PASS``, accepted/released counts and the final status. For each switch, inspect ``STALE_OFFER_PASS`` to verify that input rejected from the old epoch stays with its caller. Cover submit/latest, stage/ROI results, tracking seeds, switching and cleanup according to the selected plan. Log omitted groups and deferred boards explicitly.
+
+Run the final supported board/IDF CI matrix after the candidate is fixed, rather than repeating it locally after each edit. A running/skipped/cancelled job is not a successful gate. Hardware evidence applies only to the recorded candidate and selected mechanisms/models.
+
+Target acceptance
+-----------------
+
+Build the ``runtime-target`` profile using the same installation command. It loads the pinned Sine TFLite asset from the read-only ROM VFS and checks three integer inference results against the independent oracle. Ten queue test rounds check admission failure, explicit cancellation before STOP, replacement, management from a release callback, input returns and stop/restart. Each round records stop duration and the free heap before creation and after destruction. The arena probe uses an aligned budget derived from the largest available contiguous block, capped at 16 MiB. It leaves space for allocation and model metadata.
+
+CI builds ``native_runtime_target_app`` on P4, S3 and S31 and ``native_runtime_all_in_one`` on P4. Use ``ESP_VISION_NATIVE_TARGET`` to request one chip in these jobs. These jobs produce images and install receipts. On the selected board, first check the already installed bootloader, cache and partition layout. Write only the matching application image and capture the console from its beginning through the final status. Record the board identity and interface in the corresponding test record.
+
+Run ``tools/ci/check_native_runtime_target.py`` with the built app, installation receipt, console log, board ID, full source SHA, chip target and profile. It checks that the running ELF matches both the app descriptor and the build receipt, validates exercise counts and integer outputs, and writes JSON and JUnit results. The five-model ``all-in-one`` receipt requires exactly ten model cases, six manual runs, nine switches with stale-input rejection, the two-stage ROI case, and 72 accepted and released inputs. The ``runtime-target`` receipt records ten queue rounds, ten explicit cancellations, twenty cancellations during STOP, three Sine rounds, and 63 accepted and released inputs. Use P4X-EYE for the five-model and queue checks, and both S3-EYE and S31 Mosaico for the smaller Runtime app and Sine checks.
+
+Physical evidence requires ``--evidence physical`` and records from the same operator run.
+
+#. Inspect the connected firmware with the ESP-VISION CLI and save its identity JSON. Save the running partition tuple from ``esp32.Partition(esp32.Partition.RUNNING).info()``. Run ``tools/ci/prepare_native_runtime_target.py`` with those files, the app/build receipt, sdkconfig and the selected console device. The tool saves the raw tty enumeration and a preparation receipt. P4X-EYE uses USB Serial/JTAG. Connect UART0 on S3-EYE and S31 Mosaico before replacing the firmware. The operator must confirm which board is wired to an external UART adapter.
+#. Verify the written application bytes using ``esptool verify-flash`` or a readback SHA-256. Save the verification log. Capture the test console and run ``udevadm info --query=property --name <console>`` on the endpoint used for the capture. Save that enumeration separately from the preparation capture.
+#. Write an operator JSON record with ``schema_version`` set to 1, ``operator``, ``board_id``, the exact ``console`` object from preparation, ``verified_app_sha256``, and ``flash_verification`` set to ``esptool-verify-flash`` or ``readback-sha256``. Include ``preparation_receipt_sha256``, ``capture_interface_sha256``, ``flash_verification_log_sha256`` and ``log_sha256`` for the separate files.
+#. Pass the files to the checker with ``--identity-receipt``, ``--preparation-receipt``, ``--operator-receipt``, ``--interface-receipt`` (the capture enumeration) and ``--flash-verification-log``. Keep the preparation enumeration and partition JSON with the raw evidence. Accept only a passing result with ``physical_qualification: true``. QEMU and other offline runs use ``--evidence diagnostic`` and provide diagnostic coverage only.

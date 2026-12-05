@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+# SPDX-License-Identifier: Apache-2.0
+
+config ESP_VISION_RUNTIME
+    bool
+    default y
+    depends on IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32S31
+    help
+        Native asynchronous consumer of the synchronous Libs APIs. Select Libs
+        backends in the application configuration; Runtime does not enable all
+        backends implicitly. A disabled built-in family returns UNSUPPORTED.

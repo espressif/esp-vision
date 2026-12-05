@@ -12,7 +12,7 @@ from sphinx.errors import ExtensionError
 from sphinx.util import logging
 
 DOCS = Path(__file__).resolve().parent
-COMPONENTS = ('esp_vision_libs',)
+COMPONENTS = ('esp_vision_libs', 'esp_vision_runtime')
 LOGGER = logging.getLogger(__name__)
 
 
