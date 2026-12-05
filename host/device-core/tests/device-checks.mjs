@@ -11,7 +11,8 @@ import { loadFixture } from './fixture-loader.mjs'
 import { USJ_CHECKS, runUsjCheck } from './usj-checks.mjs'
 
 export const DEVICE_CHECKS = Object.freeze([...RELEASE_CHECKS, 'modules', 'ulab', 'identity', 'memory', 'camera', 'framesizes', 'pixformats', 'orientation', 'ipa_stats', 'snapshot_rate', 'preview', 'image_ops', 'ean13', 'display', 'display_stream', 'camera_display_lifecycle', 'image_copy_to_fb', 'image_transform_argument', 'sensor_snapshot_buffer', 'memory_policy', 'espdl_inference', 'isp_ccm_frames', 'isp_lsc_display'])
-export const TARGET_CHECKS = Object.freeze(['python_image_contract', 'python_owner_reload', 'python_s3_jpeg_snapshot'])
+const PIE_CHECK = 'board_pie_probe'
+export const TARGET_CHECKS = Object.freeze(['python_image_contract', 'python_owner_reload', 'python_s3_jpeg_snapshot', PIE_CHECK])
 // The npm package ships tests without models; repository checkouts use the bundled face detector.
 export const DEFAULT_ESPDL_SHA256 = '04eec2220adbf642a843c953817fb219a06c094aedb76c181ba2a958c65201dc'
 export const DEFAULT_ESPDL_MODEL = fileURLToPath(new URL('../../../models/espdet/pico/face/espdet_pico_224_224_face.espdl', import.meta.url))
@@ -53,7 +54,7 @@ export async function runDeviceChecks(device, options, { signal, nonce, report =
   const results = [], namespace = `_evhil_${nonce}`
   let loaded = false, namespaceStarted = false, loadError = null, inputLimit = EV_REPL_INPUT_MAX_BYTES
   const parameters = { frames: options.frames, framesize: options.framesize, pixformat: options.pixformat, displayHold: options.displayHold, screenCapture: Boolean(options.screenOutput) }
-  const timeoutFor = name => 1000 * (name === 'python_owner_reload' ? options.frameTimeout + 180 : name === 'display' ? 30 + options.displayHold * 3 : name === 'camera_display_lifecycle' ? options.frameTimeout + 80 : name === 'memory_policy' ? options.frameTimeout + 60 : name === 'sensor_snapshot_buffer' ? options.frameTimeout + 40 : name === 'image_copy_to_fb' ? 30 : name === 'espdl_inference' ? options.frameTimeout + 60 + options.frames * 2 : name === 'ipa_stats' ? options.frameTimeout + 40 : options.frameTimeout + Math.max(30, options.frames * (name === 'display_stream' ? 2 : 1)))
+  const timeoutFor = name => 1000 * (name === PIE_CHECK ? options.frameTimeout + 90 : name === 'python_owner_reload' ? options.frameTimeout + 180 : name === 'display' ? 30 + options.displayHold * 3 : name === 'camera_display_lifecycle' ? options.frameTimeout + 80 : name === 'memory_policy' ? options.frameTimeout + 60 : name === 'sensor_snapshot_buffer' ? options.frameTimeout + 40 : name === 'image_copy_to_fb' ? 30 : name === 'espdl_inference' ? options.frameTimeout + 60 + options.frames * 2 : name === 'ipa_stats' ? options.frameTimeout + 40 : options.frameTimeout + Math.max(30, options.frames * (name === 'display_stream' ? 2 : 1)))
   const execute = async (source, timeout = 10000, operationSignal = signal) => {
     // Larger python.execute() requests use temporary files in Device Core.
     // Keep fixtures in RAM by respecting the actual encoded REPL-line budget.
@@ -208,6 +209,12 @@ export async function runDeviceChecks(device, options, { signal, nonce, report =
             if (!count) throw failure('PREVIEW_EMPTY', 'No preview frame arrived')
             data.received = count
           } finally { unsubscribe() }
+        } else if (name === PIE_CHECK) {
+          const { identity } = await device.inspect({ fields: ['identity'], signal })
+          const boards = ['ESP32_P4X_EYE', 'ESP32_S31_MOSAICO', 'ESP32_S3_EYE']
+          if (!boards.includes(identity?.board)) throw failure('BOARD_MISMATCH', 'Expected a board with reviewed PIE settings')
+          data = requirePass(await invoke(name, { s3: identity.board === 'ESP32_S3_EYE' }))
+          data.identity = { board: identity.board, deviceId: identity.deviceId, firmwareVersion: identity.firmwareVersion }
         } else if (name === 'espdl_inference') {
           data = await espdlInference(name)
         } else if (name === 'python_owner_reload') {

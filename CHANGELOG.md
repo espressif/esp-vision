@@ -12,6 +12,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Run USB Serial/JTAG burst and reconnect acceptance on the P4 Vision target runner.
 
+- Compare board PIE settings with fixed image inputs and same-board A1/B1/B2/A2 timing evidence. Match both logs to the built app and verify that only the expected PIE options changed.
+
 - Extend target acceptance with Python image contracts, model warm reopens and S3 caller-buffer checks. Allow a SHA-256-verified resident model for warm reopens on targets with limited Python heap. Verify that model inference resumes in an acknowledged new VM epoch after a soft reset.
 
 - Offer a dedicated P4 Vision model-reload and soft-reset CI reservation when explicitly selected.
@@ -46,6 +48,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Record S31 native ESPDet target-test PSRAM peaks and contiguous availability across workspace preparation and inference, including the duplicate preparation result.
 
+- Select measured image acceleration paths for P4X-EYE, S31 Mosaico and S3-EYE. Preserve C fallback for ineligible layouts and operations.
+
 - Validate all firmware builds without scheduling hardware jobs when CI explicitly sets `ESP_VISION_TEST_HARDWARE=0`.
 
 - Route firmware image processing, vision tasks and model inference through shared Libs, preserving Python image storage and VFS ownership. Use borrowed image views across camera, LCD and media paths.
@@ -58,6 +62,10 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Fixed
 
+- Require board PIE acceleration comparisons to use baseline and accelerated builds from the same source commit.
+
+- Correct the Chinese board PIE validation heading so Sphinx renders it without a title underline warning.
+
 - Report barcode decoding only for the chips and boards with the backend enabled in the API guide and Knowledge MCP.
 
 - Explain that native Libs can fall back from PSRAM to internal RAM when the context permits it.
@@ -65,6 +73,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Keep legacy EAN-13 enabled on P4 Function after relocating the ZXing submodule.
 
 - Keep the USB Serial/JTAG adaptation entry with the corresponding firmware change in both license inventories.
+
+- Accept repeated identical ESP-IDF SDK configuration aliases in board acceleration qualification while rejecting conflicting values.
 
 - Require ordered Runtime state transitions and monotonic epochs in five-model qualification logs.
 

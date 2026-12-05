@@ -491,6 +491,75 @@ def python_image_contract(opts):
     return dict(qrCounts=counts, rectangles=boxes, tag=found.id)
 
 
+def board_pie_probe(opts):
+    """Return deterministic pixel and latency samples for the board PIE options."""
+    import binascii, gc, hashlib, image, machine, time
+    data = []
+    s3 = opts['s3']
+    for width in (160, 159):
+        height = 48
+        count = width * height
+        def frame(format, bpp, salt):
+            buf = bytearray(count * bpp + 16)
+            for i in range(count * bpp):
+                buf[i] = ((i * salt) ^ (i >> 5) ^ (i // width * 23)) & 255
+            buf[count * bpp:] = b'\xa5' * 16
+            return image.Image(width, height, format, buffer=buf), buf
+        gray, gray_buf = frame(image.GRAYSCALE, 1, 37)
+        gray_other, gray_other_buf = frame(image.GRAYSCALE, 1, 55)
+        rgb, rgb_buf = frame(image.RGB565, 2, 41)
+        other, other_buf = frame(image.RGB565, 2, 53)
+        original_gray = bytes(memoryview(gray_buf)[:count])
+        original_rgb = bytes(memoryview(rgb_buf)[:count * 2])
+        original_inputs = [hashlib.sha256(buf).digest() for buf in (gray_other_buf, other_buf)]
+
+        def sample(operation, call):
+            samples = []
+            signature = None
+            gc.collect()
+            for i in range(40):
+                gray_buf[:count] = original_gray
+                rgb_buf[:count * 2] = original_rgb
+                before = time.ticks_us()
+                result = call()
+                elapsed = time.ticks_diff(time.ticks_us(), before)
+                if i >= 10:
+                    samples.append(elapsed)
+                assert gray_buf[-16:] == rgb_buf[-16:] == b'\xa5' * 16, 'PIE touched guard bytes'
+                assert (result.width(), result.height()) == (width, height), 'PIE changed output layout'
+                pixels = result.bytearray()
+                # Packed bitmap tail bits outside the width are not pixels.
+                if result.format() == image.BINARY and width % 32:
+                    stride = ((width + 31) // 32) * 4
+                    pixel_bytes = (width + 7) // 8
+                    pixels = bytearray(pixels)
+                    for y in range(height):
+                        end = y * stride + pixel_bytes
+                        if width % 8:
+                            pixels[end - 1] &= (1 << (width % 8)) - 1
+                        pixels[end:(y + 1) * stride] = bytes(stride - pixel_bytes)
+                actual = binascii.hexlify(hashlib.sha256(pixels).digest()).decode()
+                assert signature is None or actual == signature, 'PIE output is unstable'
+                signature = actual
+            assert [hashlib.sha256(buf).digest() for buf in (gray_other_buf, other_buf)] == original_inputs, 'PIE changed the source'
+            data.append(dict(op=operation, width=width, height=height, sha256=signature, microseconds=samples))
+
+        sample('rgb_add', lambda: rgb.add(other))
+        sample('gray_to_rgb', lambda: gray.to_rgb565(out=rgb))
+        sample('rgb_to_gray', lambda: rgb.to_grayscale(out=gray))
+        sample('gray_median', lambda: gray.median(1))
+        sample('gray_erode', lambda: gray.erode(1, threshold=3))
+        sample('gray_dilate', lambda: gray.dilate(1, threshold=3))
+        if s3:
+            sample('s3_gray_logic', lambda: gray.b_and(gray_other))
+            sample('s3_rgb_logic', lambda: rgb.b_and(other))
+            sample('s3_gray_threshold', lambda: gray.binary([(30, 100)], to_bitmap=True, copy=True))
+        else:
+            sample('rgb_erode', lambda: rgb.erode(1, threshold=3))
+            sample('rgb_dilate', lambda: rgb.dilate(1, threshold=3))
+    return dict(cpuHz=machine.freq(), samples=data)
+
+
 def image_transform_argument(opts):
     """Transform is not part of the ESP-VISION Image API."""
     import image
@@ -1153,6 +1222,7 @@ def run_check(name, opts):
                      image_transform_argument=image_transform_argument, python_image_contract=python_image_contract,
                      sensor_snapshot_buffer=sensor_snapshot_buffer, python_s3_jpeg_snapshot=python_s3_jpeg_snapshot,
                      memory_policy=memory_policy, espdl_inference=espdl_inference, python_owner_reload=python_owner_reload,
+                     board_pie_probe=board_pie_probe,
                      isp_ccm_frames=isp_ccm_frames, isp_lsc_display=isp_lsc_display)
     try:
         data = functions[name](opts)
