@@ -83,14 +83,19 @@ esp_vision_libs_status_t esp_vision_libs_draw_line(
     return evl_image_backend_draw_run(context, &request, sizeof(*config));
 }
 
+static bool draw_workspace_query_valid(const esp_vision_libs_image_buffer_t *image, size_t *workspace_bytes)
+{
+    return evl_api_destination(image) && evl_api_array(workspace_bytes, 1, sizeof(*workspace_bytes)) &&
+           (uintptr_t)workspace_bytes % _Alignof(size_t) == 0 &&
+           !evl_api_overlap(image, sizeof(*image), workspace_bytes, sizeof(*workspace_bytes)) &&
+           !evl_image_readonly_alias(image, workspace_bytes, sizeof(*workspace_bytes));
+}
+
 esp_vision_libs_status_t esp_vision_libs_draw_rectangle_workspace(
     const esp_vision_libs_image_buffer_t *image,
     size_t *workspace_bytes)
 {
-    if (!evl_api_destination(image) || !evl_api_array(workspace_bytes, 1, sizeof(*workspace_bytes)) ||
-            (uintptr_t)workspace_bytes % _Alignof(size_t) ||
-            evl_api_overlap(image, sizeof(*image), workspace_bytes, sizeof(*workspace_bytes)) ||
-            evl_image_readonly_alias(image, workspace_bytes, sizeof(*workspace_bytes))) {
+    if (!draw_workspace_query_valid(image, workspace_bytes)) {
         return ESP_VISION_LIBS_INVALID_ARGUMENT;
     }
     return evl_image_backend_rectangle_workspace(image, workspace_bytes);
@@ -283,6 +288,16 @@ esp_vision_libs_status_t esp_vision_libs_draw_keypoints(
     }
                              };
     return evl_image_backend_draw_run(context, &request, sizeof(*config));
+}
+
+esp_vision_libs_status_t esp_vision_libs_image_mask_workspace(
+    const esp_vision_libs_image_buffer_t *image,
+    size_t *workspace_bytes)
+{
+    if (!draw_workspace_query_valid(image, workspace_bytes)) {
+        return ESP_VISION_LIBS_INVALID_ARGUMENT;
+    }
+    return evl_image_backend_mask_workspace(image, workspace_bytes);
 }
 
 esp_vision_libs_status_t esp_vision_libs_image_mask_rectangle(

@@ -150,6 +150,19 @@ esp_vision_libs_status_t esp_vision_libs_image_probe(
     esp_vision_libs_bytes_view_t encoded,
     esp_vision_libs_encoded_info_t *out);
 
+/**
+ * @brief Size an empty context workspace for decoded pixels in the requested format.
+ * @details Supports JPEG, enabled PNG, and BMP/PNM with a matching decoded format.
+ *     PNG returns zero workspace; its decoder allocations still use the context heap budget.
+ * @param[in] info Geometry and format from esp_vision_libs_image_probe().
+ * @param[in] format Requested GRAY8 or RGB565_LE destination format.
+ * @param[out] workspace_bytes Alignment-safe upper bound, written on success.
+ */
+esp_vision_libs_status_t esp_vision_libs_image_decode_workspace(
+    const esp_vision_libs_encoded_info_t *info,
+    esp_vision_libs_pixel_format_t format,
+    size_t *workspace_bytes);
+
 /* PNG outputs GRAY8 or RGB565_LE. APNG yields only its default image. Any
  * failure makes the output unusable; after decoding starts it may be partial. */
 /**

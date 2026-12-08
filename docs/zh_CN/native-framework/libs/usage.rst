@@ -139,6 +139,8 @@ CPU 图像临时空间使用配置的工作区。仅在预留内部工作区时�
 
 创建 context 前可用 ``esp_vision_libs_draw_rectangle_workspace()`` 查询矩形的工作区。该查询覆盖边框操作。直接绘制的边框返回零，暂存绘制的边框返回计入最坏对齐的上限。填充矩形在所有支持的布局中均无需工作区。上述条件适用于空工作区和调用者持有的像素。
 
+``esp_vision_libs_image_mask_workspace()`` 可查询矩形、圆形和椭圆形遮罩操作在空工作区中的所需容量。上界包含紧排的单比特遮罩，无法借用画布时还包含暂存画布。目标像素由调用方持有，存储须独立于上下文。
+
 ``esp_vision_libs_image_gaussian_workspace()`` 可查询系数可用 Q16 表示的无掩码 3×3 GRAY8 Gaussian，以及带或不带掩码的 5×5 GRAY8 Gaussian 所需工作区。返回值已计入对齐开销，可用于空 context 的任一工作区内存池。半径二的 GRAY8 Gaussian 和均值滤波直接读取各自步幅的图像行，支持 ROI 和掩码。原位调用使用三行工作区，独立目标无需行工作区。查询返回 ``ESP_VISION_LIBS_UNSUPPORTED`` 时，其他 Gaussian 配置仍可使用常规工作区调用。
 
 GRAY8 Canny 可用 ``esp_vision_libs_image_canny_workspace()`` 查询源图和 ROI 所需的工作区，返回值已计入对齐开销。滤波复用调用者的源和目标像素及三行梯度工作区。目标整幅图先做高斯平滑，随后在 ROI 内写入边缘结果，行填充保持原值。支持原位操作。
@@ -146,6 +148,8 @@ GRAY8 Canny 可用 ``esp_vision_libs_image_canny_workspace()`` 查询源图和 R
 符合条件的 3×3 GRAY8 均值、中值、众数、中点、腐蚀和膨胀使用 ``esp_vision_libs_image_gray3_workspace()`` 返回的两行容量，支持有掩码和无掩码调用。单遍操作使用独立目标时无需行工作区。GRAY1 排序滤波以及 GRAY1 和 RGB565 形态学也使用紧排行工作区，Python 调用适用同样的规则。开运算和闭运算需要三行。GRAY8 和 RGB565 帽运算需要四行，GRAY1 帽运算需要三行。
 
 RGB565 半径为 1 的均值滤波可用 ``esp_vision_libs_image_rgb565_mean3_workspace()`` 查询原地处理所需的两行工作区。使用 ROI 或掩码时仍按完整图宽计算。独立且不重叠的目标无需行工作区。
+
+使用 ``esp_vision_libs_image_filter_workspace()`` 查询全图原位的全局直方图均衡、均值、阶次滤波、卷积、高斯、拉普拉斯、双边和形态学操作所需的空工作区容量。查询考虑源图和掩码布局、核半径及对齐，必要时计入暂存像素。直方图查询 ``esp_vision_libs_image_histogram_workspace()`` 考虑桶数、图像布局和可选差分图。直方图输出数组和阈值处理使用独立存储。
 
 ``esp_vision_libs_match_template_workspace()`` 返回基于列统计的穷举模板匹配工作区大小，符合直接路径条件的菱形搜索返回零。两种搜索都需要有效的 context。直接算术可传入空 context。格式、几何或选项需要通用工作区时，直通调用返回 ``ESP_VISION_LIBS_UNSUPPORTED``。
 
@@ -162,6 +166,8 @@ ESP32-P4 和 ESP32-S31 可通过 ``CONFIG_ESP_VISION_LIBS_PPA_FILL`` 启用可�
 ``esp_vision_libs_jpeg_encode_into()`` 将紧凑 GRAY8 或自然对齐的 RGB565 编码到固定的调用方缓冲区，无需 context 或分配。质量范围 1–100，容量不超过 ``INT_MAX``，输出描述符、输出存储、输入描述符与输入像素不得交叠。参数校验失败保留长度。后续失败将长度置零，可能写入部分数据。容量不足返回 ``BUFFER_TOO_SMALL``，需要所需大小时请使用 ``esp_vision_libs_image_encode()``。``esp_vision_libs_jpeg_validate()`` 检查受支持的 8 位 Huffman JPEG 结构和表，不解码熵数据。宽高要求 1–65535 并与 SOF0/1/2 一致，通道数 1–4 且以 EOI 结束。通过仅表示结构检查成功，未通过也可能是格式有效但不受支持的 JPEG。
 
 ``esp_vision_libs_image_encode()`` 和可增长的 JPEG 编码接口可直接读取 GRAY8 和自然对齐的 RGB565 图像行，支持合法的行填充。无需像素变换时，可增长接口也直接读取这两种格式的未缩放裁剪区域。固定缓冲区接口沿用上文的紧凑布局要求。
+
+用 ``esp_vision_libs_image_probe()`` 获取图像信息后，可用 ``esp_vision_libs_image_decode_workspace()`` 查询 JPEG、已启用的 PNG，以及按探测像素格式解码的 BMP 和 PNM 所需工作区。PNG 的预留工作区为零，解码动态分配仍受 context 堆预算约束。目标像素由调用者另外提供。
 
 调用前查询版本及能力。对于不受支持的格式或模式，已启用的接口可返回 ``ESP_VISION_LIBS_UNSUPPORTED``。见 :download:`C 图像处理示例 <../../../../components/esp_vision_libs/examples/image_processing/README.zh_CN.md>`。
 

@@ -216,7 +216,6 @@ static void py_libs_check(esp_vision_libs_status_t status) { assert(status == ES
 static esp_vision_libs_image_buffer_t py_libs_buffer(const struct image *image) {
     return (esp_vision_libs_image_buffer_t){image->data, sizeof(pixels), 4, 3, 8, ESP_VISION_LIBS_GRAY8};
 }
-static size_t py_libs_workspace(const struct image *image) { (void)image; return 1; }
 static esp_vision_libs_context_t py_libs_context(size_t size) {
     assert(size == 1); return (esp_vision_libs_context_t)(uintptr_t)1;
 }
@@ -236,7 +235,7 @@ static esp_vision_libs_status_t filter(esp_vision_libs_context_t context,
         main = r'''
 int main(void) {
     struct image owner = {pixels}; pixels[8] = 7;
-    PY_LIBS_FILTER(filter, &owner, NULL);
+    PY_LIBS_FILTER_WITH_WORKSPACE(filter, &owner, NULL, 1);
     assert(calls == 1 && owner.data == pixels && pixels[8] == 9);
     return 0;
 }

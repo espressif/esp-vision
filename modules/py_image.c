@@ -1732,7 +1732,7 @@ static mp_obj_t py_image_mask_rectangle(size_t n_args, const mp_obj_t *args, mp_
 
     esp_vision_libs_rect_t geometry = {arg_rx, arg_ry, arg_rw, arg_rh};
     esp_vision_libs_image_buffer_t destination = py_libs_buffer(arg_img);
-    esp_vision_libs_context_t context = py_libs_context(py_libs_workspace(arg_img));
+    esp_vision_libs_context_t context = py_libs_mask_context(&destination);
     py_libs_finish(context, esp_vision_libs_image_mask_rectangle(context, &destination, &geometry));
     return args[0];
 }
@@ -1758,7 +1758,7 @@ static mp_obj_t py_image_mask_circle(size_t n_args, const mp_obj_t *args, mp_map
 
     esp_vision_libs_circle_geometry_t geometry = {arg_cx, arg_cy, arg_cr};
     esp_vision_libs_image_buffer_t destination = py_libs_buffer(arg_img);
-    esp_vision_libs_context_t context = py_libs_context(py_libs_workspace(arg_img));
+    esp_vision_libs_context_t context = py_libs_mask_context(&destination);
     py_libs_finish(context, esp_vision_libs_image_mask_circle(context, &destination, &geometry));
     return args[0];
 }
@@ -1790,7 +1790,7 @@ static mp_obj_t py_image_mask_ellipse(size_t n_args, const mp_obj_t *args, mp_ma
 
     esp_vision_libs_ellipse_geometry_t geometry = {arg_cx, arg_cy, arg_rx, arg_ry, arg_r};
     esp_vision_libs_image_buffer_t destination = py_libs_buffer(arg_img);
-    esp_vision_libs_context_t context = py_libs_context(py_libs_workspace(arg_img));
+    esp_vision_libs_context_t context = py_libs_mask_context(&destination);
     py_libs_finish(context, esp_vision_libs_image_mask_ellipse(context, &destination, &geometry));
     return args[0];
 }
@@ -2104,18 +2104,9 @@ static mp_obj_t py_image_binary(size_t n_args, const mp_obj_t *pos_args, mp_map_
         .thresholds = py_libs_thresholds(&thresholds, args[ARG_invert].u_bool, items, image),
         .zero = args[ARG_zero].u_bool, .mask = mask ? &mask_view : NULL,
     };
-    esp_vision_libs_context_t context = NULL;
     esp_vision_libs_status_t status = esp_vision_libs_image_binary(NULL, &source, NULL, &config, &destination);
-    if (status == ESP_VISION_LIBS_UNSUPPORTED) {
-        context = py_libs_context(py_libs_workspace(image));
-        status = esp_vision_libs_image_binary(context, &source, NULL, &config, &destination);
-    }
     list_free(&thresholds);
-    if (context) {
-        py_libs_finish(context, status);
-    } else {
-        py_libs_check(status);
-    }
+    py_libs_check(status);
     fb_alloc_free_till_mark();
 
     if (args[ARG_to_bitmap].u_bool && (!args[ARG_copy].u_bool)) {
@@ -2200,12 +2191,13 @@ static mp_obj_t py_image_binary_morph_op(size_t n_args, const mp_obj_t *pos_args
 
     esp_vision_libs_image_view_t mask_view = mask ? py_libs_image(mask) : (esp_vision_libs_image_view_t){0};
     esp_vision_libs_morphology_config_t config = {ksize, args[ARG_threshold].u_int, mask ? &mask_view : NULL};
-    const bool bounded = ksize == 1 && (image->pixfmt == PIXFORMAT_BINARY ||
-                                      image->pixfmt == PIXFORMAT_GRAYSCALE || image->pixfmt == PIXFORMAT_RGB565);
-    const bool hat = op == esp_vision_libs_image_top_hat || op == esp_vision_libs_image_black_hat;
-    const bool compound = op == esp_vision_libs_image_open || op == esp_vision_libs_image_close;
-    const size_t rows = hat && image->pixfmt != PIXFORMAT_BINARY ? 4 : (hat || compound) ? 3 : 2;
-    PY_LIBS_FILTER_WITH_WORKSPACE(op, image, &config, bounded ? image_line_size(image) * rows : py_libs_workspace(image));
+    esp_vision_libs_filter_workspace_kind_t kind = ESP_VISION_LIBS_FILTER_ERODE_DILATE;
+    if (op == esp_vision_libs_image_top_hat || op == esp_vision_libs_image_black_hat) {
+        kind = ESP_VISION_LIBS_FILTER_HAT;
+    } else if (op == esp_vision_libs_image_open || op == esp_vision_libs_image_close) {
+        kind = ESP_VISION_LIBS_FILTER_OPEN_CLOSE;
+    }
+    PY_LIBS_FILTER_WITH_WORKSPACE(op, image, &config, py_libs_filter_workspace(kind, image, ksize, config.mask));
     fb_alloc_free_till_mark();
     return pos_args[0];
 }
@@ -2294,21 +2286,12 @@ static mp_obj_t py_image_histeq(size_t n_args, const mp_obj_t *args, mp_map_t *k
     fb_alloc_mark();
     esp_vision_libs_image_view_t mask_view = arg_msk ? py_libs_image(arg_msk) : (esp_vision_libs_image_view_t){0};
     esp_vision_libs_histeq_config_t config = {.mask = arg_msk ? &mask_view : NULL};
-    const bool gray8 = arg_img->pixfmt == PIXFORMAT_GRAYSCALE && !arg_msk;
     PY_LIBS_FILTER_WITH_WORKSPACE(esp_vision_libs_image_histeq, arg_img, &config,
-                                 gray8 ? 256 * sizeof(uint32_t) : py_libs_workspace(arg_img));
+                                 py_libs_filter_workspace(ESP_VISION_LIBS_FILTER_HISTEQ, arg_img, 0, config.mask));
     fb_alloc_free_till_mark();
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_histeq_obj, 1, py_image_histeq);
-
-static size_t py_image_order_workspace(image_t *image, int radius, int offset) {
-    const bool bounded = radius == 1 && offset >= INT32_MIN + 255 && offset <= INT32_MAX - 255;
-    if (bounded && image->pixfmt == PIXFORMAT_BINARY) {
-        return 2 * image_line_size(image);
-    }
-    return py_libs_gray3_workspace(image, bounded);
-}
 
 static mp_obj_t py_image_mean(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args) {
     image_t *arg_img =
@@ -2327,17 +2310,8 @@ static mp_obj_t py_image_mean(size_t n_args, const mp_obj_t *args, mp_map_t *kw_
     esp_vision_libs_image_view_t mask = arg_msk ? py_libs_image(arg_msk) : (esp_vision_libs_image_view_t){0};
     esp_vision_libs_filter_config_t common = {.mask = arg_msk ? &mask : NULL, .threshold = arg_threshold,
         .invert = arg_invert, .offset = arg_offset, .radius = arg_ksize};
-    const bool radius_one = arg_ksize == 1 && arg_offset >= INT32_MIN + 255 && arg_offset <= INT32_MAX - 255;
-    size_t workspace = 0;
-    if (radius_one && arg_img->pixfmt == PIXFORMAT_RGB565) {
-        const esp_vision_libs_image_view_t source = py_libs_image(arg_img);
-        py_libs_check(esp_vision_libs_image_rgb565_mean3_workspace(&source, &workspace));
-    } else if (arg_img->pixfmt == PIXFORMAT_GRAYSCALE && arg_ksize == 2) {
-        workspace = 3 * image_line_size(arg_img);
-    } else {
-        workspace = py_libs_gray3_workspace(arg_img, radius_one);
-    }
-    PY_LIBS_FILTER_WITH_WORKSPACE(esp_vision_libs_image_mean, arg_img, &common, workspace);
+    PY_LIBS_FILTER_WITH_WORKSPACE(esp_vision_libs_image_mean, arg_img, &common,
+                                 py_libs_filter_workspace(ESP_VISION_LIBS_FILTER_MEAN, arg_img, arg_ksize, common.mask));
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_mean_obj, 2, py_image_mean);
@@ -2364,7 +2338,7 @@ static mp_obj_t py_image_median(size_t n_args, const mp_obj_t *args, mp_map_t *k
         .invert = arg_invert, .offset = arg_offset, .radius = arg_ksize};
     esp_vision_libs_median_config_t config = {.common = common, .percentile = arg_percentile};
     PY_LIBS_FILTER_WITH_WORKSPACE(esp_vision_libs_image_median, arg_img, &config,
-                                 py_image_order_workspace(arg_img, arg_ksize, arg_offset));
+                                 py_libs_filter_workspace(ESP_VISION_LIBS_FILTER_MEDIAN, arg_img, arg_ksize, common.mask));
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_median_obj, 2, py_image_median);
@@ -2387,7 +2361,7 @@ static mp_obj_t py_image_mode(size_t n_args, const mp_obj_t *args, mp_map_t *kw_
     esp_vision_libs_filter_config_t common = {.mask = arg_msk ? &mask : NULL, .threshold = arg_threshold,
         .invert = arg_invert, .offset = arg_offset, .radius = arg_ksize};
     PY_LIBS_FILTER_WITH_WORKSPACE(esp_vision_libs_image_mode, arg_img, &common,
-                                 py_image_order_workspace(arg_img, arg_ksize, arg_offset));
+                                 py_libs_filter_workspace(ESP_VISION_LIBS_FILTER_MODE, arg_img, arg_ksize, common.mask));
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_mode_obj, 2, py_image_mode);
@@ -2414,19 +2388,10 @@ static mp_obj_t py_image_midpoint(size_t n_args, const mp_obj_t *args, mp_map_t 
         .invert = arg_invert, .offset = arg_offset, .radius = arg_ksize};
     esp_vision_libs_midpoint_config_t config = {.common = common, .bias = arg_bias};
     PY_LIBS_FILTER_WITH_WORKSPACE(esp_vision_libs_image_midpoint, arg_img, &config,
-                                 py_image_order_workspace(arg_img, arg_ksize, arg_offset));
+                                 py_libs_filter_workspace(ESP_VISION_LIBS_FILTER_MIDPOINT, arg_img, arg_ksize, common.mask));
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_midpoint_obj, 2, py_image_midpoint);
-
-static size_t py_gray3_filter_workspace(const image_t *image, int radius, const image_t *mask, size_t table_bytes) {
-    if (image->pixfmt != PIXFORMAT_GRAYSCALE || radius != 1 || mask) {
-        return py_libs_workspace(image);
-    }
-    // Two grayscale rows and the coefficient tables. The extra space bounds
-    // the allocator headers and alignment for at most three allocations.
-    return (size_t)image->w * 2 + table_bytes + 512;
-}
 
 static mp_obj_t py_image_morph(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
     enum { ARG_mul, ARG_add, ARG_threshold, ARG_offset, ARG_invert, ARG_mask };
@@ -2504,7 +2469,7 @@ static mp_obj_t py_image_morph(size_t n_args, const mp_obj_t *pos_args, mp_map_t
         .kernel = krn, .kernel_count = n * n, .multiplier = mul / sum, .add = add,
     };
     PY_LIBS_FILTER_WITH_WORKSPACE(esp_vision_libs_image_convolve, image, &config,
-                                 py_gray3_filter_workspace(image, ksize, mask, 9 * sizeof(int)));
+                                 py_libs_filter_workspace(ESP_VISION_LIBS_FILTER_CONVOLVE, image, ksize, config.common.mask));
     fb_alloc_free_till_mark();
     return pos_args[0];
 }
@@ -2556,7 +2521,7 @@ static mp_obj_t py_image_gaussian(size_t n_args, const mp_obj_t *pos_args, mp_ma
     size_t workspace;
     esp_vision_libs_status_t status = esp_vision_libs_image_gaussian_workspace(&source, &config, &workspace);
     if (status == ESP_VISION_LIBS_UNSUPPORTED) {
-        workspace = py_libs_workspace(image);
+        workspace = py_libs_filter_workspace(ESP_VISION_LIBS_FILTER_GAUSSIAN, image, ksize, config.common.mask);
     } else {
         py_libs_check(status);
     }
@@ -2609,7 +2574,7 @@ static mp_obj_t py_image_laplacian(size_t n_args, const mp_obj_t *pos_args, mp_m
         .sharpen = args[ARG_sharpen].u_bool, .multiplier = mul, .add = add,
     };
     PY_LIBS_FILTER_WITH_WORKSPACE(esp_vision_libs_image_laplacian, image, &config,
-                                 py_gray3_filter_workspace(image, ksize, mask, (3 + 9) * sizeof(int)));
+                                 py_libs_filter_workspace(ESP_VISION_LIBS_FILTER_LAPLACIAN, image, ksize, config.common.mask));
     fb_alloc_free_till_mark();
     return pos_args[0];
 }
@@ -2638,7 +2603,7 @@ static mp_obj_t py_image_bilateral(size_t n_args, const mp_obj_t *args, mp_map_t
         .invert = arg_invert, .offset = arg_offset, .radius = arg_ksize};
     esp_vision_libs_bilateral_config_t config = {.common = common, .color_sigma = arg_color_sigma, .space_sigma = arg_space_sigma};
     PY_LIBS_FILTER_WITH_WORKSPACE(esp_vision_libs_image_bilateral, arg_img, &config,
-                                 py_gray3_filter_workspace(arg_img, arg_ksize, arg_msk, (2 * 256 + 9) * sizeof(float)));
+                                 py_libs_filter_workspace(ESP_VISION_LIBS_FILTER_BILATERAL, arg_img, arg_ksize, config.common.mask));
     return args[0];
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_bilateral_obj, 2, py_image_bilateral);

@@ -584,7 +584,14 @@ int vision_libs_s2_codec_contract(void)
     memset(decoded, 0x6d, sizeof(decoded));
     esp_vision_libs_image_buffer_t destination = {decoded, 5, 2, 2, 3, ESP_VISION_LIBS_GRAY8};
     const esp_vision_libs_decode_config_t decode = {.codec = ESP_VISION_LIBS_CODEC_PNM};
-    OK(esp_vision_libs_image_decode(context, bytes, &decode, &destination));
+    esp_vision_libs_context_config_t decode_budget = context_config;
+    decode_budget.workspace_psram_bytes = 0;
+    OK(esp_vision_libs_image_decode_workspace(&info, destination.format, &decode_budget.workspace_internal_bytes));
+    CHECK(decode_budget.workspace_internal_bytes > 0 && decode_budget.workspace_internal_bytes < 1024);
+    esp_vision_libs_context_t decode_context = NULL;
+    OK(esp_vision_libs_context_create(&decode_budget, &decode_context));
+    OK(esp_vision_libs_image_decode(decode_context, bytes, &decode, &destination));
+    OK(esp_vision_libs_context_destroy(&decode_context));
     CHECK(decoded[0] == 0 && decoded[1] == 85 && decoded[3] == 170 && decoded[4] == 255);
     CHECK(decoded[2] == 0x6d && decoded[5] == 0x6d);
     const esp_vision_libs_image_view_t image = {decoded, 5, 2, 2, 3, ESP_VISION_LIBS_GRAY8};
@@ -933,23 +940,24 @@ int vision_libs_s2_codec_extended_contract(void)
             storage, bytes.size_bytes
         }, &decode, &destination));
         if (decode.codec == ESP_VISION_LIBS_CODEC_JPEG) {
-            // Measure decode alone in fresh contexts so encode cannot set the high water.
+            // Isolate decode from encode and keep the workspace base address
+            // fixed so the two measurements have the same alignment padding.
+            esp_vision_libs_context_t measurement = NULL;
+            OK(esp_vision_libs_context_create(&limits, &measurement));
             size_t peaks[2];
             uint16_t rgb[16 * 16];
             esp_vision_libs_image_buffer_t outputs[] = {
                 destination, {rgb, sizeof(rgb), 16, 16, 32, ESP_VISION_LIBS_RGB565_LE},
             };
             for (size_t i = 0; i < 2; ++i) {
-                esp_vision_libs_context_t measurement = NULL;
-                OK(esp_vision_libs_context_create(&limits, &measurement));
                 OK(esp_vision_libs_image_decode(measurement, (esp_vision_libs_bytes_view_t) {
                     storage, bytes.size_bytes
                 }, &decode, &outputs[i]));
                 esp_vision_libs_memory_info_t memory;
                 OK(esp_vision_libs_context_get_memory_info(measurement, &memory));
                 peaks[i] = memory.workspace_internal_high_water + memory.workspace_psram_high_water;
-                OK(esp_vision_libs_context_destroy(&measurement));
             }
+            OK(esp_vision_libs_context_destroy(&measurement));
             CHECK(peaks[1] == peaks[0] + sizeof(decoded));
             for (size_t i = 0; i < sizeof(rgb) / sizeof(*rgb); ++i) {
                 CHECK(rgb[i] == rgb[0]);

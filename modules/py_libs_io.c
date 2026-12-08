@@ -53,10 +53,12 @@ void py_libs_load_image(image_t *image, const char *path)
         image->_raw = image->data = data;
         return;
     }
+    size_t workspace;
+    py_libs_check(esp_vision_libs_image_decode_workspace(&info, info.decoded_format, &workspace));
     image_alloc(image, image_size(image));
     esp_vision_libs_image_buffer_t destination = py_libs_buffer(image);
     esp_vision_libs_decode_config_t config = {.codec = info.codec, .png_background_set = true, .png_background = {0, 0, 0}};
-    esp_vision_libs_context_t context = py_libs_context(py_libs_workspace(image));
+    esp_vision_libs_context_t context = py_libs_context(workspace);
     py_libs_finish(context, esp_vision_libs_image_decode(context, bytes, &config, &destination));
 }
 

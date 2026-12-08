@@ -56,6 +56,18 @@ esp_vision_libs_status_t esp_vision_libs_histogram_threshold(
     esp_vision_libs_channel_values_t *out);
 
 /**
+ * @brief Bound histogram scratch for an empty workspace.
+ * @param[in] image Caller-owned image, independent of the context.
+ * @param[in] config Histogram bin counts, thresholds and optional difference image.
+ * @param[out] workspace_bytes Alignment-safe bound, unchanged on error.
+ * @details The caller supplies the output bins separately. The bound applies to any valid ROI.
+ */
+esp_vision_libs_status_t esp_vision_libs_image_histogram_workspace(
+    const esp_vision_libs_image_view_t *image,
+    const esp_vision_libs_histogram_config_t *config,
+    size_t *workspace_bytes);
+
+/**
  * @brief Calculate caller-buffered channel histograms over an ROI.
  * @param[in] context Live context; serialize destruction with every user and child object.
  * @param[in] image Borrowed image descriptor and pixels; coordinates are in this image.

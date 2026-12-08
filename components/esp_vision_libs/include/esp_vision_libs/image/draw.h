@@ -246,6 +246,18 @@ esp_vision_libs_status_t esp_vision_libs_draw_text(
     const esp_vision_libs_text_config_t *config);
 
 /**
+ * @brief Query the workspace required for rectangle, circle and ellipse image masks.
+ * @param[in] image Caller-owned writable image descriptor; its pixels are not modified.
+ * @param[out] workspace_bytes Alignment-safe reservation for an empty context workspace.
+ * @return ESP_VISION_LIBS_OK on success, otherwise an error leaving the output unchanged.
+ * @details The bound includes the packed shape mask and any layout staging. It assumes the
+ *     image storage is independent of the context and supports GRAY1, GRAY8 and RGB565_LE.
+ */
+esp_vision_libs_status_t esp_vision_libs_image_mask_workspace(
+    const esp_vision_libs_image_buffer_t *image,
+    size_t *workspace_bytes);
+
+/**
  * @brief Clear pixels outside the specified circle.
  * @param[in] context Live context; serialize destruction with every user and child object.
  * @param[in,out] image Caller-owned writable image descriptor and pixels, modified in place.

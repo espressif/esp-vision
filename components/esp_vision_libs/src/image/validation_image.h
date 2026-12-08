@@ -93,7 +93,8 @@ static inline bool evl_api_histogram_config(const esp_vision_libs_histogram_conf
     }
     for (size_t i = 0; i < 3; ++i) {
         bool used = i == 0 || v->format == ESP_VISION_LIBS_RGB565_LE;
-        if ((used ? c->bin_count[i] < 2 : c->bin_count[i] != 0) || c->bin_count[i] > SIZE_MAX / sizeof(float)) {
+        if ((used ? c->bin_count[i] < 2 : c->bin_count[i] != 0) ||
+                c->bin_count[i] > INT_MAX || c->bin_count[i] > UINT32_MAX / sizeof(float)) {
             return false;
         }
     }

@@ -2014,6 +2014,101 @@ static int canny_rows_contract(void)
     return 0;
 }
 
+static esp_vision_libs_status_t workspace_filter_run(esp_vision_libs_context_t context,
+                                                     esp_vision_libs_filter_workspace_kind_t kind, esp_vision_libs_image_buffer_t *image,
+                                                     uint32_t radius, const esp_vision_libs_image_view_t *mask)
+{
+    const esp_vision_libs_image_view_t source = {
+        image->data, image->capacity_bytes, image->width, image->height, image->stride_bytes, image->format
+    };
+    const esp_vision_libs_filter_config_t common = {.mask = mask, .radius = radius};
+    const esp_vision_libs_morphology_config_t morph = {radius, 0, mask};
+    int32_t kernel[49] = {0};
+    const size_t area = (radius * 2 + 1) * (radius * 2 + 1);
+    kernel[area / 2] = 1;
+    const esp_vision_libs_histeq_config_t histeq = {.mask = mask};
+    const esp_vision_libs_median_config_t median = {common, 0.5f};
+    const esp_vision_libs_midpoint_config_t midpoint = {common, 0.5f};
+    const esp_vision_libs_convolve_config_t convolve = {common, kernel, area, 1.0f, 0.0f};
+    const esp_vision_libs_gaussian_config_t gaussian = {common, false, 1.0f, 0.0f};
+    const esp_vision_libs_laplacian_config_t laplacian = {common, false, 1.0f, 0.0f};
+    const esp_vision_libs_bilateral_config_t bilateral = {common, 0.1f, 1.0f};
+    switch (kind) {
+    case ESP_VISION_LIBS_FILTER_HISTEQ:
+        return esp_vision_libs_image_histeq(context, &source, NULL, &histeq, image);
+    case ESP_VISION_LIBS_FILTER_MEAN:
+        return esp_vision_libs_image_mean(context, &source, NULL, &common, image);
+    case ESP_VISION_LIBS_FILTER_MEDIAN:
+        return esp_vision_libs_image_median(context, &source, NULL, &median, image);
+    case ESP_VISION_LIBS_FILTER_MODE:
+        return esp_vision_libs_image_mode(context, &source, NULL, &common, image);
+    case ESP_VISION_LIBS_FILTER_MIDPOINT:
+        return esp_vision_libs_image_midpoint(context, &source, NULL, &midpoint, image);
+    case ESP_VISION_LIBS_FILTER_CONVOLVE:
+        return esp_vision_libs_image_convolve(context, &source, NULL, &convolve, image);
+    case ESP_VISION_LIBS_FILTER_GAUSSIAN:
+        return esp_vision_libs_image_gaussian(context, &source, NULL, &gaussian, image);
+    case ESP_VISION_LIBS_FILTER_LAPLACIAN:
+        return esp_vision_libs_image_laplacian(context, &source, NULL, &laplacian, image);
+    case ESP_VISION_LIBS_FILTER_BILATERAL:
+        return esp_vision_libs_image_bilateral(context, &source, NULL, &bilateral, image);
+    case ESP_VISION_LIBS_FILTER_ERODE_DILATE:
+        return esp_vision_libs_image_dilate(context, &source, NULL, &morph, image);
+    case ESP_VISION_LIBS_FILTER_OPEN_CLOSE:
+        return esp_vision_libs_image_open(context, &source, NULL, &morph, image);
+    case ESP_VISION_LIBS_FILTER_HAT:
+        return esp_vision_libs_image_top_hat(context, &source, NULL, &morph, image);
+    }
+    return ESP_VISION_LIBS_INVALID_ARGUMENT;
+}
+
+static int queried_filter_workspace_contract(esp_vision_libs_context_t reference)
+{
+    enum { W = 33, H = 16 };
+    const size_t rows[] = {8, W, W * 2};
+    _Alignas(16) uint8_t a[(W * 2 + 5) * H], b[sizeof(a)];
+    uint8_t mask_data[(W + 3) * H];
+    const esp_vision_libs_image_view_t mask = {mask_data, sizeof(mask_data), W, H, W + 3, ESP_VISION_LIBS_GRAY8};
+    for (size_t i = 0; i < sizeof(mask_data); ++i) {
+        mask_data[i] = (uint8_t)(i * 41);
+    }
+    for (unsigned format = ESP_VISION_LIBS_GRAY1; format <= ESP_VISION_LIBS_RGB565_LE; ++format) {
+        for (unsigned variant = 0; variant < 2; ++variant) {
+            const size_t stride = rows[format] + variant * 5;
+            for (unsigned kind = ESP_VISION_LIBS_FILTER_HISTEQ; kind <= ESP_VISION_LIBS_FILTER_HAT; ++kind) {
+                if (format == ESP_VISION_LIBS_GRAY1 && kind == ESP_VISION_LIBS_FILTER_HISTEQ) {
+                    continue;
+                }
+                for (uint32_t radius = 1; radius <= 3; ++radius) {
+                    for (size_t i = 0; i < sizeof(a); ++i) {
+                        a[i] = b[i] = (uint8_t)(i * 73 + i / 5);
+                    }
+                    esp_vision_libs_image_buffer_t image = {a, stride * H, W, H, stride, format};
+                    esp_vision_libs_image_buffer_t oracle = {b, stride * H, W, H, stride, format};
+                    const esp_vision_libs_image_view_t source = {a, stride * H, W, H, stride, format};
+                    const esp_vision_libs_image_view_t *selected = variant ? &mask : NULL;
+                    size_t workspace;
+                    const uint32_t r = kind == ESP_VISION_LIBS_FILTER_HISTEQ ? 0 : radius;
+                    OK(esp_vision_libs_image_filter_workspace(kind, &source, r, selected, &workspace));
+                    esp_vision_libs_context_config_t limits = context_configuration();
+                    limits.workspace_internal_bytes = workspace;
+                    limits.workspace_psram_bytes = 0;
+                    esp_vision_libs_context_t bounded = NULL;
+                    OK(esp_vision_libs_context_create(&limits, &bounded));
+                    OK(workspace_filter_run(bounded, kind, &image, r, selected));
+                    OK(workspace_filter_run(reference, kind, &oracle, r, selected));
+                    CHECK(memcmp(a, b, sizeof(a)) == 0);
+                    esp_vision_libs_memory_info_t memory;
+                    OK(esp_vision_libs_context_get_memory_info(bounded, &memory));
+                    CHECK(memory.workspace_internal_high_water <= workspace);
+                    OK(esp_vision_libs_context_destroy(&bounded));
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 int vision_libs_s2_filter_contract(void)
 {
     esp_vision_libs_context_t context = NULL;
@@ -2021,6 +2116,7 @@ int vision_libs_s2_filter_contract(void)
     OK(esp_vision_libs_context_create(&configuration, &context));
     CHECK(gray8_bounded_filter_contract(context) == 0);
     CHECK(gray5_rows_contract() == 0);
+    CHECK(queried_filter_workspace_contract(context) == 0);
     CHECK(gray3_aligned_spans_contract(context) == 0);
     CHECK(gray1_morph_contract() == 0);
     CHECK(rgb565_mean_rows_contract() == 0);
@@ -2396,7 +2492,13 @@ int vision_libs_s2_statistics_contract(void)
         const float mult = (bucket_count - 1) / 255.0f;
         expected[(size_t)roundf(15 * mult)] += 2;
         expected[(size_t)roundf(20 * mult)] += 4;
-        OK(esp_vision_libs_image_histogram(context, &padded, &roi, &reduced, &histogram));
+        esp_vision_libs_context_config_t exact_config = context_configuration();
+        exact_config.workspace_psram_bytes = 0;
+        OK(esp_vision_libs_image_histogram_workspace(&padded, &reduced, &exact_config.workspace_internal_bytes));
+        esp_vision_libs_context_t exact = NULL;
+        OK(esp_vision_libs_context_create(&exact_config, &exact));
+        OK(esp_vision_libs_image_histogram(exact, &padded, &roi, &reduced, &histogram));
+        OK(esp_vision_libs_context_destroy(&exact));
         for (size_t i = 0; i < bucket_count; ++i) {
             CHECK(bins[i] == expected[i] * (1.0f / 6));
         }

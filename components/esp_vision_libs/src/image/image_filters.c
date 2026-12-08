@@ -351,6 +351,45 @@ static esp_vision_libs_status_t gaussian_gray3_run(
     return status;
 }
 
+esp_vision_libs_status_t esp_vision_libs_image_filter_workspace(
+    esp_vision_libs_filter_workspace_kind_t kind,
+    const esp_vision_libs_image_view_t *source, uint32_t radius,
+    const esp_vision_libs_image_view_t *mask, size_t *workspace_bytes)
+{
+    size_t area;
+    const size_t kernel_limit = kind >= ESP_VISION_LIBS_FILTER_ERODE_DILATE ? INT_MAX : INT32_MAX / 255;
+    if (!evl_api_enum(kind, ESP_VISION_LIBS_FILTER_HAT) || !evl_api_image(source) ||
+            !evl_api_mask(mask, source->width, source->height) ||
+            !evl_api_window(radius, &area) || area > kernel_limit ||
+            ((kind == ESP_VISION_LIBS_FILTER_GAUSSIAN || kind == ESP_VISION_LIBS_FILTER_LAPLACIAN) && radius > 15) ||
+            !evl_api_array(workspace_bytes, 1, sizeof(*workspace_bytes)) ||
+            (uintptr_t)workspace_bytes % _Alignof(size_t) ||
+            evl_api_overlap(workspace_bytes, sizeof(*workspace_bytes), source, sizeof(*source)) ||
+            evl_api_overlap(workspace_bytes, sizeof(*workspace_bytes), source->data, source->size_bytes) ||
+            (mask && (evl_api_overlap(workspace_bytes, sizeof(*workspace_bytes), mask, sizeof(*mask)) ||
+                      evl_api_overlap(workspace_bytes, sizeof(*workspace_bytes), mask->data, mask->size_bytes)))) {
+        return ESP_VISION_LIBS_INVALID_ARGUMENT;
+    }
+    if (source->format > ESP_VISION_LIBS_RGB565_LE ||
+            (kind == ESP_VISION_LIBS_FILTER_HISTEQ && source->format == ESP_VISION_LIBS_GRAY1)) {
+        return ESP_VISION_LIBS_UNSUPPORTED;
+    }
+    if (kind == ESP_VISION_LIBS_FILTER_HISTEQ && source->format == ESP_VISION_LIBS_GRAY8 && !mask) {
+        *workspace_bytes = 256 * sizeof(uint32_t) + _Alignof(uint32_t) - 1;
+        return ESP_VISION_LIBS_OK;
+    }
+    if (kind == ESP_VISION_LIBS_FILTER_MEAN) {
+        if (radius == 1 && source->format == ESP_VISION_LIBS_RGB565_LE) {
+            return esp_vision_libs_image_rgb565_mean3_workspace(source, workspace_bytes);
+        }
+        if (radius == 2 && source->format == ESP_VISION_LIBS_GRAY8) {
+            *workspace_bytes = (size_t)source->width * GRAY5_ROWS;
+            return ESP_VISION_LIBS_OK;
+        }
+    }
+    return evl_imlib_filter_workspace(kind, source, radius, area, mask, workspace_bytes);
+}
+
 esp_vision_libs_status_t esp_vision_libs_image_binary(
     esp_vision_libs_context_t context,
     const esp_vision_libs_image_view_t *source,

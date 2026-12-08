@@ -34,16 +34,7 @@ void py_libs_get_histogram(histogram_t *out, image_t *image, rectangle_t *roi, l
         },
     };
     size_t workspace;
-    if (source.format == ESP_VISION_LIBS_GRAY8 && config.bin_count[0] <= 256) {
-        workspace = 2048;
-    } else if (source.format == ESP_VISION_LIBS_RGB565_LE &&
-               config.bin_count[0] <= COLOR_L_MAX - COLOR_L_MIN + 1 &&
-               config.bin_count[1] <= COLOR_A_MAX - COLOR_A_MIN + 1 &&
-               config.bin_count[2] <= COLOR_B_MAX - COLOR_B_MIN + 1) {
-        workspace = 4096;
-    } else {
-        workspace = py_libs_workspace(image);
-    }
+    py_libs_check(esp_vision_libs_image_histogram_workspace(&source, &config, &workspace));
     esp_vision_libs_context_t context = py_libs_context(workspace);
     py_libs_finish(context, esp_vision_libs_image_histogram(context, &source, &area, &config, &result));
 }
