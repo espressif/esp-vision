@@ -78,7 +78,7 @@ static mp_obj_t mp_vfs_open(size_t,mp_obj_t *,mp_map_t *);
 static mp_obj_t mp_stream_close(mp_obj_t);
 static void fb_alloc_mark(void);
 static void fb_alloc_free_till_mark(void);
-static void *fb_alloc_all(uint32_t *,int);
+static void *fb_alloc(uint32_t,int);
 static void fb_free(void);
 static void fb_free_buffer(void *);
 static void umm_alloc_mark(void);
@@ -89,7 +89,10 @@ SHIMS = r'''
 static void umm_alloc_mark(void){}
 static void umm_alloc_free_till_mark(void){}
 static unsigned char input[]={INPUT_BYTES};
-static struct stream {size_t pos;bool open;} streams[512];
+#define LARGE_FILE_BYTES (2 * FILE_BUFFER_BYTES + 17)
+static uint8_t written[LARGE_FILE_BYTES];
+static struct stream {size_t pos,size;bool open,large,writing;} streams[512];
+static size_t allocation_size;
 static int opens,closes,close_calls,reads,seeks,writes;
 static int fail_open,fail_read,fail_seek,fail_write,fail_close,fail_alloc;
 static bool direct_error,short_read,check_abort_order,close_before_release;
@@ -103,7 +106,12 @@ static bool failing(int count,int failure,const char *msg) {
 static mp_obj_t mp_vfs_open(size_t n,mp_obj_t *a,mp_map_t *m) {
     (void)a;(void)m;assert(n==2);
     if(opens+1==fail_open)nlr_raise("open failure");
-    assert(opens<512);struct stream *s=&streams[opens++];*s=(struct stream){.open=true};return s;
+    assert(opens<512);
+    struct stream *s=&streams[opens++];
+    bool large=!strcmp(a[0],"large.bin"), writing=!strcmp(a[1],"wb");
+    *s=(struct stream){.open=true,.large=large,.writing=writing,
+                       .size=writing ? 0 : large ? LARGE_FILE_BYTES : sizeof(input)};
+    return s;
 }
 static mp_obj_t mp_stream_close(mp_obj_t obj) {
     struct stream *s=obj;close_calls++;if(!s->open)return NULL;
@@ -117,13 +125,24 @@ static mp_obj_t mp_stream_close(mp_obj_t obj) {
 static mp_uint_t stream_read(mp_obj_t obj,void *data,mp_uint_t n,int *err) {
     (void)err;struct stream *s=obj;assert(s->open);reads++;
     if(failing(reads,fail_read,"read callback failure"))return MP_STREAM_ERROR;
-    n=OMV_MIN(n,sizeof(input)-s->pos);if(short_read && n)n--;
-    memcpy(data,input+s->pos,n);s->pos+=n;return n;
+    n=OMV_MIN(n,s->size-s->pos);if(short_read && n)n--;
+    if (s->large) {
+        for (size_t i=0; i<n; i++) ((uint8_t *)data)[i]=(s->pos+i)%251;
+    } else {
+        memcpy(data,input+s->pos,n);
+    }
+    s->pos+=n;return n;
 }
 static mp_uint_t stream_write(mp_obj_t obj,const void *data,mp_uint_t n,int *err) {
-    (void)data;(void)err;struct stream *s=obj;assert(s->open);writes++;
+    (void)err;struct stream *s=obj;assert(s->open);writes++;
     if(failing(writes,fail_write,"write callback failure"))return MP_STREAM_ERROR;
-    s->pos+=n;return n;
+    if (s->large) {
+        assert(s->pos+n<=sizeof(written));
+        memcpy(written+s->pos,data,n);
+    }
+    s->pos+=n;
+    if (s->pos>s->size)s->size=s->pos;
+    return n;
 }
 static mp_uint_t stream_ioctl(mp_obj_t obj,mp_uint_t request,mp_uint_t arg,int *err) {
     (void)err;struct stream *s=obj;assert(s->open);
@@ -131,15 +150,16 @@ static mp_uint_t stream_ioctl(mp_obj_t obj,mp_uint_t request,mp_uint_t arg,int *
     assert(request==MP_STREAM_SEEK);seeks++;
     if(failing(seeks,fail_seek,"seek callback failure"))return MP_STREAM_ERROR;
     struct mp_stream_seek_t *seek=(void *)arg;
-    seek->offset+=(seek->whence==SEEK_END?sizeof(input):seek->whence==SEEK_CUR?s->pos:0);
-    assert(seek->offset>=0 && (size_t)seek->offset<=sizeof(input));s->pos=seek->offset;return 0;
+    if(seek->whence==SEEK_END)seek->offset+=(off_t)s->size;
+    if(seek->whence==SEEK_CUR)seek->offset+=(off_t)s->pos;
+    assert(seek->offset>=0 && (size_t)seek->offset<=s->size);s->pos=seek->offset;return 0;
 }
 static const mp_stream_p_t stream_api={stream_read,stream_write,stream_ioctl};
 static const mp_stream_p_t *mp_get_stream_raise(mp_obj_t obj,int op){(void)obj;(void)op;return &stream_api;}
 static void fb_alloc_mark(void){assert(depth<128);allocations[depth++]=(typeof(allocations[0])){.mark=true};}
-static void *fb_alloc_all(uint32_t *size,int hint){
+static void *fb_alloc(uint32_t size,int hint){
     (void)hint;if(fail_alloc)nlr_raise("allocation failure");
-    *size=64;void *p=malloc(*size);assert(p);memset(p,0xa5,*size);
+    allocation_size=size;void *p=malloc(size);assert(p);memset(p,0xa5,size);
     allocations[depth++]=(typeof(allocations[0])){.ptr=p};return p;
 }
 static void fb_free(void){assert(depth);free(allocations[--depth].ptr);}
@@ -227,10 +247,61 @@ int main(int argc,char **argv){
         py_image_alloc_cleanup_t cleanup;py_image_alloc_cleanup_begin(&cleanup,false);
         file_t fp;file_open(&fp,"valid.jpg",false,FA_READ);file_seek(&fp,3);file_buffer_on(&fp);
         assert(file_buffer_offset==3);
-        uint32_t size;void *later=fb_alloc_all(&size,0);memset(later,0x71,size);
+        uint32_t size=64;void *later=fb_alloc(size,0);memset(later,0x71,size);
         assert(depth==3);file_close(&fp);assert(depth==2 && !file_buffer_pointer);
         for(size_t i=0;i<size;i++)assert(((uint8_t *)later)[i]==0x71);
         nlr_pop_jump_callback(true);assert_empty();
+    }else if(!strcmp(argv[1],"stream_read_boundaries")){
+        file_t fp;
+        file_open(&fp,"large.bin",false,FA_READ);
+        file_seek(&fp,3);
+        file_buffer_on(&fp);
+        assert(allocation_size==FILE_BUFFER_BYTES);
+        uint8_t data[2*FILE_BUFFER_BYTES-3];
+        int seeks_before=seeks;
+        file_read(&fp,data,sizeof(data));
+        assert(seeks==seeks_before && reads==2);
+        for(size_t i=0;i<sizeof(data);i++)assert(data[i]==(i+3)%251);
+        assert(file_tell(&fp)==2*FILE_BUFFER_BYTES && !file_eof(&fp));
+        file_read(&fp,NULL,5);
+        assert(file_tell(&fp)==2*FILE_BUFFER_BYTES+5 && !file_eof(&fp));
+        file_buffer_off(&fp);
+        assert(!file_buffer_owner && file_tell(&fp)==2*FILE_BUFFER_BYTES+5);
+        file_read(&fp,data,12);
+        for(size_t i=0;i<12;i++)assert(data[i]==(2*FILE_BUFFER_BYTES+5+i)%251);
+        assert(file_eof(&fp));
+        file_close(&fp);
+        assert_empty();
+    }else if(!strcmp(argv[1],"buffered_eof")){
+        static file_t fp;
+        static uint8_t data[4]={0xa5,0xa5,0xa5,0xa5};
+        file_open(&fp,"large.bin",true,FA_READ);
+        file_read(&fp,data,1);
+        file_seek(&fp,LARGE_FILE_BYTES-2);
+        assert(file_tell(&fp)==LARGE_FILE_BYTES-2);
+        nlr_buf_t nlr;
+        if(!nlr_push(&nlr)){file_read(&fp,data,sizeof(data));assert(0);}
+        assert(!strcmp(nlr.ret_val,"Failed to read requested bytes!"));
+        assert(data[0]==(LARGE_FILE_BYTES-2)%251 && data[1]==(LARGE_FILE_BYTES-1)%251);
+        assert(data[2]==0xa5 && data[3]==0xa5);
+        assert_empty();
+    }else if(!strcmp(argv[1],"stream_write_boundaries")){
+        file_t fp;
+        file_open(&fp,"large.bin",true,FA_WRITE|FA_CREATE_ALWAYS);
+        uint8_t data[LARGE_FILE_BYTES];
+        for(size_t i=0;i<sizeof(data);i++)data[i]=i%251;
+        file_write(&fp,data,sizeof(data));
+        assert(allocation_size==FILE_BUFFER_BYTES && writes==2);
+        assert(file_tell(&fp)==sizeof(data) && file_size(&fp)==sizeof(data));
+        file_sync(&fp);
+        assert(writes==3 && !memcmp(written,data,sizeof(data)));
+        file_seek(&fp,5);
+        file_write(&fp,"abc",3);
+        assert(file_tell(&fp)==8 && file_size(&fp)==sizeof(data));
+        file_seek(&fp,8);
+        assert(writes==4 && !memcmp(written+5,"abc",3) && written[8]==data[8]);
+        file_close(&fp);
+        assert_empty();
     }else if(!strcmp(argv[1],"counts")){
         load_geometry("valid.jpg");assert_empty();printf("%d %d %d\n",reads,seeks,opens);return 0;
     }else{abort();}
@@ -337,6 +408,15 @@ class ImageIoLifetimeTests(unittest.TestCase):
 
     def test_closing_other_file_does_not_release_active_buffer(self):
         self.run_case('independent_close')
+
+    def test_bounded_read_crosses_full_blocks_and_preserves_cursor(self):
+        self.run_case('stream_read_boundaries')
+
+    def test_read_past_final_block_reports_eof_without_copying_stale_bytes(self):
+        self.run_case('buffered_eof')
+
+    def test_bounded_write_flushes_on_sync_and_seek(self):
+        self.run_case('stream_write_boundaries')
 
 
 if __name__ == '__main__':
