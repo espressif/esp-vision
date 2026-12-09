@@ -37,12 +37,15 @@
 #include "file_utils.h"
 #define FF_MIN(x, y)    (((x) < (y))?(x):(y))
 
-// File buffering support
+// Cap the streaming buffer independently of file size and heap fragmentation.
+#define FILE_BUFFER_BYTES (4U * 1024U)
+
 static file_t *file_buffer_owner = NULL;
 static uint32_t file_buffer_offset = 0;
 static uint8_t *file_buffer_pointer = 0;
 static uint32_t file_buffer_size = 0;
 static uint32_t file_buffer_index = 0;
+static uint32_t file_buffer_read_size = 0;
 
 static void file_buffer_discard(file_t *fp) {
     if (file_buffer_owner == fp && file_buffer_pointer != NULL) {
@@ -153,10 +156,12 @@ void file_buffer_init0() {
     file_buffer_pointer = 0;
     file_buffer_size = 0;
     file_buffer_index = 0;
+    file_buffer_read_size = 0;
 }
 
 void file_buffer_on(file_t *fp) {
-    if (!fp || fp->fp == MP_OBJ_NULL) {
+    if (!fp || fp->fp == MP_OBJ_NULL ||
+            (fp->flags & (FA_READ | FA_WRITE)) == (FA_READ | FA_WRITE)) {
         return;
     }
 
@@ -167,31 +172,32 @@ void file_buffer_on(file_t *fp) {
     file_guard_begin(&guard, fp);
     off_t current_pos = file_seek_helper(fp, 0, SEEK_CUR);
     uint32_t offset = current_pos % 4;
-    uint32_t size = 0;
-    uint8_t *allocation = fb_alloc_all(&size, FB_ALLOC_PREFER_SIZE);
-    if (allocation == NULL || size <= offset) {
-        fb_free_buffer(allocation);
-        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("No memory!"));
-    }
+    uint8_t *allocation = fb_alloc(FILE_BUFFER_BYTES, FB_ALLOC_PREFER_SIZE);
     file_buffer_owner = fp;
     file_buffer_offset = offset;
     file_buffer_pointer = allocation + offset;
-    file_buffer_size = size - offset;
+    file_buffer_size = FILE_BUFFER_BYTES - offset;
     file_buffer_index = 0;
-
-    if (fp->flags & FA_READ) {
-        // Pre-fill buffer for reading
-        off_t file_end = file_seek_helper(fp, 0, SEEK_END);
-        file_seek_helper(fp, current_pos, SEEK_SET);
-        uint32_t file_remaining = file_end - current_pos;
-        uint32_t can_do = FF_MIN(file_buffer_size, file_remaining);
-
-        size_t bytes = file_read_helper(fp, file_buffer_pointer, can_do);
-        if (bytes != can_do) {
-            file_read_fail(fp);
-        }
-    }
     nlr_pop_jump_callback(false);
+}
+
+static void file_buffer_align(uint32_t offset) {
+    uint8_t *allocation = file_buffer_pointer - file_buffer_offset;
+    file_buffer_offset = offset % 4;
+    file_buffer_pointer = allocation + file_buffer_offset;
+    file_buffer_size = FILE_BUFFER_BYTES - file_buffer_offset;
+}
+
+static void file_flush(file_t *fp) {
+    if (!file_buffer_index) {
+        return;
+    }
+    size_t bytes = file_write_helper(fp, file_buffer_pointer, file_buffer_index);
+    if (bytes != file_buffer_index) {
+        file_write_fail(fp);
+    }
+    file_buffer_align(file_buffer_offset + file_buffer_index);
+    file_buffer_index = 0;
 }
 
 void file_buffer_off(file_t *fp) {
@@ -200,48 +206,36 @@ void file_buffer_off(file_t *fp) {
     }
     file_guard_t guard;
     file_guard_begin(&guard, fp);
-    if (file_buffer_index && fp->fp != MP_OBJ_NULL && (fp->flags & FA_WRITE)) {
-        size_t bytes = file_write_helper(fp, file_buffer_pointer, file_buffer_index);
-        if (bytes != file_buffer_index) {
-            file_write_fail(fp);
-        }
+    if (fp->flags & FA_WRITE) {
+        file_flush(fp);
+    } else if (file_buffer_index < file_buffer_read_size) {
+        off_t unread = file_buffer_read_size - file_buffer_index;
+        file_seek_helper(fp, -unread, SEEK_CUR);
     }
     file_buffer_discard(fp);
     nlr_pop_jump_callback(false);
 }
 
-OMV_ATTR_ALWAYS_INLINE static void file_fill(file_t *fp) {
-    if (file_buffer_index == file_buffer_size) {
-        file_buffer_pointer -= file_buffer_offset;
-        file_buffer_size += file_buffer_offset;
-        file_buffer_offset = 0;
-        file_buffer_index = 0;
-
-        // Calculate remaining bytes in file
+static void file_fill(file_t *fp) {
+    if (file_buffer_index < file_buffer_read_size) {
+        return;
+    }
+    file_buffer_align(file_buffer_offset + file_buffer_read_size);
+    size_t count = file_read_helper(fp, file_buffer_pointer, file_buffer_size);
+    if (!count) {
+        file_read_fail(fp);
+    }
+    if (count < file_buffer_size) {
+        // Verify a short read is the final block. Full reads need no seeks.
         off_t current_pos = file_seek_helper(fp, 0, SEEK_CUR);
         off_t file_end = file_seek_helper(fp, 0, SEEK_END);
-        file_seek_helper(fp, current_pos, SEEK_SET);
-        uint32_t file_remaining = file_end - current_pos;
-        uint32_t can_do = FF_MIN(file_buffer_size, file_remaining);
-
-        size_t bytes = file_read_helper(fp, file_buffer_pointer, can_do);
-        if (bytes != can_do) {
+        if (current_pos < file_end) {
             file_read_fail(fp);
         }
+        file_seek_helper(fp, current_pos, SEEK_SET);
     }
-}
-
-OMV_ATTR_ALWAYS_INLINE static void file_flush(file_t *fp) {
-    if (file_buffer_index == file_buffer_size) {
-        size_t bytes = file_write_helper(fp, file_buffer_pointer, file_buffer_index);
-        if (bytes != file_buffer_index) {
-            file_write_fail(fp);
-        }
-        file_buffer_pointer -= file_buffer_offset;
-        file_buffer_size += file_buffer_offset;
-        file_buffer_offset = 0;
-        file_buffer_index = 0;
-    }
+    file_buffer_read_size = count;
+    file_buffer_index = 0;
 }
 
 void file_open(file_t *fp, const char *path, bool buffered, uint32_t flags) {
@@ -295,7 +289,11 @@ void file_close(file_t *fp) {
         // file_buffer_off protects its flush and releases only this file's
         // buffer. Preserve the stream if close fails, so persistent ImageIO
         // files can retry; temporary files have an enclosing file guard.
-        file_buffer_off(fp);
+        if (fp->flags & FA_WRITE) {
+            file_buffer_off(fp);
+        } else {
+            file_buffer_discard(fp);
+        }
         mp_stream_close(fp->fp);
         fp->fp = MP_OBJ_NULL;
     }
@@ -303,7 +301,15 @@ void file_close(file_t *fp) {
 
 void file_seek(file_t *fp, size_t offset) {
     if (fp && fp->fp) {
-        file_seek_helper(fp, offset, SEEK_SET);
+        if (file_buffer_owner == fp && (fp->flags & FA_WRITE)) {
+            file_flush(fp);
+        }
+        off_t position = file_seek_helper(fp, offset, SEEK_SET);
+        if (file_buffer_owner == fp) {
+            file_buffer_align(position % 4);
+            file_buffer_index = 0;
+            file_buffer_read_size = 0;
+        }
     }
 }
 
@@ -327,6 +333,9 @@ void file_sync(file_t *fp) {
         return;
     }
 
+    if (file_buffer_owner == fp && (fp->flags & FA_WRITE)) {
+        file_flush(fp);
+    }
     const mp_stream_p_t *stream_p = mp_get_stream_raise(fp->fp, MP_STREAM_OP_WRITE);
     mp_uint_t res = stream_p->ioctl(fp->fp, MP_STREAM_FLUSH, 0, &err);
     if (res == MP_STREAM_ERROR) {
@@ -338,7 +347,7 @@ size_t file_tell(file_t *fp) {
     if (file_buffer_owner == fp && file_buffer_pointer) {
         off_t stream_pos = file_seek_helper(fp, 0, SEEK_CUR);
         if (fp->flags & FA_READ) {
-            return stream_pos - file_buffer_size + file_buffer_index;
+            return stream_pos - file_buffer_read_size + file_buffer_index;
         } else {
             return stream_pos + file_buffer_index;
         }
@@ -355,7 +364,8 @@ size_t file_size(file_t *fp) {
         if (fp->flags & FA_READ) {
             return file_end;
         } else {
-            return file_end + file_buffer_index;
+            off_t buffered_end = current_pos + file_buffer_index;
+            return file_end > buffered_end ? file_end : buffered_end;
         }
     }
     off_t current_pos = file_seek_helper(fp, 0, SEEK_CUR);
@@ -365,8 +375,8 @@ size_t file_size(file_t *fp) {
 }
 
 bool file_eof(file_t *fp) {
-    if (file_buffer_owner == fp && file_buffer_pointer && (fp->flags & FA_READ)) {
-        return file_buffer_index >= file_buffer_size;
+    if (file_buffer_owner == fp && file_buffer_index < file_buffer_read_size) {
+        return false;
     }
     off_t current_pos = file_seek_helper(fp, 0, SEEK_CUR);
     off_t file_end = file_seek_helper(fp, 0, SEEK_END);
@@ -379,47 +389,26 @@ void file_read(file_t *fp, void *data, size_t size) {
         return;
     }
 
-    if (data == NULL) {
-        // Skip bytes
+    if (file_buffer_owner == fp) {
+        while (size) {
+            file_fill(fp);
+            size_t count = FF_MIN(size, file_buffer_read_size - file_buffer_index);
+            if (data != NULL) {
+                memcpy(data, file_buffer_pointer + file_buffer_index, count);
+                data = (uint8_t *)data + count;
+            }
+            file_buffer_index += count;
+            size -= count;
+        }
+    } else if (data == NULL) {
         uint8_t byte;
-        if (file_buffer_owner == fp && file_buffer_pointer) {
-            for (size_t i = 0; i < size; i++) {
-                file_fill(fp);
-                byte = file_buffer_pointer[file_buffer_index++];
-            }
-        } else {
-            for (size_t i = 0; i < size; i++) {
-                size_t bytes = file_read_helper(fp, &byte, 1);
-                if (bytes != 1) {
-                    file_read_fail(fp);
-                }
+        while (size--) {
+            if (file_read_helper(fp, &byte, 1) != 1) {
+                file_read_fail(fp);
             }
         }
-        return;
-    }
-
-    if (file_buffer_owner == fp && file_buffer_pointer) {
-        if (size <= 4) {
-            for (size_t i = 0; i < size; i++) {
-                file_fill(fp);
-                ((uint8_t *) data)[i] = file_buffer_pointer[file_buffer_index++];
-            }
-        } else {
-            while (size) {
-                file_fill(fp);
-                uint32_t file_buffer_space_left = file_buffer_size - file_buffer_index;
-                uint32_t can_do = FF_MIN(size, file_buffer_space_left);
-                memcpy(data, file_buffer_pointer + file_buffer_index, can_do);
-                file_buffer_index += can_do;
-                data = ((uint8_t *) data) + can_do;
-                size -= can_do;
-            }
-        }
-    } else {
-        size_t bytes = file_read_helper(fp, data, size);
-        if (bytes != size) {
-            file_read_fail(fp);
-        }
+    } else if (file_read_helper(fp, data, size) != size) {
+        file_read_fail(fp);
     }
 }
 
@@ -437,7 +426,9 @@ void file_write(file_t *fp, const void *data, size_t size) {
             file_buffer_index += can_do;
             data = ((const uint8_t *) data) + can_do;
             size -= can_do;
-            file_flush(fp);
+            if (file_buffer_index == file_buffer_size) {
+                file_flush(fp);
+            }
         }
     } else {
         size_t bytes = file_write_helper(fp, data, size);

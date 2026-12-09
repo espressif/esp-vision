@@ -83,7 +83,7 @@ static void umm_alloc_mark(void){
 static void umm_alloc_free_till_mark(void){assert(umm_depth);free(umm_data);umm_data=NULL;umm_depth=0;}
 
 static void fb_alloc_mark(void){assert(depth<64);native[depth++]=NULL;}
-static void *fb_alloc(size_t n,int hint){(void)hint;assert(depth<64);void *p=malloc(n);assert(p);native[depth++]=p;return p;}
+static void *fb_alloc(uint32_t n,int hint){(void)hint;assert(depth<64);void *p=malloc(n);assert(p);native[depth++]=p;return p;}
 static void fb_free(void){assert(depth);free(native[--depth]);}
 static void fb_alloc_free_till_mark(void){while(depth){bool mark=!native[depth-1];fb_free();if(mark)return;}}
 static image_t *py_image_cobj(mp_obj_t obj){return &((py_image_obj_t *)obj)->_cobj;}
