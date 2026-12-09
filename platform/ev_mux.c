@@ -119,8 +119,15 @@ typedef struct {
     uint8_t frames_used;
     uint32_t congested_at_ms;
     bool congested;
-    ev_mux_frame_t frames[EV_MUX_QUEUE_FRAMES];
+    ev_mux_frame_t *frames;
 } ev_mux_target_queue_t;
+
+typedef struct {
+    uint8_t payloads[EV_MUX_ARENA_BYTES];
+#if CONFIG_SPIRAM
+    ev_mux_frame_t frames[EV_MUX_TARGET_COUNT][EV_MUX_QUEUE_FRAMES];
+#endif
+} ev_mux_arena_t;
 
 typedef struct {
     bool allocated;
@@ -179,7 +186,10 @@ typedef enum {
     EV_MUX_FRAME_STALE,
 } ev_mux_frame_auth_t;
 
-static uint8_t *s_arena_slab;
+static ev_mux_arena_t *s_arena_slab;
+#if !CONFIG_SPIRAM
+static ev_mux_frame_t s_internal_frames[EV_MUX_TARGET_COUNT][EV_MUX_QUEUE_FRAMES];
+#endif
 static uint8_t *s_tcp_arena;
 static ev_mux_target_queue_t s_targets[EV_MUX_TARGET_COUNT];
 static ev_mux_ticket_state_t s_tickets[EV_MUX_TICKET_COUNT];
@@ -245,7 +255,7 @@ static bool ev_mux_queue_is_tcp(const ev_mux_target_queue_t *queue)
     return (queue != NULL) && (queue->arena == s_tcp_arena);
 }
 
-static uint8_t *ev_mux_arena_alloc(void)
+static ev_mux_arena_t *ev_mux_arena_alloc(void)
 {
 #if CONFIG_SPIRAM
     // Boards configured for PSRAM must not consume internal memory reserved
@@ -253,10 +263,10 @@ static uint8_t *ev_mux_arena_alloc(void)
     if (!esp_psram_is_initialized()) {
         return NULL;
     }
-    return esp_vision_memory_malloc_caps(EV_MUX_ARENA_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return esp_vision_memory_malloc_caps(sizeof(ev_mux_arena_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 #else
     // Preserve the existing internal-memory behavior on boards without PSRAM.
-    return esp_vision_memory_malloc_caps(EV_MUX_ARENA_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    return esp_vision_memory_malloc_caps(sizeof(ev_mux_arena_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 #endif
 }
 
@@ -272,24 +282,32 @@ static void ev_mux_target_queues_reset(void)
         queue->frames_used = 0;
         queue->congested_at_ms = 0;
         queue->congested = false;
-        memset(queue->frames, 0, sizeof(queue->frames));
+        queue->frames = NULL;
     }
 }
 
 static void ev_mux_target_queues_bind(void)
 {
-    s_tcp_arena = s_arena_slab + (EV_MUX_SERIAL_TARGETS * EV_MUX_QUEUE_BYTES);
+    uint8_t *payloads = s_arena_slab->payloads;
+    s_tcp_arena = payloads + (EV_MUX_SERIAL_TARGETS * EV_MUX_QUEUE_BYTES);
     for (size_t i = 0; i < EV_MUX_TARGET_COUNT; ++i) {
         __atomic_store_n(&s_special_partial_frame[i], (uintptr_t)0, __ATOMIC_RELEASE);
         ev_mux_target_queue_t *queue = &s_targets[i];
         queue->arena = (i < EV_MUX_SERIAL_TARGETS) ?
-                       (s_arena_slab + (i * EV_MUX_QUEUE_BYTES)) : s_tcp_arena;
+                       (payloads + (i * EV_MUX_QUEUE_BYTES)) : s_tcp_arena;
+#if CONFIG_SPIRAM
+        // These frames are processed by the transport tasks. Their RTOS
+        // mutexes and the hardware buffers stay in internal memory.
+        queue->frames = s_arena_slab->frames[i];
+#else
+        queue->frames = s_internal_frames[i];
+#endif
         queue->free_blocks = (i < EV_MUX_SERIAL_TARGETS) ? UINT64_MAX : 0;
         queue->bytes_used = 0;
         queue->frames_used = 0;
         queue->congested_at_ms = 0;
         queue->congested = false;
-        memset(queue->frames, 0, sizeof(queue->frames));
+        memset(queue->frames, 0, EV_MUX_QUEUE_FRAMES * sizeof(*queue->frames));
     }
     portENTER_CRITICAL(&s_tcp_quota_mux);
     s_tcp_free_blocks = UINT64_MAX;
@@ -661,7 +679,7 @@ esp_err_t ev_mux_init0(void)
     }
 
     esp_err_t result = ESP_ERR_NO_MEM;
-    uint8_t *arena = ev_mux_arena_alloc();
+    ev_mux_arena_t *arena = ev_mux_arena_alloc();
     if ((arena != NULL) && ev_mux_init_locks()) {
         s_arena_slab = arena;
         ev_mux_target_queues_bind();

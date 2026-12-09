@@ -190,7 +190,7 @@ static void mock_reset_mux(void)
     for (size_t i = 0; i < EV_MUX_TARGET_COUNT; ++i) {
         ev_mux_target_queue_t *queue = &s_targets[i];
         queue->mutex_storage.taken = false;
-        memset(queue->frames, 0, sizeof(queue->frames));
+        memset(queue->frames, 0, EV_MUX_QUEUE_FRAMES * sizeof(*queue->frames));
         queue->bytes_used = 0;
         queue->frames_used = 0;
         queue->congested = false;
@@ -252,6 +252,7 @@ static void assert_mux_init_unpublished(void)
     assert(s_tx_task == NULL);
     for (size_t i = 0; i < EV_MUX_TARGET_COUNT; ++i) {
         assert(s_targets[i].arena == NULL);
+        assert(s_targets[i].frames == NULL);
     }
 }
 
@@ -272,10 +273,12 @@ static void test_arena_init_failure_retry_and_idempotence(void)
     assert(ev_mux_init0() == ESP_ERR_NO_MEM);
     assert(s_heap_alloc_calls == (allocations_before + 1));
     assert(s_heap_free_calls == frees_before);
-    assert(s_heap_last_size == (64u * 1024u));
 #if CONFIG_SPIRAM
+    assert(s_heap_last_size == (64u * 1024u) +
+           EV_MUX_TARGET_COUNT * EV_MUX_QUEUE_FRAMES * sizeof(ev_mux_frame_t));
     assert(s_heap_last_caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
 #else
+    assert(s_heap_last_size == (64u * 1024u));
     assert(s_heap_last_caps == (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 #endif
     assert_mux_init_unpublished();
@@ -292,12 +295,20 @@ static void test_arena_init_failure_retry_and_idempotence(void)
     assert(s_heap_free_calls == (frees_before + 1));
     assert(s_initialized);
     assert(s_arena_slab != NULL);
-    assert(s_tcp_arena == (s_arena_slab + (EV_MUX_SERIAL_TARGETS * EV_MUX_QUEUE_BYTES)));
+    assert(s_tcp_arena == (s_arena_slab->payloads + (EV_MUX_SERIAL_TARGETS * EV_MUX_QUEUE_BYTES)));
     for (size_t i = 0; i < EV_MUX_SERIAL_TARGETS; ++i) {
-        assert(s_targets[i].arena == (s_arena_slab + (i * EV_MUX_QUEUE_BYTES)));
+        assert(s_targets[i].arena == (s_arena_slab->payloads + (i * EV_MUX_QUEUE_BYTES)));
     }
     for (size_t i = EV_MUX_SERIAL_TARGETS; i < EV_MUX_TARGET_COUNT; ++i) {
         assert(s_targets[i].arena == s_tcp_arena);
+    }
+    for (size_t i = 0; i < EV_MUX_TARGET_COUNT; ++i) {
+#if CONFIG_SPIRAM
+        assert(s_targets[i].frames == s_arena_slab->frames[i]);
+#else
+        assert(s_targets[i].frames == s_internal_frames[i]);
+#endif
+        assert(!s_targets[i].frames[0].used);
     }
 
     assert(ev_mux_init0() == ESP_OK);
