@@ -11,9 +11,49 @@
 
 static py_libs_owner_t *owners;
 
+// The VM serializes model load and release under its GIL. The shared arena
+// ceiling replaces the former 16 MiB cap per Python owner.
+#define PY_LIBS_SHARED_ARENA_LIMIT (16U * 1024U * 1024U)
+#define PY_LIBS_PSRAM_HEADROOM (64U * 1024U)
+#define PY_LIBS_PSRAM_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+
+static size_t model_psram_available(void)
+{
+    size_t free = heap_caps_get_free_size(PY_LIBS_PSRAM_CAPS);
+    return free > PY_LIBS_PSRAM_HEADROOM ? free - PY_LIBS_PSRAM_HEADROOM : 0;
+}
+
+void py_libs_model_check_psram(void)
+{
+    if (heap_caps_get_free_size(PY_LIBS_PSRAM_CAPS) < PY_LIBS_PSRAM_HEADROOM) {
+        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("Insufficient PSRAM headroom for model"));
+    }
+}
+
+size_t py_libs_model_arena_available(void)
+{
+    size_t remaining = PY_LIBS_SHARED_ARENA_LIMIT;
+    for (const py_libs_owner_t *owner = owners; owner; owner = owner->next) {
+        esp_vision_libs_memory_info_t memory;
+        py_libs_check(esp_vision_libs_context_get_memory_info(owner->context, &memory));
+        if (memory.model_arena_bytes >= remaining) {
+            return 0;
+        }
+        remaining -= memory.model_arena_bytes;
+    }
+    return remaining;
+}
+
 py_libs_owner_t *py_libs_owner_new(size_t workspace_bytes)
 {
-    esp_vision_libs_context_t context = py_libs_context(workspace_bytes);
+    if (workspace_bytes && workspace_bytes > model_psram_available()) {
+        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("Insufficient PSRAM for model workspace"));
+    }
+    esp_vision_libs_context_t context = py_libs_psram_context(workspace_bytes);
+    if (workspace_bytes && heap_caps_get_free_size(PY_LIBS_PSRAM_CAPS) < PY_LIBS_PSRAM_HEADROOM) {
+        py_libs_finish(context, ESP_VISION_LIBS_OK);
+        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("Insufficient PSRAM headroom for model"));
+    }
     py_libs_owner_t *owner = esp_vision_memory_malloc_preferred(sizeof(*owner), MALLOC_CAP_8BIT,
                                                                 ESP_VISION_MEMORY_PREFER_SPIRAM);
     if (!owner) {
@@ -84,14 +124,15 @@ esp_vision_libs_asset_source_t py_libs_owner_asset(py_libs_owner_t *owner, size_
     if (slot >= 3 || owner->assets[slot] || !size) {
         mp_raise_ValueError(MP_ERROR_TEXT("Invalid model asset"));
     }
-    owner->assets[slot] = esp_vision_memory_aligned_alloc_caps(16, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!owner->assets[slot]) {
-        owner->assets[slot] = esp_vision_memory_aligned_alloc_caps(16, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (size > model_psram_available()) {
+        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("Insufficient PSRAM for model weights"));
     }
+    owner->assets[slot] = esp_vision_memory_aligned_alloc_caps(16, size, PY_LIBS_PSRAM_CAPS);
     if (!owner->assets[slot]) {
-        py_libs_check(ESP_VISION_LIBS_NO_MEMORY);
+        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("Could not allocate contiguous PSRAM for model weights"));
     }
     owner->asset_sizes[slot] = size;
+    py_libs_model_check_psram();
     file_read(&file, owner->assets[slot], size);
     file_close(&file);
     nlr_pop_jump_callback(false);
@@ -102,27 +143,38 @@ esp_vision_libs_asset_source_t py_libs_owner_asset(py_libs_owner_t *owner, size_
 
 void py_libs_owner_load(py_libs_owner_t *owner, esp_vision_libs_backend_t backend)
 {
-    // ESP-DL allocates exact, separate arenas after planning. Its aggregate
-    // limit must be independent of the largest block in either heap.
-    const size_t arena_limit = 16 * 1024 * 1024;
-    size_t capacity = arena_limit;
+    py_libs_model_check_psram();
+    size_t capacity = py_libs_model_arena_available();
+    if (!capacity) {
+        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("Shared model arena budget exhausted"));
+    }
     if (backend != ESP_VISION_LIBS_ESPDL) {
-        capacity = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        // TFLite probes in a contiguous block before trimming the allocation.
+        size_t available = model_psram_available();
+        size_t largest = heap_caps_get_largest_free_block(PY_LIBS_PSRAM_CAPS);
+        // Include contiguous headroom for allocator metadata and model setup.
+        largest = largest > PY_LIBS_PSRAM_HEADROOM ? largest - PY_LIBS_PSRAM_HEADROOM : 0;
+        if (largest < available) {
+            available = largest;
+        }
+        if (available < capacity) {
+            capacity = available;
+        }
         if (!capacity) {
-            capacity = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+            mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("Insufficient PSRAM for contiguous TFLite arena with headroom"));
         }
-        if (capacity > arena_limit) {
-            capacity = arena_limit;
-        }
-        // TFLite probes with a single block before trimming the reservation.
-        capacity = capacity > 64 * 1024 ? capacity - 64 * 1024 : 0;
     }
     esp_vision_libs_model_config_t config = {
         .backend = backend,
         .weights = {.kind = ESP_VISION_LIBS_MEMORY_BORROW, .data = owner->assets[0], .size_bytes = owner->asset_sizes[0]},
         .arena_limit_bytes = capacity,
     };
-    py_libs_check(esp_vision_libs_model_load(owner->context, &config, &owner->model));
+    esp_vision_libs_status_t status = esp_vision_libs_model_load(owner->context, &config, &owner->model);
+    if (status == ESP_VISION_LIBS_NO_MEMORY) {
+        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("Libs could not allocate model resources"));
+    }
+    py_libs_check(status);
+    py_libs_model_check_psram();
 }
 
 void py_libs_owner_active(const py_libs_owner_t *owner)

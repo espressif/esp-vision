@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -35,6 +36,15 @@ void *esp_vision_memory_aligned_calloc(size_t alignment,
                                        size_t size,
                                        uint32_t required_caps);
 void *esp_vision_memory_realloc(void *ptr, size_t size, uint32_t required_caps);
+
+/* Admission snapshot for discretionary allocations. Uncalibrated boards have no floor. */
+typedef enum {
+    ESP_VISION_MEMORY_DMA_HEADROOM_OK,
+    ESP_VISION_MEMORY_DMA_HEADROOM_LOW_TOTAL,
+    ESP_VISION_MEMORY_DMA_HEADROOM_SMALL_BLOCK,
+} esp_vision_memory_dma_headroom_t;
+
+esp_vision_memory_dma_headroom_t esp_vision_memory_dma_headroom(void);
 
 /* Exact-capability variants intentionally skip the automatic class policy. */
 void *esp_vision_memory_malloc_caps(size_t size, uint32_t caps);

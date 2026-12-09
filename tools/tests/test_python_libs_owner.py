@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 HARNESS = r'''
 #include <assert.h>
+#include <setjmp.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
@@ -33,8 +34,96 @@ static void tracked_free(void *p) {
     for(int i=0;i<3;i++)if(p && p==assets[i]){assets[i]=NULL;freed_assets++;}
     free(p);
 }
-static esp_vision_libs_context_t py_libs_context(size_t bytes) {(void)bytes;return (void *)(uintptr_t)1;}
-static void py_libs_finish(esp_vision_libs_context_t c,esp_vision_libs_status_t s) {(void)c;(void)s;abort();}
+static size_t model_workspace, psram_largest, expected_arena_limit=64*1024;
+static size_t psram_free=20*1024*1024, resident_arena[64];
+static unsigned asset_allocations, model_loads, next_context, context_count, dma_calls, dma_reject_call;
+static esp_vision_memory_dma_headroom_t dma_rejection = ESP_VISION_MEMORY_DMA_HEADROOM_LOW_TOTAL;
+static bool fail_psram_workspace;
+static jmp_buf memory_error;
+static const char *memory_error_text;
+
+static void py_libs_check(esp_vision_libs_status_t status) {
+    if (status==ESP_VISION_LIBS_NO_MEMORY)longjmp(memory_error,1);
+    assert(status==ESP_VISION_LIBS_OK);
+}
+
+static size_t heap_caps_get_free_size(uint32_t caps) {
+    assert(caps==(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    return psram_free;
+}
+esp_vision_memory_dma_headroom_t esp_vision_memory_dma_headroom(void) {
+    return ++dma_calls == dma_reject_call ? dma_rejection : ESP_VISION_MEMORY_DMA_HEADROOM_OK;
+}
+static size_t heap_caps_get_largest_free_block(uint32_t caps) {
+    assert(caps==(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    return psram_largest;
+}
+
+esp_vision_libs_status_t esp_vision_libs_context_create(
+        const esp_vision_libs_context_config_t *config, esp_vision_libs_context_t *ctx) {
+    if (fail_psram_workspace && config->workspace_psram_bytes) {
+        return ESP_VISION_LIBS_NO_MEMORY;
+    }
+    if (config->workspace_internal_bytes) {
+        assert(config->allow_psram_fallback_to_internal && !config->workspace_psram_bytes);
+    } else {
+        assert(!config->allow_psram_fallback_to_internal);
+        model_workspace=config->workspace_psram_bytes;
+    }
+    assert(++next_context<64);
+    context_count++;
+    *ctx=(void *)(uintptr_t)next_context;
+    return ESP_VISION_LIBS_OK;
+}
+
+void *esp_vision_memory_aligned_alloc_caps(size_t alignment, size_t size, uint32_t caps) {
+    assert(caps==(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    assert(alignment==16 && size==16);
+    asset_allocations++;
+    return psram_largest>=size ? malloc(size) : NULL;
+}
+
+typedef struct {int opened;} file_t;
+typedef struct {int unused;} file_guard_t;
+#define FA_READ 1
+#define FA_OPEN_EXISTING 0
+#define MP_ERROR_TEXT(text) text
+#define mp_raise_ValueError(text) abort()
+#define mp_raise_msg(type, text) raise_memory_error(text)
+static _Noreturn void raise_memory_error(const char *text) {
+    memory_error_text = text;
+    longjmp(memory_error, 1);
+}
+static void file_guard_begin(file_guard_t *guard,file_t *fp) {(void)guard;(void)fp;}
+static void file_open(file_t *fp,const char *path,bool buffered,uint32_t flags) {
+    assert(!strcmp(path,"weights") && !buffered && flags==FA_READ);
+    fp->opened=1;
+}
+static size_t file_size(file_t *fp) {assert(fp->opened);return 16;}
+static void file_read(file_t *fp,void *data,size_t bytes) {assert(fp->opened);memset(data,3,bytes);}
+static void file_close(file_t *fp) {assert(fp->opened);fp->opened=0;}
+static void nlr_pop_jump_callback(bool run) {assert(!run);}
+
+esp_vision_libs_status_t esp_vision_libs_model_load(esp_vision_libs_context_t context,
+        const esp_vision_libs_model_config_t *config,esp_vision_libs_model_t *out) {
+    assert(context && config->backend==ESP_VISION_LIBS_TFLITE);
+    assert(config->weights.kind==ESP_VISION_LIBS_MEMORY_BORROW);
+    assert(config->weights.data && config->weights.size_bytes==16);
+    assert(config->arena_limit_bytes==expected_arena_limit);
+    resident_arena[(uintptr_t)context]=expected_arena_limit;
+    model_loads++;
+    *out=(void *)(uintptr_t)2;
+    return ESP_VISION_LIBS_OK;
+}
+esp_vision_libs_status_t esp_vision_libs_context_get_memory_info(
+        esp_vision_libs_context_t context,esp_vision_libs_memory_info_t *info) {
+    *info=(esp_vision_libs_memory_info_t){.model_arena_bytes=resident_arena[(uintptr_t)context]};
+    return ESP_VISION_LIBS_OK;
+}
+static void py_libs_finish(esp_vision_libs_context_t context,esp_vision_libs_status_t status) {
+    assert(esp_vision_libs_context_destroy(&context)==ESP_VISION_LIBS_OK);
+    py_libs_check(status);
+}
 esp_vision_libs_status_t esp_vision_libs_tracker_destroy(esp_vision_libs_tracker_t *p) {
     if(tracker_busy)return ESP_VISION_LIBS_BUSY;
     *p=NULL;return ESP_VISION_LIBS_OK;
@@ -45,6 +134,9 @@ esp_vision_libs_status_t esp_vision_libs_model_unload(esp_vision_libs_model_t *p
 }
 esp_vision_libs_status_t esp_vision_libs_context_destroy(esp_vision_libs_context_t *p) {
     if(context_busy)return ESP_VISION_LIBS_BUSY;
+    assert(context_count && *p);
+    context_count--;
+    resident_arena[(uintptr_t)*p]=0;
     *p=NULL;return ESP_VISION_LIBS_OK;
 }
 static void (*abort_callback)(void *);
@@ -83,6 +175,59 @@ int main(void) {
     owner=NULL;
     owner=py_libs_owner_new(0);py_libs_owner_guard(&guard,&owner);
     abort_callback(abort_arg);assert(!owner && !owners);
+
+    owner=py_libs_owner_new(4096);assert(model_workspace==4096);
+    if(!setjmp(memory_error)){py_libs_owner_asset(owner,0,"weights");assert(0);}
+    assert(asset_allocations==1 && !owner->assets[0]);
+    psram_largest=32*1024;
+    esp_vision_libs_asset_source_t asset=py_libs_owner_asset(owner,0,"weights");
+    assert(asset_allocations==2 && asset.data==owner->assets[0]);
+    if(!setjmp(memory_error)){py_libs_owner_load(owner,ESP_VISION_LIBS_TFLITE);assert(0);}
+    assert(!owner->model && model_loads==0);
+    assert(strstr(memory_error_text, "contiguous TFLite arena"));
+    psram_largest=128*1024;
+    py_libs_owner_load(owner,ESP_VISION_LIBS_TFLITE);
+    assert(owner->model && model_loads==1);
+    assert(py_libs_model_arena_available()==16*1024*1024-64*1024);
+    py_libs_owner_t *peer=py_libs_owner_new(0);
+    py_libs_owner_asset(peer,0,"weights");
+    psram_largest=20*1024*1024;
+    expected_arena_limit=16*1024*1024-64*1024;
+    psram_free = 64 * 1024 - 1;
+    if (!setjmp(memory_error)) {
+        py_libs_owner_load(peer, ESP_VISION_LIBS_TFLITE);
+        assert(0);
+    }
+    assert(!peer->model && strstr(memory_error_text, "PSRAM headroom"));
+    psram_free = 20 * 1024 * 1024;
+    // A resident peer and low internal DMA must not prevent a PSRAM-backed load.
+    dma_reject_call = dma_calls + 1;
+    py_libs_owner_load(peer,ESP_VISION_LIBS_TFLITE);
+    assert(peer->model && !py_libs_model_arena_available());
+    assert(dma_calls + 1 == dma_reject_call);
+    dma_reject_call = 0;
+    py_libs_owner_t *extra = py_libs_owner_new(0);
+    if (!setjmp(memory_error)) {
+        py_libs_owner_load(extra, ESP_VISION_LIBS_TFLITE);
+        assert(0);
+    }
+    assert(!extra->model && strstr(memory_error_text, "Shared model arena budget"));
+    assert(py_libs_owner_close(&extra) == ESP_VISION_LIBS_OK);
+    assert(py_libs_owner_close(&owner)==ESP_VISION_LIBS_OK);
+    assert(py_libs_model_arena_available()==64*1024);
+    assert(py_libs_owner_close(&peer)==ESP_VISION_LIBS_OK && !owners);
+    assert(py_libs_model_arena_available()==16*1024*1024 && !context_count);
+
+    fail_psram_workspace=true;
+    esp_vision_libs_context_t fallback=py_libs_create_context(4096,true);
+    assert(fallback && esp_vision_libs_context_destroy(&fallback)==ESP_VISION_LIBS_OK);
+    dma_reject_call=dma_calls+1;
+    if(!setjmp(memory_error)){py_libs_create_context(4096,true);assert(0);}
+    assert(!context_count && strstr(memory_error_text, "too little free internal DMA memory"));
+    dma_reject_call=dma_calls+2;
+    dma_rejection = ESP_VISION_MEMORY_DMA_HEADROOM_SMALL_BLOCK;
+    if(!setjmp(memory_error)){py_libs_create_context(4096,true);assert(0);}
+    assert(!context_count && strstr(memory_error_text, "too small a contiguous internal DMA block"));
     return 0;
 }
 '''
@@ -254,7 +399,7 @@ int main(void) {
             result = subprocess.run([str(binary)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_busy_partial_cleanup_guard_and_reset(self):
+    def test_owner_cleanup_and_model_psram_policy(self):
         cc = shutil.which('cc')
         if not cc:
             self.skipTest('native C compiler unavailable')
@@ -263,15 +408,28 @@ int main(void) {
             (path / 'py').mkdir()
             (path / 'py/obj.h').write_text('#pragma once\n')
             (path / 'py/nlr.h').write_text('#pragma once\ntypedef struct {void *previous;} nlr_jump_callback_node_t;\n')
-            (path / 'esp_heap_caps.h').write_text('#pragma once\n#define MALLOC_CAP_8BIT (1U << 2)\n')
+            (path / 'esp_heap_caps.h').write_text('#pragma once\n#define MALLOC_CAP_8BIT (1U << 2)\n'
+                                                  '#define MALLOC_CAP_INTERNAL (1U << 11)\n'
+                                                  '#define MALLOC_CAP_SPIRAM (1U << 10)\n')
+            source = (ROOT / 'modules/py_libs.c').read_text()
+            context = ''.join(function(source, signature) for signature in (
+                'static void py_libs_check_dma_headroom(',
+                'static esp_vision_libs_context_t py_libs_create_context(',
+                'esp_vision_libs_context_t py_libs_psram_context('))
             source = (ROOT / 'modules/py_libs_model.c').read_text()
+            limits = '\n'.join(line for line in source.splitlines() if line.startswith('#define PY_LIBS_')) + '\n'
             selected = ''.join(function(source, signature) for signature in (
+                'static size_t model_psram_available(',
+                'size_t py_libs_model_arena_available(',
+                'void py_libs_model_check_psram(',
                 'py_libs_owner_t *py_libs_owner_new(',
                 'esp_vision_libs_status_t py_libs_owner_close(',
                 'static void owner_abort(',
                 'void py_libs_owner_guard(',
+                'esp_vision_libs_asset_source_t py_libs_owner_asset(',
+                'void py_libs_owner_load(',
                 'void py_libs_models_reset('))
-            (path / 'test.c').write_text(HARNESS + selected + CASES)
+            (path / 'test.c').write_text(HARNESS + limits + context + selected + CASES)
             binary = path / 'test'
             result = subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror',
                                      '-DCONFIG_ESP_VISION_LIBS_ESPDL=1', '-DCONFIG_ESP_VISION_LIBS_TRACKING=1',
@@ -279,6 +437,57 @@ int main(void) {
                                      '-I', str(ROOT / 'platform'),
                                      '-I', str(ROOT / 'components/esp_vision_libs/include'),
                                      str(path / 'test.c'), '-o', str(binary)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result = subprocess.run([str(binary)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_p4_dma_headroom_checks_internal_dma_total_and_largest_block(self):
+        cc = shutil.which('cc')
+        if not cc:
+            self.skipTest('native C compiler unavailable')
+        source = (ROOT / 'platform/ev_memory.c').read_text()
+        implementation = function(source, 'esp_vision_memory_dma_headroom_t esp_vision_memory_dma_headroom(')
+        board = (ROOT / 'boards/ESP32_P4X_EYE/boardconfig.h').read_text()
+        limits = '\n'.join(line for line in board.splitlines() if line.startswith('#define ESP_VISION_DMA_MIN_'))
+        harness = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "ev_memory.h"
+#define MALLOC_CAP_INTERNAL (1U << 11)
+#define MALLOC_CAP_DMA (1U << 3)
+static size_t total, largest;
+static size_t heap_caps_get_free_size(uint32_t caps) {
+    assert(caps == (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+    return total;
+}
+static size_t heap_caps_get_largest_free_block(uint32_t caps) {
+    assert(caps == (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+    return largest;
+}
+'''
+        cases = r'''
+int main(void) {
+    total = ESP_VISION_DMA_MIN_FREE - 1;
+    largest = ESP_VISION_DMA_MIN_LARGEST;
+    assert(esp_vision_memory_dma_headroom() == ESP_VISION_MEMORY_DMA_HEADROOM_LOW_TOTAL);
+    total = ESP_VISION_DMA_MIN_FREE;
+    --largest;
+    assert(esp_vision_memory_dma_headroom() == ESP_VISION_MEMORY_DMA_HEADROOM_SMALL_BLOCK);
+    ++largest;
+    assert(esp_vision_memory_dma_headroom() == ESP_VISION_MEMORY_DMA_HEADROOM_OK);
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / 'esp_heap_caps.h').write_text('#pragma once\n')
+            test = path / 'test.c'
+            test.write_text(harness + limits + '\n' + implementation + cases)
+            binary = path / 'test'
+            result = subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', str(test),
+                                     '-I', str(path), '-I', str(ROOT / 'platform'),
+                                     '-o', str(binary)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             result = subprocess.run([str(binary)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

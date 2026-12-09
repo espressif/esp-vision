@@ -52,6 +52,10 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Changed
 
+- Share Python model arena capacity across loaded ESP-DL and TFLite models and NanoTrack graphs. Check both total and contiguous internal DMA headroom for P4X-EYE image workspace fallback. Document the per-call ceiling on the temporary NanoTrack template arena.
+
+- Keep Python model weight buffers, Libs model workspaces and the TFLite arena in PSRAM. Raise `MemoryError` when the required PSRAM is unavailable.
+
 - Record S31 native ESPDet target-test PSRAM peaks and contiguous availability across workspace preparation and inference, including the duplicate preparation result.
 
 - Select measured image acceleration paths for P4X-EYE, S31 Mosaico and S3-EYE. Preserve C fallback for ineligible layouts and operations.

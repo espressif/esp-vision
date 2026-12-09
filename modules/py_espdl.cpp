@@ -260,6 +260,7 @@ static mp_obj_t espdl_espdet_make_new(const mp_obj_type_t *type, size_t n_args, 
     py_libs_owner_load(self->owner, ESP_VISION_LIBS_ESPDL);
     const auto config = detector_config(self);
     py_libs_check(esp_vision_libs_espdet_prepare_workspace(self->owner->model, &config));
+    py_libs_model_check_psram();
     nlr_pop_jump_callback(false);
     return MP_OBJ_FROM_PTR(self);
 }
@@ -935,8 +936,13 @@ static mp_obj_t espdl_nanotrack_make_new(const mp_obj_type_t *type, size_t n_arg
     config.template_model.kind = ESP_VISION_LIBS_MEMORY_BORROW;
     config.search_model = py_libs_owner_asset(self->owner, 1, mp_obj_str_get_str(args[ARG_search].u_obj));
     config.head_model = py_libs_owner_asset(self->owner, 2, mp_obj_str_get_str(args[ARG_head].u_obj));
-    config.arena_limit_bytes = 16 * 1024 * 1024;
+    py_libs_model_check_psram();
+    config.arena_limit_bytes = py_libs_model_arena_available();
+    if (!config.arena_limit_bytes) {
+        py_libs_check(ESP_VISION_LIBS_NO_MEMORY);
+    }
     py_libs_check(esp_vision_libs_tracker_create(self->owner->context, &config, &self->owner->tracker));
+    py_libs_model_check_psram();
     nlr_pop_jump_callback(false);
     return MP_OBJ_FROM_PTR(self);
 }
@@ -950,7 +956,9 @@ static mp_obj_t espdl_nanotrack_init(mp_obj_t self_in, mp_obj_t image_in, mp_obj
     template_guard.owner = self->owner;
     nlr_push_jump_callback(&template_guard.callback, espdl_nanotrack_release_template);
     auto source = py_libs_owner_asset(self->owner, 0, mp_obj_str_get_str(self->template_path));
-    auto status = esp_vision_libs_tracker_init_with_template(self->owner->tracker, &image, &roi, &source);
+    py_libs_model_check_psram();
+    auto status = esp_vision_libs_tracker_init_with_template_limit(self->owner->tracker, &image, &roi, &source,
+                                                                   py_libs_model_arena_available());
     nlr_pop_jump_callback(true);
     py_libs_check(status);
     self->initialized = true;

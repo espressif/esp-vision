@@ -9,6 +9,7 @@
 #include <stdbool.h>
 
 #include "sdkconfig.h"
+#include "boardconfig.h"
 
 #ifndef CONFIG_SPIRAM
 #define CONFIG_SPIRAM (0)
@@ -17,6 +18,20 @@
 #ifndef CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL
 #define CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL (0)
 #endif
+
+esp_vision_memory_dma_headroom_t esp_vision_memory_dma_headroom(void)
+{
+#if defined(ESP_VISION_DMA_MIN_FREE) && defined(ESP_VISION_DMA_MIN_LARGEST)
+    const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA;
+    if (heap_caps_get_free_size(caps) < ESP_VISION_DMA_MIN_FREE) {
+        return ESP_VISION_MEMORY_DMA_HEADROOM_LOW_TOTAL;
+    }
+    if (heap_caps_get_largest_free_block(caps) < ESP_VISION_DMA_MIN_LARGEST) {
+        return ESP_VISION_MEMORY_DMA_HEADROOM_SMALL_BLOCK;
+    }
+#endif
+    return ESP_VISION_MEMORY_DMA_HEADROOM_OK;
+}
 
 typedef enum {
     ESP_VISION_MEMORY_OP_MALLOC,

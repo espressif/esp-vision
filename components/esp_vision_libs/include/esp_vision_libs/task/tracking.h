@@ -38,6 +38,7 @@ typedef struct {
     esp_vision_libs_tracker_algorithm_t algorithm;
     /** Empty MEMORY_BORROW (NULL path/data, zero bytes) defers the template to init_with_template. Search and head remain required. */
     esp_vision_libs_asset_source_t template_model, search_model, head_model;
+    /** Combined budget for the resident search/head arenas and temporary template arena. */
     size_t arena_limit_bytes;
 } esp_vision_libs_tracker_config_t;
 
@@ -91,6 +92,26 @@ esp_vision_libs_status_t esp_vision_libs_tracker_init_with_template(
     const esp_vision_libs_image_view_t *image,
     const esp_vision_libs_rect_t *roi,
     const esp_vision_libs_asset_source_t *template_model);
+
+/**
+ * @brief Initialize with an additional ceiling on the temporary template arena.
+ * @details Uses the smaller of this ceiling and the unused tracker arena budget.
+ *     Zero forbids the template allocation and leaves the previous target intact.
+ * @param[in] tracker Live tracker handle with its search and head models loaded.
+ * @param[in] image Borrowed source pixels, immutable for this synchronous call.
+ * @param[in] roi Required target rectangle, at least 10 by 10 pixels, contained in image.
+ * @param[in] template_model Required asset descriptor. MEMORY_BORROW bytes must be 16-byte aligned
+ *     and immutable until this call returns.
+ * @param[in] template_arena_limit_bytes Maximum bytes for this call's temporary template arena.
+ * @return ESP_VISION_LIBS_OK on success, ESP_VISION_LIBS_NO_MEMORY if the budget cannot fit the
+ *     template arena, or another error from esp_vision_libs_status_t.
+ */
+esp_vision_libs_status_t esp_vision_libs_tracker_init_with_template_limit(
+    esp_vision_libs_tracker_t tracker,
+    const esp_vision_libs_image_view_t *image,
+    const esp_vision_libs_rect_t *roi,
+    const esp_vision_libs_asset_source_t *template_model,
+    size_t template_arena_limit_bytes);
 
 /**
  * @brief Advance an initialized tracker and return its box and score.

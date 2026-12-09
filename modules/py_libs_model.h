@@ -24,6 +24,8 @@ py_libs_owner_t *py_libs_owner_new(size_t workspace_bytes);
 esp_vision_libs_status_t py_libs_owner_close(py_libs_owner_t **owner);
 void py_libs_owner_guard(py_libs_owner_guard_t *guard, py_libs_owner_t **owner);
 esp_vision_libs_asset_source_t py_libs_owner_asset(py_libs_owner_t *owner, size_t slot, const char *path);
+size_t py_libs_model_arena_available(void);
+void py_libs_model_check_psram(void);
 void py_libs_owner_load(py_libs_owner_t *owner, esp_vision_libs_backend_t backend);
 void py_libs_owner_active(const py_libs_owner_t *owner);
 void py_libs_models_reset(void);

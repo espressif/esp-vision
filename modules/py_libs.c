@@ -4,6 +4,7 @@
 #include "py_image_view.h"
 #include "py/runtime.h"
 #include "esp_heap_caps.h"
+#include "ev_memory.h"
 #include "esp_vision_image_compat.h"
 #include "omv_common.h"
 
@@ -26,28 +27,58 @@ void py_libs_check(esp_vision_libs_status_t status)
     }
 }
 
-esp_vision_libs_context_t py_libs_context(size_t workspace_bytes)
+static void py_libs_check_dma_headroom(esp_vision_memory_dma_headroom_t headroom)
 {
-    // Only snapshot both heaps when choosing where to reserve a workspace.
-    // With zero reservation the port allocator still checks every allocation.
-    const size_t internal = workspace_bytes ? heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : SIZE_MAX;
-    const size_t psram = workspace_bytes ? heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : SIZE_MAX;
-    const bool use_internal = workspace_bytes > psram;
-    if (use_internal && workspace_bytes > internal) {
-        py_libs_check(ESP_VISION_LIBS_NO_MEMORY);
+    if (headroom == ESP_VISION_MEMORY_DMA_HEADROOM_LOW_TOTAL) {
+        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("Image workspace fallback leaves too little free internal DMA memory"));
     }
+    if (headroom == ESP_VISION_MEMORY_DMA_HEADROOM_SMALL_BLOCK) {
+        mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("Image workspace fallback leaves too small a contiguous internal DMA block"));
+    }
+}
+
+static esp_vision_libs_context_t py_libs_create_context(size_t workspace_bytes, bool allow_internal_fallback)
+{
     esp_vision_libs_context_config_t config = {
-        .workspace_internal_bytes = use_internal ? workspace_bytes : 0,
-        .workspace_psram_bytes = use_internal ? 0 : workspace_bytes,
-        .persistent_internal_limit = internal,
-        .persistent_psram_limit = psram,
-        .total_peak_internal_limit = internal,
-        .total_peak_psram_limit = psram,
-        .allow_psram_fallback_to_internal = true,
+        .workspace_psram_bytes = workspace_bytes,
+        .persistent_internal_limit = SIZE_MAX,
+        .persistent_psram_limit = SIZE_MAX,
+        .total_peak_internal_limit = SIZE_MAX,
+        .total_peak_psram_limit = SIZE_MAX,
+        // The zero-workspace compatibility path can still make small
+        // operation-specific allocations. Models always stay on PSRAM policy.
+        .allow_psram_fallback_to_internal = allow_internal_fallback && !workspace_bytes,
     };
     esp_vision_libs_context_t context = NULL;
-    py_libs_check(esp_vision_libs_context_create(&config, &context));
+    esp_vision_libs_status_t status = esp_vision_libs_context_create(&config, &context);
+    if (status == ESP_VISION_LIBS_NO_MEMORY && workspace_bytes && allow_internal_fallback) {
+        py_libs_check_dma_headroom(esp_vision_memory_dma_headroom());
+        config.workspace_psram_bytes = 0;
+        config.workspace_internal_bytes = workspace_bytes;
+        // Several compatibility operators address their scratch through the
+        // PSRAM slot, including when the workspace is explicitly internal.
+        config.allow_psram_fallback_to_internal = true;
+        status = esp_vision_libs_context_create(&config, &context);
+        if (status == ESP_VISION_LIBS_OK) {
+            esp_vision_memory_dma_headroom_t headroom = esp_vision_memory_dma_headroom();
+            if (headroom != ESP_VISION_MEMORY_DMA_HEADROOM_OK) {
+                py_libs_finish(context, ESP_VISION_LIBS_OK);
+                py_libs_check_dma_headroom(headroom);
+            }
+        }
+    }
+    py_libs_check(status);
     return context;
+}
+
+esp_vision_libs_context_t py_libs_context(size_t workspace_bytes)
+{
+    return py_libs_create_context(workspace_bytes, true);
+}
+
+esp_vision_libs_context_t py_libs_psram_context(size_t workspace_bytes)
+{
+    return py_libs_create_context(workspace_bytes, false);
 }
 
 void py_libs_finish(esp_vision_libs_context_t context, esp_vision_libs_status_t status)

@@ -19,6 +19,8 @@ esp_vision_libs_rect_t py_libs_roi(const struct rectangle *roi);
 esp_vision_libs_thresholds_t py_libs_thresholds(const struct list *list, bool invert, esp_vision_libs_threshold_t items[32], const struct image *image);
 void py_libs_check(esp_vision_libs_status_t status);
 esp_vision_libs_context_t py_libs_context(size_t workspace_bytes);
+// Context control structures may still use internal RAM, subject to Libs' budget.
+esp_vision_libs_context_t py_libs_psram_context(size_t workspace_bytes);
 esp_vision_libs_context_t py_libs_mask_context(const esp_vision_libs_image_buffer_t *destination);
 esp_vision_libs_context_t py_libs_draw_context(const esp_vision_libs_image_buffer_t *destination);
 void py_libs_finish(esp_vision_libs_context_t context, esp_vision_libs_status_t status);

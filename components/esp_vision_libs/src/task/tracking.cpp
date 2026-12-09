@@ -48,12 +48,20 @@ extern "C" esp_vision_libs_status_t esp_vision_libs_tracker_init_with_template(e
                                                                                const esp_vision_libs_image_view_t *image, const esp_vision_libs_rect_t *roi,
                                                                                const esp_vision_libs_asset_source_t *source)
 {
+    return esp_vision_libs_tracker_init_with_template_limit(t, image, roi, source, SIZE_MAX);
+}
+
+extern "C" esp_vision_libs_status_t esp_vision_libs_tracker_init_with_template_limit(
+    esp_vision_libs_tracker_t t, const esp_vision_libs_image_view_t *image,
+    const esp_vision_libs_rect_t *roi, const esp_vision_libs_asset_source_t *source,
+    size_t template_arena_limit_bytes)
+{
     if (!t || !evl_api_image(image) || !evl_api_array(roi, 1, sizeof(*roi)) || !evl_api_roi(roi, image->width, image->height) || roi->width < 10 || roi->height < 10 ||
             !evl_api_array(source, 1, sizeof(*source)) || !evl_api_asset(source) ||
             (source->kind == ESP_VISION_LIBS_MEMORY_BORROW && reinterpret_cast<uintptr_t>(source->data) % 16)) {
         return ESP_VISION_LIBS_INVALID_ARGUMENT;
     }
-    return evl_tracker_backend_init(t, image, roi, source);
+    return evl_tracker_backend_init(t, image, roi, source, template_arena_limit_bytes);
 }
 extern "C" esp_vision_libs_status_t esp_vision_libs_tracker_update(esp_vision_libs_tracker_t t,
                                                                    const esp_vision_libs_image_view_t *image, const esp_vision_libs_track_config_t *config, esp_vision_libs_track_result_t *out)

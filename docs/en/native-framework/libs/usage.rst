@@ -133,6 +133,8 @@ Resource limits
 
 TFLite treats ``arena_limit_bytes`` as the probe ceiling, then retains its measured arena requirement plus up to 1024 bytes of headroom within that ceiling; ``arena_bytes`` reports the retained allocation. The temporary probe contributes to the context peak.
 
+For NanoTrack, ``arena_limit_bytes`` covers the resident search and head arenas plus the temporary template arena while it is in use. ``esp_vision_libs_tracker_init_with_template_limit()`` can further limit the template allocation at initialization, for example when other models are sharing the caller's budget.
+
 CPU image scratch uses the configured workspaces. An internal-memory preference selects the internal workspace only when one is reserved; a PSRAM-only workspace remains valid. Pool exhaustion does not silently select another workspace.
 
 Filled rectangles and masked clear write directly to caller-owned GRAY1, GRAY8 and RGB565_LE canvases, including padded or unaligned rows, with zero workspace and no changes to padding. Rectangle outlines also write directly to tightly packed, even-width RGB565_LE canvases with a four-byte aligned base. Other outline layouts use staging and preserve row padding. Histogram inputs, difference images and filter masks may also be borrowed for the synchronous call when their layout is compatible. Neighborhood filters retain workspace for the pixels they modify.
