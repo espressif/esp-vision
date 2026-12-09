@@ -60,6 +60,7 @@ esp_vision_libs_status_t esp_vision_libs_histogram_threshold(
  * @param[in] image Caller-owned image, independent of the context.
  * @param[in] config Histogram bin counts, thresholds and optional difference image.
  * @param[out] workspace_bytes Alignment-safe bound, unchanged on error.
+ * @return ESP_VISION_LIBS_OK if sized, otherwise an error from esp_vision_libs_status_t.
  * @details The caller supplies the output bins separately. The bound applies to any valid ROI.
  */
 esp_vision_libs_status_t esp_vision_libs_image_histogram_workspace(

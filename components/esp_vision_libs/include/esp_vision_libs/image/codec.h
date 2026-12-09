@@ -157,6 +157,8 @@ esp_vision_libs_status_t esp_vision_libs_image_probe(
  * @param[in] info Geometry and format from esp_vision_libs_image_probe().
  * @param[in] format Requested GRAY8 or RGB565_LE destination format.
  * @param[out] workspace_bytes Alignment-safe upper bound, written on success.
+ * @return ESP_VISION_LIBS_OK if sized, ESP_VISION_LIBS_INVALID_ARGUMENT for an invalid descriptor,
+ *     ESP_VISION_LIBS_UNSUPPORTED for an unavailable format, or ESP_VISION_LIBS_NO_MEMORY on size overflow.
  */
 esp_vision_libs_status_t esp_vision_libs_image_decode_workspace(
     const esp_vision_libs_encoded_info_t *info,

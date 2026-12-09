@@ -248,6 +248,7 @@ typedef enum {
  * @param[in] radius Neighborhood radius, or zero for histogram equalization.
  * @param[in] mask Optional caller-owned mask with the same dimensions as the image.
  * @param[out] workspace_bytes Alignment-safe upper bound, unchanged on error.
+ * @return ESP_VISION_LIBS_OK if sized, otherwise an error from esp_vision_libs_status_t.
  * @details The bound includes scratch for supported CPU fallbacks. A successful
  *     query does not validate parameters that do not affect storage, such as kernel values.
  */

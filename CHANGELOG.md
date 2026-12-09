@@ -8,7 +8,7 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Expose the native Libs workspace bound for rectangle, circle and ellipse masks and use it in the Python image bindings.
 
-- Expose Libs workspace queries for in-place filter families, histograms and image decoding, and use them in the Python bindings.
+- Expose Libs workspace queries for in-place filter families, histograms and image decoding, and use them in the Python bindings. Document their return values in the native C API reference.
 
 - Explain native model inference, classification, detection, pose, OCR, and tracking in the Libs component guide, with references to the original algorithms.
 
