@@ -52,6 +52,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Select measured image acceleration paths for P4X-EYE, S31 Mosaico and S3-EYE. Preserve C fallback for ineligible layouts and operations.
 
+- Store EV-MUX transmit frame records alongside the transmit payload pool in PSRAM on PSRAM-enabled boards.
+
 - Validate all firmware builds without scheduling hardware jobs when CI explicitly sets `ESP_VISION_TEST_HARDWARE=0`.
 
 - Route firmware image processing, vision tasks and model inference through shared Libs, preserving Python image storage and VFS ownership. Use borrowed image views across camera, LCD and media paths.
@@ -59,12 +61,17 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Build the native component guide after host checks and include Runtime public header changes in documentation pipelines.
 
+- Declare esp_new_jpeg 1.0.2 directly for ESP32-S3 software JPEG encoding and decoding.
 - Use the `i2c_master` driver for `machine.I2C` on ESP-IDF 6.0 and later to remove the legacy I2C driver deprecation warning. Report a busy port as `OSError` instead of aborting.
 - Use one lazily allocated UVC application frame buffer and generate the fallback logo at runtime. Keep published UVC APIs and accept application JPEG dimensions independently of the negotiated mode.
 
 ### Fixed
 
 - Increase ESP32-P4X Function EV VFS capacity to 16 so CSI camera registration can coexist with storage, console, ISP and codec VFS entries.
+
+- Include the ESP-DL and TensorFlow Lite API pages in target documentation according to the boards' Libs backend defaults.
+
+- Compile the `espdl` and `tflite` Python modules only when `CONFIG_ESP_VISION_LIBS_ESPDL` or `CONFIG_ESP_VISION_LIBS_TFLITE` enables the matching Libs backend, so a disabled backend no longer leaves a binding that references missing Libs APIs.
 
 - Require board PIE acceleration comparisons to use baseline and accelerated builds from the same source commit.
 
