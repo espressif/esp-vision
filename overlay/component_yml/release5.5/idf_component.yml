@@ -28,6 +28,10 @@ dependencies:
     version: "2.1.7"
     rules:
       - if: "target in [esp32s3]"
+  espressif/esp_new_jpeg:
+    version: "1.0.2"
+    rules:
+      - if: "target == esp32s3"
   espressif/esp_media_protocols:
     version: "0.6.2"
     rules:
