@@ -97,6 +97,14 @@ esp_vision_libs_status_t esp_vision_libs_tracker_init_with_template(
  * @brief Initialize with an additional ceiling on the temporary template arena.
  * @details Uses the smaller of this ceiling and the unused tracker arena budget.
  *     Zero forbids the template allocation and leaves the previous target intact.
+ * @param[in] tracker Live tracker handle with its search and head models loaded.
+ * @param[in] image Borrowed source pixels, immutable for this synchronous call.
+ * @param[in] roi Required target rectangle, at least 10 by 10 pixels, contained in image.
+ * @param[in] template_model Required asset descriptor. MEMORY_BORROW bytes must be 16-byte aligned
+ *     and immutable until this call returns.
+ * @param[in] template_arena_limit_bytes Maximum bytes for this call's temporary template arena.
+ * @return ESP_VISION_LIBS_OK on success, ESP_VISION_LIBS_NO_MEMORY if the budget cannot fit the
+ *     template arena, or another error from esp_vision_libs_status_t.
  */
 esp_vision_libs_status_t esp_vision_libs_tracker_init_with_template_limit(
     esp_vision_libs_tracker_t tracker,

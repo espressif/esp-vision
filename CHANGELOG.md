@@ -8,7 +8,7 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Expose the native Libs workspace bound for rectangle, circle and ellipse masks and use it in the Python image bindings.
 
-- Expose Libs workspace queries for in-place filter families, histograms and image decoding, and use them in the Python bindings.
+- Expose Libs workspace queries for in-place filter families, histograms and image decoding, and use them in the Python bindings. Document their return values in the native C API reference.
 
 - Explain native model inference, classification, detection, pose, OCR, and tracking in the Libs component guide, with references to the original algorithms.
 
@@ -52,7 +52,7 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Changed
 
-- Share Python model arena capacity across loaded ESP-DL and TFLite models and NanoTrack graphs. Check both total and contiguous internal DMA headroom for P4X-EYE image workspace fallback.
+- Share Python model arena capacity across loaded ESP-DL and TFLite models and NanoTrack graphs. Check both total and contiguous internal DMA headroom for P4X-EYE image workspace fallback. Document the per-call ceiling on the temporary NanoTrack template arena.
 
 - Keep Python model weight buffers, Libs model workspaces and the TFLite arena in PSRAM. Raise `MemoryError` when the required PSRAM is unavailable.
 
