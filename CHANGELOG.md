@@ -52,6 +52,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Select measured image acceleration paths for P4X-EYE, S31 Mosaico and S3-EYE. Preserve C fallback for ineligible layouts and operations.
 
+- Store EV-MUX transmit frame records alongside the transmit payload pool in PSRAM on PSRAM-enabled boards.
+
 - Validate all firmware builds without scheduling hardware jobs when CI explicitly sets `ESP_VISION_TEST_HARDWARE=0`.
 
 - Route firmware image processing, vision tasks and model inference through shared Libs, preserving Python image storage and VFS ownership. Use borrowed image views across camera, LCD and media paths.
