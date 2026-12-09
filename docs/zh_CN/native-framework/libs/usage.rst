@@ -133,6 +133,8 @@ ESP32-P4 与双核 ESP32-S31 的 GNU ESP-IDF 构建可独立启用 ``CONFIG_ESP_
 
 TFLite 在 ``arena_limit_bytes`` 内探测需求，保留测得的 arena 加不超过 1024 字节余量。``arena_bytes`` 报告保留量。探测临时分配计入 context 峰值。
 
+NanoTrack 的 ``arena_limit_bytes`` 覆盖常驻的 search、head arena 和初始化期间的临时 template arena。多个模型共用预算时，调用方可通过 ``esp_vision_libs_tracker_init_with_template_limit()`` 进一步限制该次初始化使用的 template arena。
+
 CPU 图像临时空间使用配置的工作区。仅在预留内部工作区时优先选用它，只预留 PSRAM 工作区也有效。工作区耗尽时返回错误。
 
 填充矩形和带掩码清屏直接写入调用者持有的 GRAY1、GRAY8 或 RGB565_LE 画布，兼容带行填充或未对齐的缓冲区，无需工作区，并保留填充。矩形边框也可直接写入紧凑、偶数宽且起始地址四字节对齐的 RGB565_LE 画布。其余边框布局使用暂存并保留行尾填充。兼容布局的直方图输入、差分图和滤波遮罩可以在调用期间只读借用。邻域滤波按修改像素保留算法所需工作区。

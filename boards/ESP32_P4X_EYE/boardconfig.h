@@ -19,6 +19,10 @@
 #define ESP_VISION_ALLOC_ALIGNMENT                  (ESP_VISION_CACHE_LINE_SIZE)
 #define ESP_VISION_DMA_ALIGNMENT                    (ESP_VISION_CACHE_LINE_SIZE)
 
+// Initial thresholds for optional allocations in the INTERNAL | DMA heap.
+#define ESP_VISION_DMA_MIN_FREE                     (8 * 1024)
+#define ESP_VISION_DMA_MIN_LARGEST                  (6 * 1024)
+
 #define ESP_VISION_JPEG_QUALITY_LOW                 (60)
 #define ESP_VISION_JPEG_QUALITY_HIGH                (60)
 #define ESP_VISION_JPEG_QUALITY_THRESHOLD           (320 * 240 * 2)

@@ -18,6 +18,13 @@ struct esp_vision_libs_tracker {
     char *template_path = nullptr;
     uint32_t width = 0, height = 0;
 };
+static size_t tracker_arena_bytes(dl::Model *graph)
+{
+    const auto memory = graph->get_memory_info();
+    const auto variable = memory.find("variable");
+    return variable == memory.end() ? 0 : variable->second.internal + variable->second.psram;
+}
+
 static void cleanup(esp_vision_libs_tracker_t t)
 {
     auto &m = t->resource;
@@ -124,7 +131,20 @@ esp_vision_libs_status_t evl_tracker_backend_create(esp_vision_libs_context_t co
             status = evl_espdl_graph(m.assets[1], config->arena_limit_bytes, &t->search);
         }
         if (status == ESP_VISION_LIBS_OK) {
-            status = evl_espdl_graph(t->head_asset, config->arena_limit_bytes, &t->head);
+            m.info.arena_bytes = tracker_arena_bytes(t->search);
+            if (m.info.arena_bytes >= config->arena_limit_bytes) {
+                status = ESP_VISION_LIBS_NO_MEMORY;
+            } else {
+                status = evl_espdl_graph(t->head_asset, config->arena_limit_bytes - m.info.arena_bytes, &t->head);
+            }
+        }
+        if (status == ESP_VISION_LIBS_OK) {
+            const size_t head = tracker_arena_bytes(t->head);
+            if (head > config->arena_limit_bytes - m.info.arena_bytes) {
+                status = ESP_VISION_LIBS_NO_MEMORY;
+            } else {
+                m.info.arena_bytes += head;
+            }
         }
         if (status == ESP_VISION_LIBS_OK) {
             status = evl_model_alloc(&m, sizeof(esp_vision::NanoTrack), alignof(esp_vision::NanoTrack), &storage);
@@ -136,15 +156,6 @@ esp_vision_libs_status_t evl_tracker_backend_create(esp_vision_libs_context_t co
             }
         }
         if (status == ESP_VISION_LIBS_OK) {
-            const auto a = t->search->get_memory_info(), b = t->head->get_memory_info();
-            for (const auto *map : {
-                        &a, &b
-                    }) {
-                const auto v = map->find("variable");
-                if (v != map->end()) {
-                    m.info.arena_bytes += v->second.internal + v->second.psram;
-                }
-            }
             status = evl_context_add_child(context);
             m.child = status == ESP_VISION_LIBS_OK;
         }
@@ -167,7 +178,8 @@ esp_vision_libs_status_t evl_tracker_backend_create(esp_vision_libs_context_t co
 }
 esp_vision_libs_status_t evl_tracker_backend_init(esp_vision_libs_tracker_t t,
                                                   const esp_vision_libs_image_view_t *image, const esp_vision_libs_rect_t *roi,
-                                                  const esp_vision_libs_asset_source_t *template_source)
+                                                  const esp_vision_libs_asset_source_t *template_source,
+                                                  size_t template_arena_limit_bytes)
 {
     esp_vision_image_view_t native;
     auto &m = t->resource;
@@ -201,7 +213,9 @@ esp_vision_libs_status_t evl_tracker_backend_init(esp_vision_libs_tracker_t t,
             status = evl_asset_load(&m, template_source ? *template_source : t->source, temporary, false);
         }
         if (status == ESP_VISION_LIBS_OK) {
-            status = evl_espdl_graph(template_source || t->template_path ? temporary : m.assets[0], m.config.arena_limit_bytes, &graph);
+            const size_t limit = std::min(template_arena_limit_bytes, m.config.arena_limit_bytes - m.info.arena_bytes);
+            status = limit ? evl_espdl_graph(template_source || t->template_path ? temporary : m.assets[0], limit, &graph) :
+                     ESP_VISION_LIBS_NO_MEMORY;
         }
         if (status == ESP_VISION_LIBS_OK) {
             trial = new (storage) esp_vision::NanoTrack(t->search, t->head);

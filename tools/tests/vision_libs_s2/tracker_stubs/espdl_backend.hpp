@@ -22,7 +22,7 @@ public:
     }
     std::map<std::string, memory_usage> get_memory_info() const
     {
-        return {};
+        return {{"variable", {32, 96}}};
     }
 };
 }

@@ -5,6 +5,10 @@ tflite -- 模型推理
 
 ``tflite`` 模块加载 TensorFlow Lite ``.tflite`` flatbuffer，并通过 TensorFlow Lite Micro 运行。它为 TFLite 模型提供通用执行接口；当某类模型需要共享预处理或后处理时，也可以在其上继续封装更高层的任务接口。
 
+Python 绑定在 PSRAM 中分配模型权重和 TensorFlow Lite Micro 的张量 arena。PSRAM 不足时抛出 ``MemoryError``。
+
+TFLite 与 Python VM 中已加载的 ESP-DL、NanoTrack 模型共享 16 MiB 张量 arena 预算。探测 arena 容量时，PSRAM 空闲总量和最大空闲连续块均须为后续分配留出 64 KiB。释放模型会归还其占用的 arena 预算。
+
 基本用法
 --------
 

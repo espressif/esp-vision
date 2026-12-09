@@ -5,6 +5,10 @@ tflite -- Model Inference
 
 The ``tflite`` module loads TensorFlow Lite ``.tflite`` flatbuffers and runs them through TensorFlow Lite Micro. It provides a general model execution interface for TFLite models, while higher-level task helpers can be layered on top when a model family needs shared preprocessing or post-processing.
 
+The Python binding allocates model weights and the TensorFlow Lite Micro tensor arena in PSRAM. Insufficient PSRAM raises ``MemoryError``.
+
+TFLite shares a 16 MiB tensor arena budget with loaded ESP-DL and NanoTrack models in the Python VM. The arena probe also leaves 64 KiB of headroom in both the total free PSRAM and its largest free block. Releasing a model returns its arena capacity to the shared budget.
+
 Basic Usage
 -----------
 

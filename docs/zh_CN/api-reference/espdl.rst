@@ -5,6 +5,10 @@ espdl -- 模型推理
 
 ``espdl`` 模块在采集到的图像上运行 ESP-DL 的 ``.espdl`` 模型，并提供常见任务封装：目标检测（:py:class:`PedestrianDetect`\ 、:py:class:`ESPDet`\ 、:py:class:`YOLO11`\ ）、姿态估计（:py:class:`YOLO11nPose`\ ）、图像分类（:py:class:`ImageNetCls`\ ）和单目标追踪（:py:class:`NanoTrack`\ ），同时可通过 :py:class:`Model` 将 ESP-DL 原始输出 tensor 暴露给 Python。
 
+Python 绑定在 PSRAM 中加载模型资产并预留 Libs 模型工作区。PSRAM 不足时抛出 ``MemoryError``。ESP-DL 后端管理的资源仍可使用内部 RAM。
+
+Python VM 中已加载的 ESP-DL、NanoTrack 和 TFLite 模型共享 16 MiB 张量 arena 预算。NanoTrack 创建临时 template arena 时也检查当时可用的余额。加载模型时检查 PSRAM 至少保留 64 KiB，后端负责自己的分配要求。释放模型会归还其占用的 arena 预算。P4X-EYE 的 DMA 余量检查保护回退到内部 RAM 的显式图像工作区预留。
+
 按键确认单目标追踪
 ------------------
 

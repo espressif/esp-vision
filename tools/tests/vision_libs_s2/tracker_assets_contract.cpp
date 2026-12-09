@@ -35,7 +35,8 @@ esp_vision_libs_status_t evl_espdl_graph(const evl_asset &asset, size_t limit, d
     return ESP_VISION_LIBS_OK;
 }
 
-static void exercise(esp_vision_libs_source_kind_t kind, size_t fail_at, bool deferred = false)
+static void exercise(esp_vision_libs_source_kind_t kind, size_t fail_at, bool deferred = false,
+                     size_t arena_limit = 4096)
 {
     test_port_reset();
     alignas(16) uint8_t assets[3][128] {};
@@ -48,7 +49,7 @@ static void exercise(esp_vision_libs_source_kind_t kind, size_t fail_at, bool de
     assert(esp_vision_libs_context_create(&limits, &context) == ESP_VISION_LIBS_OK);
     esp_vision_libs_tracker_config_t config{};
     config.algorithm = ESP_VISION_LIBS_TRACKER_NANOTRACK;
-    config.arena_limit_bytes = 4096;
+    config.arena_limit_bytes = arena_limit;
     esp_vision_libs_asset_source_t *sources[] = {&config.template_model, &config.search_model, &config.head_model};
     for (size_t i = 0; i < 3; ++i) {
         *sources[i] = {kind, nullptr, assets[i], sizeof(assets[i])};
@@ -64,10 +65,13 @@ static void exercise(esp_vision_libs_source_kind_t kind, size_t fail_at, bool de
     esp_vision_libs_tracker_t tracker = nullptr;
     const auto status = esp_vision_libs_tracker_create(context, &config, &tracker);
     test_port_fail_at(0);
-    if (status == ESP_VISION_LIBS_OK) {
+    if (arena_limit < 256) {
+        assert(status == ESP_VISION_LIBS_NO_MEMORY && !tracker);
+    } else if (status == ESP_VISION_LIBS_OK) {
         assert(!fail_head && tracker);
         esp_vision_libs_memory_info_t loaded{};
         assert(esp_vision_libs_context_get_memory_info(context, &loaded) == ESP_VISION_LIBS_OK);
+        assert(loaded.model_arena_bytes == 256);
         assert(loaded.borrowed_asset_bytes == (kind == ESP_VISION_LIBS_MEMORY_BORROW ? (deferred ? 2 * sizeof(assets[0]) : sizeof(assets)) : 0));
         uint8_t pixels[32 * 32] {};
         const esp_vision_libs_image_view_t image = {pixels, sizeof(pixels), 32, 32, 32, ESP_VISION_LIBS_GRAY8};
@@ -84,7 +88,8 @@ static void exercise(esp_vision_libs_source_kind_t kind, size_t fail_at, bool de
         if (deferred) {
             assert(esp_vision_libs_tracker_init(tracker, &image, &roi) == ESP_VISION_LIBS_INVALID_ARGUMENT);
             esp_vision_libs_asset_source_t source{ESP_VISION_LIBS_MEMORY_BORROW, nullptr, assets[0], sizeof(assets[0])};
-            assert(esp_vision_libs_tracker_init_with_template(tracker, &image, &roi, &source) == ESP_VISION_LIBS_OK);
+            assert(esp_vision_libs_tracker_init_with_template_limit(tracker, &image, &roi, &source, 127) == ESP_VISION_LIBS_NO_MEMORY);
+            assert(esp_vision_libs_tracker_init_with_template_limit(tracker, &image, &roi, &source, 128) == ESP_VISION_LIBS_OK);
             assert(tracker_test_graphs == 2);
             fail_template = true;
             assert(esp_vision_libs_tracker_init_with_template(tracker, &image, &roi, &source) == ESP_VISION_LIBS_MODEL_ERROR);
@@ -126,7 +131,8 @@ int main()
                 ESP_VISION_LIBS_MEMORY_COPY, ESP_VISION_LIBS_MEMORY_BORROW
             }) {
         exercise(kind, 0);
-        exercise(kind, 0, true);
+        exercise(kind, 0, true, 384);
+        exercise(kind, 0, false, 255);
         fail_head = true;
         exercise(kind, 0);
         fail_head = false;

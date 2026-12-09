@@ -5,6 +5,10 @@ espdl -- Model Inference
 
 The ``espdl`` module runs ESP-DL ``.espdl`` models on captured images. It provides task-specific wrappers for object detection (:py:class:`PedestrianDetect`, :py:class:`ESPDet`, :py:class:`YOLO11`), pose estimation (:py:class:`YOLO11nPose`), image classification (:py:class:`ImageNetCls`), and single-object tracking (:py:class:`NanoTrack`), plus :py:class:`Model` for exposing raw ESP-DL output tensors to Python.
 
+The Python binding loads model assets and reserves its Libs model workspace in PSRAM. Insufficient PSRAM raises ``MemoryError``. ESP-DL can still use internal RAM for backend-managed resources.
+
+Loaded ESP-DL, NanoTrack and TFLite models share a 16 MiB tensor arena budget within the Python VM. NanoTrack also checks the currently available budget when creating its temporary template arena. Model admission checks that at least 64 KiB of PSRAM remains and relies on the backend for its own allocation requirements. Releasing a model returns its arena capacity to the shared budget. The P4X-EYE DMA headroom check guards explicit image workspace reservations that fall back to internal RAM.
+
 Button-Confirmed Single-Object Tracking
 ---------------------------------------
 
