@@ -1,6 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
  * SPDX-License-Identifier: Apache-2.0 */
 #include "codec_backend.h"
+#include "evl_imlib_platform.h"
 #include "evl_jpeg_decode_workspace.h"
 #include "evl_port.h"
 #include "validation_image.h"
@@ -173,6 +174,44 @@ esp_vision_libs_status_t esp_vision_libs_image_probe(esp_vision_libs_bytes_view_
     }
     return status;
 }
+esp_vision_libs_status_t esp_vision_libs_image_decode_workspace(
+    const esp_vision_libs_encoded_info_t *info, esp_vision_libs_pixel_format_t format,
+    size_t *workspace_bytes)
+{
+    if (!evl_api_array(info, 1, sizeof(*info)) ||
+            (uintptr_t)info % _Alignof(esp_vision_libs_encoded_info_t) ||
+            !evl_api_array(workspace_bytes, 1, sizeof(*workspace_bytes)) ||
+            (uintptr_t)workspace_bytes % _Alignof(size_t) ||
+            evl_api_overlap(info, sizeof(*info), workspace_bytes, sizeof(*workspace_bytes)) ||
+            !evl_api_enum(info->codec, ESP_VISION_LIBS_CODEC_PNM) ||
+            !info->width || !info->height || info->width > 32767 || info->height > 32767) {
+        return ESP_VISION_LIBS_INVALID_ARGUMENT;
+    }
+    if (format != ESP_VISION_LIBS_GRAY8 && format != ESP_VISION_LIBS_RGB565_LE) {
+        return ESP_VISION_LIBS_UNSUPPORTED;
+    }
+    if (info->codec == ESP_VISION_LIBS_CODEC_PNG) {
+#if ESP_VISION_LIBS_HAS_PNG_DECODE
+        *workspace_bytes = 0;
+        return ESP_VISION_LIBS_OK;
+#else
+        return ESP_VISION_LIBS_UNSUPPORTED;
+#endif
+    }
+    if (info->codec != ESP_VISION_LIBS_CODEC_JPEG && format != info->decoded_format) {
+        return ESP_VISION_LIBS_UNSUPPORTED;
+    }
+    const size_t row_bytes = evl_image_row_bytes(info->width, format);
+    if (info->height > SIZE_MAX / row_bytes) {
+        return ESP_VISION_LIBS_NO_MEMORY;
+    }
+    const size_t pixels = row_bytes * info->height;
+    const bool fits = info->codec == ESP_VISION_LIBS_CODEC_JPEG ?
+                      evl_jpeg_decode_workspace_bound(pixels, workspace_bytes) :
+                      evl_native_scratch_bound(pixels, workspace_bytes);
+    return fits ? ESP_VISION_LIBS_OK : ESP_VISION_LIBS_NO_MEMORY;
+}
+
 esp_vision_libs_status_t esp_vision_libs_image_decode(esp_vision_libs_context_t context, esp_vision_libs_bytes_view_t encoded, const esp_vision_libs_decode_config_t *config, esp_vision_libs_image_buffer_t *destination)
 {
     if (!context || !encoded.size_bytes || encoded.size_bytes > INT_MAX || !evl_api_array(encoded.data, encoded.size_bytes, 1) || !evl_api_array(config, 1, sizeof(*config)) || !evl_api_enum(config->codec, ESP_VISION_LIBS_CODEC_PNM) || !evl_api_destination(destination) || evl_image_readonly_alias(destination, config, sizeof(*config)) || evl_image_readonly_alias(destination, encoded.data, encoded.size_bytes)) {
@@ -398,15 +437,14 @@ static esp_vision_libs_status_t probe_transform_source(esp_vision_libs_bytes_vie
 }
 
 static esp_vision_libs_status_t decode_transform_pixels(esp_vision_libs_bytes_view_t input,
-                                                        esp_vision_libs_codec_t codec,
+                                                        const esp_vision_libs_encoded_info_t *info,
                                                         esp_vision_libs_image_buffer_t *buffer)
 {
-    const size_t row_bytes = evl_image_row_bytes(buffer->width, buffer->format);
-    size_t workspace_bytes = 0;
-    if (codec == ESP_VISION_LIBS_CODEC_JPEG &&
-            (buffer->height > SIZE_MAX / row_bytes ||
-             !evl_jpeg_decode_workspace_bound(row_bytes * buffer->height, &workspace_bytes))) {
-        return ESP_VISION_LIBS_NO_MEMORY;
+    size_t workspace_bytes;
+    esp_vision_libs_status_t status = esp_vision_libs_image_decode_workspace(info, buffer->format,
+                                                                             &workspace_bytes);
+    if (status != ESP_VISION_LIBS_OK) {
+        return status;
     }
     const esp_vision_libs_context_config_t resources = {
         .workspace_psram_bytes = workspace_bytes,
@@ -415,11 +453,11 @@ static esp_vision_libs_status_t decode_transform_pixels(esp_vision_libs_bytes_vi
         .allow_psram_fallback_to_internal = true,
     };
     esp_vision_libs_context_t context = NULL;
-    esp_vision_libs_status_t status = esp_vision_libs_context_create(&resources, &context);
+    status = esp_vision_libs_context_create(&resources, &context);
     if (status != ESP_VISION_LIBS_OK) {
         return status;
     }
-    const esp_vision_libs_decode_config_t decode = {.codec = codec, .png_background_set = true};
+    const esp_vision_libs_decode_config_t decode = {.codec = info->codec, .png_background_set = true};
     status = esp_vision_libs_image_decode(context, input, &decode, buffer);
     esp_vision_libs_status_t cleanup = esp_vision_libs_context_destroy(&context);
     return status == ESP_VISION_LIBS_OK ? cleanup : status;
@@ -439,7 +477,7 @@ static esp_vision_libs_status_t decode_for_transform(esp_vision_libs_bytes_view_
         return ESP_VISION_LIBS_NO_MEMORY;
     }
     esp_vision_libs_image_buffer_t buffer = {data, bytes, info->width, info->height, stride, format};
-    const esp_vision_libs_status_t status = decode_transform_pixels(input, info->codec, &buffer);
+    const esp_vision_libs_status_t status = decode_transform_pixels(input, info, &buffer);
     if (status != ESP_VISION_LIBS_OK) {
         evl_port_free(data);
         return status;
@@ -481,7 +519,7 @@ esp_vision_libs_status_t esp_vision_libs_image_transform_encoded(
             !transform->extract_channel_first && !transform->apply_palette_first && transform->black_background &&
             transform->aspect == ESP_VISION_LIBS_ASPECT_EXPLICIT) {
         // The decoder commits only after it has validated and reconstructed every pixel.
-        return decode_transform_pixels(input, info.codec, destination);
+        return decode_transform_pixels(input, &info, destination);
     }
     esp_vision_libs_image_view_t decoded;
     status = decode_for_transform(input, &info, working_format, &decoded);

@@ -19,6 +19,7 @@ esp_vision_libs_rect_t py_libs_roi(const struct rectangle *roi);
 esp_vision_libs_thresholds_t py_libs_thresholds(const struct list *list, bool invert, esp_vision_libs_threshold_t items[32], const struct image *image);
 void py_libs_check(esp_vision_libs_status_t status);
 esp_vision_libs_context_t py_libs_context(size_t workspace_bytes);
+esp_vision_libs_context_t py_libs_mask_context(const esp_vision_libs_image_buffer_t *destination);
 esp_vision_libs_context_t py_libs_draw_context(const esp_vision_libs_image_buffer_t *destination);
 void py_libs_finish(esp_vision_libs_context_t context, esp_vision_libs_status_t status);
 esp_vision_libs_image_view_t py_libs_image(const struct image *image);
@@ -26,7 +27,8 @@ esp_vision_libs_image_buffer_t py_libs_buffer(const struct image *image);
 esp_vision_libs_image_view_t py_libs_buffer_view(const esp_vision_libs_image_buffer_t *buffer);
 esp_vision_libs_color_t py_libs_color(const struct image *image, int native);
 size_t py_libs_workspace(const struct image *image);
-size_t py_libs_gray3_workspace(const struct image *image, bool eligible);
+size_t py_libs_filter_workspace(esp_vision_libs_filter_workspace_kind_t kind, const struct image *image,
+                                uint32_t radius, const esp_vision_libs_image_view_t *mask);
 
 // Arguments and Python allocation must be prepared before creating the context.
 // Libs returns synchronously; release native workspace before raising in Python.
@@ -36,9 +38,6 @@ size_t py_libs_gray3_workspace(const struct image *image, bool eligible);
     esp_vision_libs_context_t context = py_libs_context(workspace); \
     py_libs_finish(context, operation(context, &source, NULL, config, &destination)); \
 } while (0)
-#define PY_LIBS_FILTER(operation, image, config) \
-    PY_LIBS_FILTER_WITH_WORKSPACE(operation, image, config, py_libs_workspace(image))
-
 #define PY_LIBS_DRAW(operation, image, geometry, config) do { \
     esp_vision_libs_image_buffer_t destination = py_libs_buffer(image); \
     esp_vision_libs_context_t context = py_libs_draw_context(&destination); \

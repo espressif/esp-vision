@@ -225,6 +225,40 @@ esp_vision_libs_status_t esp_vision_libs_image_gaussian_workspace(
     const esp_vision_libs_gaussian_config_t *config,
     size_t *workspace_bytes);
 
+/** @brief Operation families supported by the in-place workspace query. */
+typedef enum {
+    ESP_VISION_LIBS_FILTER_HISTEQ,
+    ESP_VISION_LIBS_FILTER_MEAN,
+    ESP_VISION_LIBS_FILTER_MEDIAN,
+    ESP_VISION_LIBS_FILTER_MODE,
+    ESP_VISION_LIBS_FILTER_MIDPOINT,
+    ESP_VISION_LIBS_FILTER_CONVOLVE,
+    ESP_VISION_LIBS_FILTER_GAUSSIAN,
+    ESP_VISION_LIBS_FILTER_LAPLACIAN,
+    ESP_VISION_LIBS_FILTER_BILATERAL,
+    ESP_VISION_LIBS_FILTER_ERODE_DILATE,
+    ESP_VISION_LIBS_FILTER_OPEN_CLOSE,
+    ESP_VISION_LIBS_FILTER_HAT,
+} esp_vision_libs_filter_workspace_kind_t;
+
+/**
+ * @brief Bound a full-frame in-place filter's scratch in an empty context workspace.
+ * @param[in] kind Filter family. Histogram equalization must be nonadaptive.
+ * @param[in] source Layout of the caller-owned image, independent of the context.
+ * @param[in] radius Neighborhood radius, or zero for histogram equalization.
+ * @param[in] mask Optional caller-owned mask with the same dimensions as the image.
+ * @param[out] workspace_bytes Alignment-safe upper bound, unchanged on error.
+ * @return ESP_VISION_LIBS_OK if sized, otherwise an error from esp_vision_libs_status_t.
+ * @details The bound includes scratch for supported CPU fallbacks. A successful
+ *     query does not validate parameters that do not affect storage, such as kernel values.
+ */
+esp_vision_libs_status_t esp_vision_libs_image_filter_workspace(
+    esp_vision_libs_filter_workspace_kind_t kind,
+    const esp_vision_libs_image_view_t *source,
+    uint32_t radius,
+    const esp_vision_libs_image_view_t *mask,
+    size_t *workspace_bytes);
+
 /**
  * @brief Query sufficient workspace for an unmasked 3×3 mean, median, mode, midpoint, erode or dilate.
  * @param[in] source Borrowed GRAY8 source descriptor.

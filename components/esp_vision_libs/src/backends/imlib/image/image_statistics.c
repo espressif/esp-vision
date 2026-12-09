@@ -387,15 +387,54 @@ static bool statistics_overlap(const void *p, size_t n, const esp_vision_libs_im
 {
     return evl_api_overlap(p, n, image, sizeof(*image)) || evl_api_overlap(p, n, image->data, image->size_bytes) || evl_api_overlap(p, n, roi, roi ? sizeof(*roi) : 0) || evl_api_overlap(p, n, c, sizeof(*c)) || evl_api_overlap(p, n, c->thresholds.items, c->thresholds.count * sizeof(*c->thresholds.items)) || (c->difference && (evl_api_overlap(p, n, c->difference, sizeof(*c->difference)) || evl_api_overlap(p, n, c->difference->data, c->difference->size_bytes)));
 }
+static bool statistics_fallback_workspace(const esp_vision_libs_image_view_t *image,
+                                          const esp_vision_libs_histogram_config_t *config, size_t *out)
+{
+    size_t workspace = 0;
+    for (size_t i = 0; i < 3; ++i) {
+        if (!config->bin_count[i]) {
+            continue;
+        }
+        size_t bytes;
+        if (!evl_native_scratch_bound(config->bin_count[i] * sizeof(float), &bytes) ||
+                bytes > SIZE_MAX - workspace) {
+            return false;
+        }
+        workspace += bytes;
+    }
+    const esp_vision_libs_image_view_t *views[] = {image, config->difference};
+    for (size_t i = 0; i < 2; ++i) {
+        const esp_vision_libs_image_view_t *view = views[i];
+        if (view && !evl_image_is_packed(view)) {
+            size_t bytes;
+            if (!evl_native_scratch_bound(evl_image_row_bytes(view->width, view->format) * view->height, &bytes) ||
+                    bytes > SIZE_MAX - workspace) {
+                return false;
+            }
+            workspace += bytes;
+        }
+    }
+    *out = workspace;
+    return true;
+}
+
+esp_vision_libs_status_t evl_imlib_histogram_workspace(const esp_vision_libs_image_view_t *image,
+                                                       const esp_vision_libs_histogram_config_t *config,
+                                                       size_t *workspace_bytes)
+{
+    const size_t payload = gray8_bounded_bins(image, config) ? sizeof(gray8_bins_t) :
+                           rgb565_bounded_bins(image, config) ? sizeof(lab_bins_t) : 0;
+    const bool sized = payload ? evl_native_scratch_bound(payload, workspace_bytes) :
+                       statistics_fallback_workspace(image, config, workspace_bytes);
+    return sized ? ESP_VISION_LIBS_OK : ESP_VISION_LIBS_NO_MEMORY;
+}
+
 esp_vision_libs_status_t evl_image_backend_statistics_run(esp_vision_libs_context_t context, const esp_vision_libs_image_view_t *image, const esp_vision_libs_rect_t *roi, const esp_vision_libs_histogram_config_t *config, esp_vision_libs_histogram_buffer_t *histogram, esp_vision_libs_statistics_t *statistics)
 {
     if (image->format > ESP_VISION_LIBS_RGB565_LE) {
         return ESP_VISION_LIBS_UNSUPPORTED;
     }
     for (size_t i = 0; i < 3; i++) {
-        if (config->bin_count[i] > INT_MAX || config->bin_count[i] > UINT32_MAX / sizeof(float)) {
-            return ESP_VISION_LIBS_INVALID_ARGUMENT;
-        }
         if (histogram && statistics_overlap(histogram->bins[i].items, histogram->bins[i].capacity * sizeof(float), image, roi, config)) {
             return ESP_VISION_LIBS_INVALID_ARGUMENT;
         }
@@ -434,26 +473,9 @@ esp_vision_libs_status_t evl_image_backend_statistics_run(esp_vision_libs_contex
                                                config->bin_count[2] < LAB_B_BINS)));
     if (!context && ((!bounded_gray && !bounded_lab) || retry_small)) {
         // A small custom histogram can use fewer counters in the fallback.
-        size_t workspace = 0;
-        for (size_t i = 0; i < 3; ++i) {
-            size_t bytes;
-            if (!evl_native_scratch_bound(config->bin_count[i] * sizeof(float), &bytes) ||
-                    bytes > SIZE_MAX - workspace) {
-                return ESP_VISION_LIBS_NO_MEMORY;
-            }
-            workspace += bytes;
-        }
-        const esp_vision_libs_image_view_t *views[] = {image, config->difference};
-        for (size_t i = 0; i < 2; ++i) {
-            const esp_vision_libs_image_view_t *view = views[i];
-            if (view && !evl_image_is_packed(view)) {
-                size_t bytes;
-                if (!evl_native_scratch_bound(evl_image_row_bytes(view->width, view->format) * view->height, &bytes) ||
-                        bytes > SIZE_MAX - workspace) {
-                    return ESP_VISION_LIBS_NO_MEMORY;
-                }
-                workspace += bytes;
-            }
+        size_t workspace;
+        if (!statistics_fallback_workspace(image, config, &workspace)) {
+            return ESP_VISION_LIBS_NO_MEMORY;
         }
         status = evl_native_execute_temporary(workspace, workspace <= 4096, statistics_execute, &args);
     }

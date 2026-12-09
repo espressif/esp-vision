@@ -416,6 +416,28 @@ esp_vision_libs_status_t evl_image_backend_rectangle_workspace(
     return evl_native_scratch_bound(image_bytes, workspace_bytes) ? ESP_VISION_LIBS_OK : ESP_VISION_LIBS_NO_MEMORY;
 }
 
+static size_t shape_mask_bytes(uint32_t width, uint32_t height)
+{
+    return evl_image_row_bytes(width, ESP_VISION_LIBS_GRAY1) * height;
+}
+
+esp_vision_libs_status_t evl_image_backend_mask_workspace(
+    const esp_vision_libs_image_buffer_t *image, size_t *workspace_bytes)
+{
+    size_t staging;
+    esp_vision_libs_status_t status = evl_image_backend_rectangle_workspace(image, &staging);
+    if (status != ESP_VISION_LIBS_OK) {
+        return status;
+    }
+    size_t mask;
+    if (!evl_native_scratch_bound(shape_mask_bytes(image->width, image->height), &mask) ||
+            mask > SIZE_MAX - staging) {
+        return ESP_VISION_LIBS_NO_MEMORY;
+    }
+    *workspace_bytes = staging + mask;
+    return ESP_VISION_LIBS_OK;
+}
+
 static esp_vision_libs_status_t draw_execute(evl_imlib_scope_t *scope, void *arg)
 {
     draw_request_t *r = arg;
@@ -463,7 +485,7 @@ static esp_vision_libs_status_t draw_execute(evl_imlib_scope_t *scope, void *arg
         mask = (image_t) {
             .w = image.w, .h = image.h, .pixfmt = PIXFORMAT_BINARY
         };
-        mask.data = fb_alloc0(((image.w + 31) / 32) * 4 * image.h, 0);
+        mask.data = fb_alloc0(shape_mask_bytes(image.w, image.h), FB_ALLOC_NO_HINT);
         target = &mask;
     }
     switch (r->op) {

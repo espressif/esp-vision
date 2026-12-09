@@ -34,6 +34,12 @@ typedef enum {
     FILTER_BLACK_HAT,
     FILTER_EDGES
 } filter_op_t;
+#if ESP_VISION_LIBS_HAS_IMAGE
+esp_vision_libs_status_t evl_imlib_filter_workspace(
+    esp_vision_libs_filter_workspace_kind_t, const esp_vision_libs_image_view_t *,
+    uint32_t radius, size_t kernel_area, const esp_vision_libs_image_view_t *, size_t *);
+#endif
+
 esp_vision_libs_status_t evl_image_backend_filter_run(esp_vision_libs_context_t, filter_op_t, const esp_vision_libs_image_view_t *, const esp_vision_libs_rect_t *, const void *, size_t, esp_vision_libs_image_buffer_t *);
 
 esp_vision_libs_status_t evl_image_gray3_filter_run(esp_vision_libs_context_t, filter_op_t, const esp_vision_libs_image_view_t *,
@@ -149,6 +155,7 @@ typedef struct {
 } draw_request_t;
 esp_vision_libs_status_t evl_image_backend_draw_run(esp_vision_libs_context_t, draw_request_t *, size_t);
 esp_vision_libs_status_t evl_image_backend_rectangle_workspace(const esp_vision_libs_image_buffer_t *, size_t *);
+esp_vision_libs_status_t evl_image_backend_mask_workspace(const esp_vision_libs_image_buffer_t *, size_t *);
 
 typedef enum {
     TRANSFORM_RESIZE,
@@ -158,6 +165,8 @@ typedef enum {
 } transform_op_t;
 esp_vision_libs_status_t evl_image_backend_transform_run(esp_vision_libs_context_t, transform_op_t, const esp_vision_libs_image_view_t *, const esp_vision_libs_rect_t *, const void *, esp_vision_libs_image_buffer_t *);
 
+esp_vision_libs_status_t evl_imlib_histogram_workspace(
+    const esp_vision_libs_image_view_t *, const esp_vision_libs_histogram_config_t *, size_t *);
 esp_vision_libs_status_t evl_image_backend_statistics_run(esp_vision_libs_context_t, const esp_vision_libs_image_view_t *, const esp_vision_libs_rect_t *, const esp_vision_libs_histogram_config_t *, esp_vision_libs_histogram_buffer_t *, esp_vision_libs_statistics_t *);
 esp_vision_libs_status_t evl_image_backend_histogram_values(const esp_vision_libs_histogram_view_t *, float, bool, esp_vision_libs_channel_values_t *);
 esp_vision_libs_status_t evl_image_backend_histogram_statistics(const esp_vision_libs_histogram_view_t *, esp_vision_libs_statistics_t *);

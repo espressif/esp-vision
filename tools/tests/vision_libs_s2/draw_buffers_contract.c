@@ -438,6 +438,74 @@ static int fill_and_shape_mask(void)
     return 0;
 }
 
+static int shape_mask_workspace(void)
+{
+    enum { WIDTH = 32, HEIGHT = 24, STRIDE = WIDTH * 2 + 4 };
+    _Alignas(size_t) uint8_t packed[WIDTH * HEIGHT * 2], padded[STRIDE * HEIGHT];
+    const esp_vision_libs_image_buffer_t base = {
+        packed, sizeof(packed), WIDTH, HEIGHT, WIDTH * 2, ESP_VISION_LIBS_RGB565_LE
+    };
+    esp_vision_libs_image_buffer_t canvas = {
+        padded, sizeof(padded), WIDTH, HEIGHT, STRIDE, ESP_VISION_LIBS_RGB565_LE
+    };
+    const esp_vision_libs_rect_t rect = {2, 4, 21, 12};
+    const esp_vision_libs_circle_geometry_t circle = {17, 8, 5};
+    const esp_vision_libs_ellipse_geometry_t ellipse = {16, 12, 10, 3, 32};
+    size_t packed_workspace, padded_workspace;
+    OK(esp_vision_libs_image_mask_workspace(&base, &packed_workspace));
+    OK(esp_vision_libs_image_mask_workspace(&canvas, &padded_workspace));
+    CHECK(packed_workspace >= HEIGHT * 4 && packed_workspace < sizeof(packed));
+    CHECK(padded_workspace >= sizeof(packed) + packed_workspace);
+    size_t unchanged = 123;
+    esp_vision_libs_image_buffer_t invalid = canvas;
+    invalid.capacity_bytes = WIDTH;
+    CHECK(esp_vision_libs_image_mask_workspace(&invalid, &unchanged) == ESP_VISION_LIBS_BUFFER_TOO_SMALL);
+    CHECK(unchanged == 123);
+    CHECK(esp_vision_libs_image_mask_workspace(&base, (size_t *)packed) == ESP_VISION_LIBS_INVALID_ARGUMENT);
+
+    const esp_vision_libs_context_config_t small_config = limits(0);
+    const esp_vision_libs_context_config_t packed_config = limits(packed_workspace);
+    const esp_vision_libs_context_config_t padded_config = limits(padded_workspace);
+    esp_vision_libs_context_t small = NULL, direct = NULL, staged = NULL;
+    OK(esp_vision_libs_context_create(&small_config, &small));
+    OK(esp_vision_libs_context_create(&packed_config, &direct));
+    OK(esp_vision_libs_context_create(&padded_config, &staged));
+    const size_t allocation_calls = test_port_calls();
+    for (unsigned op = 0; op < 3; ++op) {
+        memset(packed, 0xe6, sizeof(packed));
+        memset(padded, 0xe6, sizeof(padded));
+        esp_vision_libs_image_buffer_t pixels = base;
+        if (op == 0) {
+            CHECK(esp_vision_libs_image_mask_rectangle(small, &pixels, &rect) == ESP_VISION_LIBS_NO_MEMORY);
+            OK(esp_vision_libs_image_mask_rectangle(direct, &pixels, &rect));
+            OK(esp_vision_libs_image_mask_rectangle(staged, &canvas, &rect));
+        } else if (op == 1) {
+            OK(esp_vision_libs_image_mask_circle(direct, &pixels, &circle));
+            OK(esp_vision_libs_image_mask_circle(staged, &canvas, &circle));
+        } else {
+            OK(esp_vision_libs_image_mask_ellipse(direct, &pixels, &ellipse));
+            OK(esp_vision_libs_image_mask_ellipse(staged, &canvas, &ellipse));
+        }
+        CHECK(packed[0] == 0 && packed[1] == 0);
+        for (unsigned y = 0; y < HEIGHT; ++y) {
+            CHECK(memcmp(packed + y * WIDTH * 2, padded + y * STRIDE, WIDTH * 2) == 0);
+            for (unsigned x = WIDTH * 2; x < STRIDE; ++x) {
+                CHECK(padded[y * STRIDE + x] == 0xe6);
+            }
+        }
+    }
+    CHECK(test_port_calls() == allocation_calls);
+    esp_vision_libs_memory_info_t memory;
+    OK(esp_vision_libs_context_get_memory_info(direct, &memory));
+    CHECK(memory.workspace_internal_high_water >= HEIGHT * 4);
+    CHECK(memory.workspace_internal_high_water <= packed_workspace);
+    OK(esp_vision_libs_context_destroy(&staged));
+    OK(esp_vision_libs_context_destroy(&direct));
+    OK(esp_vision_libs_context_destroy(&small));
+    CHECK(test_port_blocks() == 0);
+    return 0;
+}
+
 static int clear_mask_without_workspace(void)
 {
     const esp_vision_libs_context_config_t config = limits(0);
@@ -823,6 +891,7 @@ int main(void)
     CHECK(roi_commit() == 0);
     CHECK(bounded_workspace() == 0);
     CHECK(fill_and_shape_mask() == 0);
+    CHECK(shape_mask_workspace() == 0);
     CHECK(clear_mask_without_workspace() == 0);
     CHECK(masked_draw_rows() == 0);
     CHECK(direct_composite_matches_imlib() == 0);

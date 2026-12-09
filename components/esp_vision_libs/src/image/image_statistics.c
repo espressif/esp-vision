@@ -34,6 +34,31 @@ void evl_image_gray8_counts(const esp_vision_libs_image_view_t *image, const esp
     }
 }
 
+esp_vision_libs_status_t esp_vision_libs_image_histogram_workspace(
+    const esp_vision_libs_image_view_t *image,
+    const esp_vision_libs_histogram_config_t *config,
+    size_t *workspace_bytes)
+{
+    if (!evl_api_image(image) || !evl_api_array(config, 1, sizeof(*config)) ||
+            !evl_api_histogram_config(config, image) ||
+            !evl_api_array(workspace_bytes, 1, sizeof(*workspace_bytes)) ||
+            (uintptr_t)workspace_bytes % _Alignof(size_t) ||
+            evl_api_overlap(workspace_bytes, sizeof(*workspace_bytes), image, sizeof(*image)) ||
+            evl_api_overlap(workspace_bytes, sizeof(*workspace_bytes), image->data, image->size_bytes) ||
+            evl_api_overlap(workspace_bytes, sizeof(*workspace_bytes), config, sizeof(*config)) ||
+            evl_api_overlap(workspace_bytes, sizeof(*workspace_bytes), config->thresholds.items,
+                            config->thresholds.count * sizeof(*config->thresholds.items)) ||
+            (config->difference &&
+             (evl_api_overlap(workspace_bytes, sizeof(*workspace_bytes), config->difference, sizeof(*config->difference)) ||
+              evl_api_overlap(workspace_bytes, sizeof(*workspace_bytes), config->difference->data, config->difference->size_bytes)))) {
+        return ESP_VISION_LIBS_INVALID_ARGUMENT;
+    }
+    if (image->format > ESP_VISION_LIBS_RGB565_LE) {
+        return ESP_VISION_LIBS_UNSUPPORTED;
+    }
+    return evl_imlib_histogram_workspace(image, config, workspace_bytes);
+}
+
 esp_vision_libs_status_t esp_vision_libs_image_histogram(
     esp_vision_libs_context_t context,
     const esp_vision_libs_image_view_t *image,

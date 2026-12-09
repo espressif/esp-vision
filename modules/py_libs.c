@@ -102,18 +102,13 @@ size_t py_libs_workspace(const image_t *image)
     return bytes * 4 + 512 * 1024;
 }
 
-size_t py_libs_gray3_workspace(const image_t *image, bool eligible)
+size_t py_libs_filter_workspace(esp_vision_libs_filter_workspace_kind_t kind, const image_t *image,
+                                uint32_t radius, const esp_vision_libs_image_view_t *mask)
 {
-    if (eligible) {
-        const esp_vision_libs_image_view_t source = py_libs_image(image);
-        size_t bytes;
-        const esp_vision_libs_status_t status = esp_vision_libs_image_gray3_workspace(&source, &bytes);
-        if (status != ESP_VISION_LIBS_UNSUPPORTED) {
-            py_libs_check(status);
-            return bytes;
-        }
-    }
-    return py_libs_workspace(image);
+    const esp_vision_libs_image_view_t source = py_libs_image(image);
+    size_t bytes;
+    py_libs_check(esp_vision_libs_image_filter_workspace(kind, &source, radius, mask, &bytes));
+    return bytes;
 }
 
 /* OpenMV uses 16-bit fields; widen them into the Libs 32-bit rectangle. */
@@ -196,10 +191,18 @@ const image_t *py_libs_decode(const image_t *source, image_t *decoded)
         .w = info.width, .h = info.height,
         .pixfmt = source->is_color ? PIXFORMAT_RGB565 : PIXFORMAT_GRAYSCALE
     };
+    size_t workspace;
+    esp_vision_libs_pixel_format_t format = source->is_color ? ESP_VISION_LIBS_RGB565_LE : ESP_VISION_LIBS_GRAY8;
+    esp_vision_libs_status_t status = esp_vision_libs_image_decode_workspace(&info, format, &workspace);
+    if (status == ESP_VISION_LIBS_UNSUPPORTED) {
+        workspace = py_libs_workspace(decoded);
+    } else {
+        py_libs_check(status);
+    }
     image_alloc(decoded, image_size(decoded));
     esp_vision_libs_image_buffer_t destination = py_libs_buffer(decoded);
     esp_vision_libs_decode_config_t config = {.codec = info.codec, .png_background_set = true, .png_background = {0, 0, 0}};
-    esp_vision_libs_context_t context = py_libs_context(py_libs_workspace(decoded));
+    esp_vision_libs_context_t context = py_libs_context(workspace);
     py_libs_finish(context, esp_vision_libs_image_decode(context, bytes, &config, &destination));
     return decoded;
 }
@@ -209,6 +212,13 @@ esp_vision_libs_context_t py_libs_draw_context(const esp_vision_libs_image_buffe
     // The outline query uses the same rasterizer and layout as the other non-mask shapes.
     size_t workspace_bytes;
     py_libs_check(esp_vision_libs_draw_rectangle_workspace(destination, &workspace_bytes));
+    return py_libs_context(workspace_bytes);
+}
+
+esp_vision_libs_context_t py_libs_mask_context(const esp_vision_libs_image_buffer_t *destination)
+{
+    size_t workspace_bytes;
+    py_libs_check(esp_vision_libs_image_mask_workspace(destination, &workspace_bytes));
     return py_libs_context(workspace_bytes);
 }
 

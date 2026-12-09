@@ -31,6 +31,11 @@ int main(int argc, char **argv)
     esp_vision_libs_context_t context = NULL;
     assert(esp_vision_libs_context_create(&cfg, &context) == ESP_VISION_LIBS_OK);
     esp_vision_libs_bytes_view_t input = {data, (size_t)length};
+    esp_vision_libs_encoded_info_t info;
+    size_t workspace = SIZE_MAX;
+    assert(esp_vision_libs_image_probe(input, &info) == ESP_VISION_LIBS_OK);
+    assert(esp_vision_libs_image_decode_workspace(&info, ESP_VISION_LIBS_RGB565_LE, &workspace) == ESP_VISION_LIBS_OK);
+    assert(workspace == 0);
     esp_vision_libs_decode_config_t config = {.codec = ESP_VISION_LIBS_CODEC_PNG};
     uint8_t pixels[13 * 11 * 2];
     memset(pixels, 0xa5, sizeof(pixels));

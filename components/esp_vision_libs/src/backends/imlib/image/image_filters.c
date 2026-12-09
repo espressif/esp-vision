@@ -465,6 +465,105 @@ static esp_vision_libs_status_t filter_execute(evl_imlib_scope_t *scope, void *a
     evl_image_commit(&output, r->destination, r->op == FILTER_EDGES ? NULL : r->roi);
     return ESP_VISION_LIBS_OK;
 }
+static bool filter_add_scratch(size_t *total, size_t payload)
+{
+    size_t bytes;
+    if (!evl_native_scratch_bound(payload, &bytes) || bytes > SIZE_MAX - *total) {
+        return false;
+    }
+    *total += bytes;
+    return true;
+}
+
+esp_vision_libs_status_t evl_imlib_filter_workspace(
+    esp_vision_libs_filter_workspace_kind_t kind, const esp_vision_libs_image_view_t *source,
+    uint32_t radius, size_t kernel_area, const esp_vision_libs_image_view_t *mask, size_t *workspace_bytes)
+{
+    const bool gray8 = source->format == ESP_VISION_LIBS_GRAY8;
+    const bool rgb565 = source->format == ESP_VISION_LIBS_RGB565_LE;
+    const bool morphology = kind >= ESP_VISION_LIBS_FILTER_ERODE_DILATE;
+    const bool order = kind >= ESP_VISION_LIBS_FILTER_MEDIAN && kind <= ESP_VISION_LIBS_FILTER_MIDPOINT;
+    const size_t row = evl_image_row_bytes(source->width, source->format);
+    if (radius == 1 && (morphology || order || (gray8 && kind == ESP_VISION_LIBS_FILTER_MEAN))) {
+        size_t rows = 2;
+        if (kind == ESP_VISION_LIBS_FILTER_OPEN_CLOSE || kind == ESP_VISION_LIBS_FILTER_HAT) {
+            rows = kind == ESP_VISION_LIBS_FILTER_HAT && source->format != ESP_VISION_LIBS_GRAY1 ? 4 : 3;
+        }
+        // The order-filter shortcuts for RGB565 do not cover the packed row kernel.
+        if (morphology || !rgb565) {
+            *workspace_bytes = row * rows;
+            return ESP_VISION_LIBS_OK;
+        }
+    }
+
+    size_t total = 0;
+    const bool gray3_bilateral = gray8 && radius == 1 && kind == ESP_VISION_LIBS_FILTER_BILATERAL;
+    const bool borrow = gray8 && !mask && evl_image_is_packed(source) &&
+                        (kind == ESP_VISION_LIBS_FILTER_CONVOLVE || kind == ESP_VISION_LIBS_FILTER_LAPLACIAN ||
+                         kind == ESP_VISION_LIBS_FILTER_BILATERAL);
+    if ((!gray3_bilateral && !borrow && !filter_add_scratch(&total, row * source->height)) ||
+            (!gray3_bilateral && mask && !evl_image_is_packed(mask) &&
+             !filter_add_scratch(&total, evl_image_row_bytes(mask->width, mask->format) * mask->height))) {
+        return ESP_VISION_LIBS_NO_MEMORY;
+    }
+
+    if (kind == ESP_VISION_LIBS_FILTER_HISTEQ) {
+        if (!filter_add_scratch(&total, 256 * sizeof(uint32_t))) {
+            return ESP_VISION_LIBS_NO_MEMORY;
+        }
+        *workspace_bytes = total;
+        return ESP_VISION_LIBS_OK;
+    }
+
+    if (!filter_add_scratch(&total, row * ((size_t)radius + 1))) {
+        return ESP_VISION_LIBS_NO_MEMORY;
+    }
+    switch (kind) {
+    case ESP_VISION_LIBS_FILTER_MEDIAN:
+    case ESP_VISION_LIBS_FILTER_MODE:
+        if ((gray8 && !filter_add_scratch(&total, kind == ESP_VISION_LIBS_FILTER_MODE ? 256 : 64)) ||
+                (rgb565 && (!filter_add_scratch(&total, 32) || !filter_add_scratch(&total, 64) ||
+                            !filter_add_scratch(&total, 32)))) {
+            return ESP_VISION_LIBS_NO_MEMORY;
+        }
+        break;
+    case ESP_VISION_LIBS_FILTER_MIDPOINT:
+        if (!filter_add_scratch(&total, 256)) {
+            return ESP_VISION_LIBS_NO_MEMORY;
+        }
+        break;
+    case ESP_VISION_LIBS_FILTER_GAUSSIAN:
+    case ESP_VISION_LIBS_FILTER_LAPLACIAN:
+        if (!filter_add_scratch(&total, (radius * 2 + 1) * sizeof(int))) {
+            return ESP_VISION_LIBS_NO_MEMORY;
+        }
+    // Fall through: generated and caller-supplied kernels both need coefficient storage.
+    /* fall through */
+    case ESP_VISION_LIBS_FILTER_CONVOLVE:
+        if (!filter_add_scratch(&total, kernel_area * sizeof(int))) {
+            return ESP_VISION_LIBS_NO_MEMORY;
+        }
+        break;
+    case ESP_VISION_LIBS_FILTER_BILATERAL:
+        if (!filter_add_scratch(&total, (gray8 ? 512 : rgb565 ? 64 : 4) * sizeof(float)) ||
+                (rgb565 && !filter_add_scratch(&total, 128 * sizeof(float))) ||
+                (!gray3_bilateral && !filter_add_scratch(&total, kernel_area * sizeof(float)))) {
+            return ESP_VISION_LIBS_NO_MEMORY;
+        }
+        break;
+    case ESP_VISION_LIBS_FILTER_HAT:
+        if (!filter_add_scratch(&total, row * source->height) || !filter_add_scratch(&total, row) ||
+                !filter_add_scratch(&total, row)) {
+            return ESP_VISION_LIBS_NO_MEMORY;
+        }
+        break;
+    default:
+        break;
+    }
+    *workspace_bytes = total;
+    return ESP_VISION_LIBS_OK;
+}
+
 esp_vision_libs_status_t evl_image_backend_filter_run(esp_vision_libs_context_t context, filter_op_t op,
                                                       const esp_vision_libs_image_view_t *source, const esp_vision_libs_rect_t *roi, const void *config, size_t config_size,
                                                       esp_vision_libs_image_buffer_t *destination)
