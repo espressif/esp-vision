@@ -67,6 +67,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Fixed
 
+- Include the ESP-DL and TensorFlow Lite API pages in target documentation according to the boards' Libs backend defaults.
+
 - Compile the `espdl` and `tflite` Python modules only when `CONFIG_ESP_VISION_LIBS_ESPDL` or `CONFIG_ESP_VISION_LIBS_TFLITE` enables the matching Libs backend, so a disabled backend no longer leaves a binding that references missing Libs APIs.
 
 - Require board PIE acceleration comparisons to use baseline and accelerated builds from the same source commit.

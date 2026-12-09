@@ -53,6 +53,30 @@ class FirmwareLibsConfigTests(unittest.TestCase):
                 (port / 'sdkconfig.board').write_text(f'# {barcode} is not set\n')
                 self.assertEqual(enabled_libs_defaults('custom'), {image})
 
+    def test_inference_module_pages_follow_board_backend_defaults(self):
+        sys.path.insert(0, str(ROOT / 'docs'))
+        self.addCleanup(sys.path.remove, str(ROOT / 'docs'))
+        from targets import TARGET_CAPABILITIES, _read_module_targets, unavailable_module_pages
+
+        for target in TARGET_CAPABILITIES:
+            excluded = unavailable_module_pages(target)
+            self.assertNotIn('api-reference/espdl.rst', excluded)
+            self.assertNotIn('api-reference/tflite.rst', excluded)
+        board_targets = {'esp32s31': ('no-inference',), 'esp32p4': ('espdl-only',), 'esp32s3': ('tflite-only',)}
+        modules = _read_module_targets(board_targets, {
+            'no-inference': set(),
+            'espdl-only': {'CONFIG_ESP_VISION_LIBS_ESPDL'},
+            'tflite-only': {'CONFIG_ESP_VISION_LIBS_TFLITE'},
+        })
+        self.assertNotIn('espdl', modules['esp32s31'])
+        self.assertNotIn('tflite', modules['esp32s31'])
+        self.assertIn('espdl', modules['esp32p4'])
+        self.assertNotIn('tflite', modules['esp32p4'])
+        self.assertIn('tflite', modules['esp32s3'])
+        self.assertNotIn('espdl', modules['esp32s3'])
+        self.assertIn('h264', modules['esp32p4'])
+        self.assertNotIn('h264', modules['esp32s31'])
+
     def test_python_image_policy_preserves_board_defaults(self):
         compiler = shutil.which('cc')
         if not compiler:

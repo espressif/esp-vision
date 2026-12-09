@@ -46,7 +46,7 @@ def _modules_from_source_block(block):
     return {_SOURCE_MODULES[name] for name in names if name in _SOURCE_MODULES}
 
 
-def _read_module_targets():
+def _read_module_targets(board_targets, board_libs):
     text = MICROPYTHON_CMAKE.read_text(encoding='utf-8')
     common_match = re.search(
         r'set\(ESP_VISION_MODULE_SOURCES(?P<body>.*?)^\)',
@@ -63,17 +63,27 @@ def _read_module_targets():
         for target in TARGETS
     }
     conditional_blocks = re.finditer(
-        r'if\((?P<condition>.*?)\)\s*'
-        r'list\(APPEND ESP_VISION_MODULE_SOURCES(?P<body>.*?)\)\s*'
+        r'^if\((?P<condition>[^\n]+)\)[ \t]*\n[ \t]*'
+        r'list\(APPEND ESP_VISION_MODULE_SOURCES(?P<body>[^)]*)\)\s*'
         r'endif\(\)',
         text,
-        flags=re.DOTALL,
+        flags=re.MULTILINE,
     )
     for match in conditional_blocks:
         condition_targets = set(
             re.findall(r'IDF_TARGET\s+STREQUAL\s+"([^"]+)"', match.group('condition'))
         )
         block_modules = _modules_from_source_block(match.group('body'))
+        if not block_modules:
+            continue
+        condition = match.group('condition')
+        if re.fullmatch(r'CONFIG_ESP_VISION_LIBS_\w+', condition):
+            condition_targets = {
+                target for target, boards in board_targets.items()
+                if any(condition in board_libs[board] for board in boards)
+            }
+        elif not condition_targets:
+            raise RuntimeError('Unsupported module source condition: {}'.format(condition))
         for target in condition_targets:
             if target in modules:
                 modules[target].update(block_modules)
@@ -123,8 +133,9 @@ def enabled_libs_defaults(board):
     return {key for key, enabled in values.items() if enabled}
 
 
-_MODULE_TARGETS = _read_module_targets()
 _BOARD_TARGETS = _read_board_targets()
+_BOARD_LIBS = {board: enabled_libs_defaults(board) for boards in _BOARD_TARGETS.values() for board in boards}
+_MODULE_TARGETS = _read_module_targets(_BOARD_TARGETS, _BOARD_LIBS)
 
 TARGET_CAPABILITIES = {
     target: {
@@ -132,7 +143,7 @@ TARGET_CAPABILITIES = {
         'boards': _BOARD_TARGETS[target],
         'barcode_boards': tuple(
             board for board in _BOARD_TARGETS[target]
-            if 'CONFIG_ESP_VISION_LIBS_BARCODE' in enabled_libs_defaults(board)
+            if 'CONFIG_ESP_VISION_LIBS_BARCODE' in _BOARD_LIBS[board]
         ),
     }
     for target in TARGETS
