@@ -59,10 +59,13 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Build the native component guide after host checks and include Runtime public header changes in documentation pipelines.
 
+- Declare esp_new_jpeg 1.0.2 directly for ESP32-S3 software JPEG encoding and decoding.
 - Use the `i2c_master` driver for `machine.I2C` on ESP-IDF 6.0 and later to remove the legacy I2C driver deprecation warning. Report a busy port as `OSError` instead of aborting.
 - Use one lazily allocated UVC application frame buffer and generate the fallback logo at runtime. Keep published UVC APIs and accept application JPEG dimensions independently of the negotiated mode.
 
 ### Fixed
+
+- Compile the `espdl` and `tflite` Python modules only when `CONFIG_ESP_VISION_LIBS_ESPDL` or `CONFIG_ESP_VISION_LIBS_TFLITE` enables the matching Libs backend, so a disabled backend no longer leaves a binding that references missing Libs APIs.
 
 - Require board PIE acceleration comparisons to use baseline and accelerated builds from the same source commit.
 

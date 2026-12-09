@@ -43,10 +43,22 @@ set(ESP_VISION_MODULE_SOURCES
     ${ESP_VISION_ROOT}/modules/py_lcd_touch.c
 )
 
-if((IDF_TARGET STREQUAL "esp32p4") OR (IDF_TARGET STREQUAL "esp32s3") OR (IDF_TARGET STREQUAL "esp32s31"))
+# Inference bindings follow the Libs backends selected in sdkconfig
+# (CONFIG_ESP_VISION_LIBS_ESPDL / _TFLITE, see sdkconfig.esp_vision_libs).
+if(CONFIG_ESP_VISION_LIBS_ESPDL OR CONFIG_ESP_VISION_LIBS_TFLITE)
     list(APPEND ESP_VISION_MODULE_SOURCES
         ${ESP_VISION_ROOT}/modules/py_libs_model.c
+    )
+endif()
+
+if(CONFIG_ESP_VISION_LIBS_ESPDL)
+    list(APPEND ESP_VISION_MODULE_SOURCES
         ${ESP_VISION_ROOT}/modules/py_espdl.cpp
+    )
+endif()
+
+if(CONFIG_ESP_VISION_LIBS_TFLITE)
+    list(APPEND ESP_VISION_MODULE_SOURCES
         ${ESP_VISION_ROOT}/modules/py_tflite.cpp
     )
 endif()
