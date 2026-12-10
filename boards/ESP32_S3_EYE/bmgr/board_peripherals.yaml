@@ -11,7 +11,8 @@ peripherals:
         spi_port: SPI3_HOST
         mosi_io_num: 47
         sclk_io_num: 21
-        max_transfer_sz: 19200
+        # One DMA descriptor per staged LCD transfer.
+        max_transfer_sz: 4092
 
   - name: ledc_backlight
     type: ledc
