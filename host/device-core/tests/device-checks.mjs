@@ -220,6 +220,17 @@ export async function runDeviceChecks(device, options, { signal, nonce, report =
           data.identity = { board: identity.board, deviceId: identity.deviceId, firmwareVersion: identity.firmwareVersion }
         } else if (name === 'espdl_inference') {
           data = await espdlInference(name)
+        } else if (name === 'camera_display_lifecycle') {
+          const { identity, runtime: before } = await device.inspect({ fields: ['identity', 'runtime'], signal })
+          const s3 = identity?.board === 'ESP32_S3_EYE'
+          data = requirePass(await invoke(name, { s3 }))
+          if (s3) {
+            const { runtime: after } = await device.inspect({ fields: ['runtime'], signal })
+            if (!after?.vmReady || !Number.isSafeInteger(before?.vmEpoch) || before.vmEpoch !== after.vmEpoch) {
+              throw failure('VM_EPOCH_CHANGED', 'VM did not remain ready across warm camera reopens')
+            }
+            data.vmEpoch = after.vmEpoch
+          }
         } else if (name === 'python_owner_reload') {
           const { runtime: before } = await device.inspect({ fields: ['runtime'], signal })
           const reopen = async extra => {

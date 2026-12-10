@@ -77,6 +77,10 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Fixed
 
+- Release the ESP32-S3 camera GDMA route on shutdown so the camera can reopen on a different DMA channel after LCD use.
+
+- Start control before probing SD or starting the optional UVC worker. Keep USB control running if the media worker fails.
+
 - Bound ESP32-S3-EYE LCD SPI DMA staging to one transfer at a time to reduce internal RAM pressure during clear and refresh.
 
 - Restore the ESP32-S3-EYE framebuffer's native RGB565 byte order after LCD DMA so screen captures retain correct colors.

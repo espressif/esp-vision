@@ -136,6 +136,13 @@ if(MICROPY_BOARD STREQUAL "ESP32_P4X_EYE" AND CONFIG_CAMERA_OV2710_STATS_UPDATE_
         "${esp_vision_sensor_dir}/sensors/ov2710" "${esp_vision_sensor_include}")
 endif()
 
+# Keep the registry source intact while binding the S3 CAM trigger through IDF GDMA.
+if(IDF_TARGET STREQUAL "esp32s3" AND TARGET idf::espressif__esp32-camera)
+    get_filename_component(esp_vision_camera_root "${USER_C_MODULES}" DIRECTORY)
+    include("${esp_vision_camera_root}/cmake/esp32_camera_s3.cmake")
+    esp_vision_configure_camera_s3("${esp_vision_camera_root}")
+endif()
+
 # Build the UVC lifetime changes from a private TinyUSB component copy.
 if(TARGET idf::espressif__tinyusb)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)

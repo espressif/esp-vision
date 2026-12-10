@@ -27,6 +27,7 @@ static bool s_streaming;
 static bool s_usb_locked;
 static bool s_close_during_encode;
 static bool s_alloc_fail;
+static bool s_task_create_fail;
 static bool s_waiting_to_publish;
 static bool s_finish_during_wait;
 static unsigned s_encodes;
@@ -97,6 +98,9 @@ BaseType_t xTaskCreate(TaskFunction_t task, const char *name, uint32_t stack_siz
     (void)stack_size;
     (void)argument;
     (void)priority;
+    if (s_task_create_fail) {
+        return 0;
+    }
     s_task = task;
     *handle = (TaskHandle_t)(uintptr_t)1;
     return pdPASS;
@@ -265,6 +269,16 @@ static bool write_frame(bool detach)
 
 static void test_display_and_lifetime(void)
 {
+    s_task_create_fail = true;
+    s_streaming = true;
+    assert(esp_vision_uvc_init() == ESP_ERR_NO_MEM);
+    assert(!esp_vision_uvc_streaming());
+    const esp_vision_image_source_t image = {.raw = {.width = 160, .height = 120}};
+    bool accepted_after_failure = true;
+    assert(esp_vision_uvc_write(&image, false, &accepted_after_failure) == ESP_ERR_NO_MEM);
+    assert(!accepted_after_failure && s_encodes == 0 && s_allocations == 0 && !s_usb_locked);
+    s_task_create_fail = false;
+    s_streaming = false;
     assert(esp_vision_uvc_init() == ESP_OK);
     assert(!esp_vision_uvc_streaming());
     assert(!write_frame(false) && !write_frame(true));

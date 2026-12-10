@@ -347,10 +347,44 @@ def camera_display_lifecycle(opts):
         frame = sensor.snapshot()
         restarted = (frame.width(), frame.height())
         dma_restarted = dma_heaps()
-        return dict(width=panel_width, height=panel_height,
-                    cameraWidth=restarted[0], cameraHeight=restarted[1],
-                    dmaBefore=dma_before, dmaActive=dma_active,
-                    dmaAfterShutdown=dma_shutdown, dmaAfterRestart=dma_restarted)
+        result = dict(width=panel_width, height=panel_height,
+                      cameraWidth=restarted[0], cameraHeight=restarted[1],
+                      dmaBefore=dma_before, dmaActive=dma_active,
+                      dmaAfterShutdown=dma_shutdown, dmaAfterRestart=dma_restarted)
+        if opts.get("s3"):
+            # LCD must reserve its DMA channel before the camera opens. Releasing
+            # both drivers forces the next camera instance to acquire a lower channel.
+            import time
+            frame = None
+            sensor.shutdown()
+            reopens = []
+            for close_camera_first in (False, True):
+                gc.collect()
+                lcd = display.Display(backlight=100)
+                sensor.reset()
+                sensor.set_pixformat(sensor.RGB565)
+                sensor.set_framesize(sensor.QVGA)
+                sensor.skip_frames(time=300)
+                lcd.write(sensor.snapshot(), fit=True)
+                if close_camera_first:
+                    sensor.shutdown()
+                lcd.deinit()
+                lcd = None
+                if not close_camera_first:
+                    sensor.shutdown()
+                dma_released = dma_heaps()
+
+                started = time.ticks_ms()
+                sensor.reset()
+                frame = sensor.snapshot()
+                elapsed = time.ticks_diff(time.ticks_ms(), started)
+                assert (frame.width(), frame.height()) == (320, 240), "S3 warm reopen frame dimensions"
+                reopens.append(dict(closeOrder="camera-first" if close_camera_first else "lcd-first",
+                                    firstFrameMs=elapsed, dmaAfterShutdown=dma_released))
+                frame = None
+                sensor.shutdown()
+            result["s3WarmReopens"] = reopens
+        return result
     finally:
         if lcd is not None:
             lcd.deinit()
