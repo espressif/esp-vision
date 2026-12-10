@@ -81,6 +81,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Restore the ESP32-S3-EYE framebuffer's native RGB565 byte order after LCD DMA so screen captures retain correct colors.
 
+- Update the English and Chinese Windows build instructions to link to Microsoft's current C++ Build Tools guide.
+
 - Increase ESP32-P4X Function EV VFS capacity to 16 so CSI camera registration can coexist with storage, console, ISP and codec VFS entries.
 
 - Include the ESP-DL and TensorFlow Lite API pages in target documentation according to the boards' Libs backend defaults.
