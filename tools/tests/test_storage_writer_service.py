@@ -42,6 +42,10 @@ class StorageWriterServiceTests(unittest.TestCase):
                 "session-change",
                 "open-timeout",
                 "unmounted-flash",
+                "empty-sd",
+                "board-ownership",
+                "sd-eject-failure",
+                "usb-session-independent",
             ):
                 subprocess.run([str(executable), scenario], check=True, cwd=ROOT)
 

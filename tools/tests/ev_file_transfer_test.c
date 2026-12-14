@@ -12,7 +12,7 @@
 #include <unistd.h>
 #include <openssl/evp.h>
 #include "ev_file_transfer.h"
-#include "storage_writer.h"
+#include "storage.h"
 
 static ev_session_snapshot_t current;
 static uint32_t clock_ms;
@@ -22,6 +22,13 @@ static size_t partial_write;
 static const char *root;
 static bool flash_mounted = true;
 static bool sd_mounted = true;
+static esp_vision_storage_volume_t root_volume = ESP_VISION_STORAGE_VOLUME_FLASH;
+static esp_vision_storage_volume_t gate_volume;
+
+esp_vision_storage_volume_t esp_vision_storage_root_volume(void)
+{
+    return root_volume;
+}
 
 bool esp_vision_storage_flash_is_mounted(void)
 {
@@ -45,14 +52,17 @@ int64_t esp_timer_get_time(void)
 bool esp_vision_msc_writer_vfs_begin(esp_vision_storage_volume_t volume, bool writing)
 {
     assert(writing);
-    if (deny_gate || volume != ESP_VISION_STORAGE_VOLUME_FLASH) {
+    if (deny_gate) {
         return false;
-    } ++gate;
+    }
+    assert(gate == 0 && volume < ESP_VISION_STORAGE_VOLUME_COUNT);
+    gate_volume = volume;
+    ++gate;
     return true;
 }
 bool esp_vision_msc_writer_vfs_finish(esp_vision_storage_volume_t volume)
 {
-    assert(volume == ESP_VISION_STORAGE_VOLUME_FLASH && gate == 1);
+    assert(volume == gate_volume && gate == 1);
     --gate;
     return true;
 }
@@ -164,7 +174,8 @@ static void assert_error(const char *actual, const char *expected)
 
 int main(int argc, char **argv)
 {
-    assert(argc == 2); root = argv[1];
+    assert(argc == 3);
+    root = argv[1];
     current.has_owner = current.vm_ready = current.handshake_complete = true;
     current.owner_link.transport_id = EV_TRANSPORT_USJ; current.owner_link.generation = 1;
     current.vm_epoch = current.transition_id = current.input_generation = 1;
@@ -245,6 +256,41 @@ int main(int argc, char **argv)
     assert(ev_file_transfer_end(&current, id, true, &received) == NULL);
     physical(path, "/flash-not-alias");
     assert(access(path, F_OK) == 0);
+    digest(data, 0, hash);
+    assert(ev_file_transfer_begin(&current, "/sdcard/sd-explicit", true, 0, hash, id) == NULL);
+    assert(gate_volume == ESP_VISION_STORAGE_VOLUME_SD);
+    assert(ev_file_transfer_end(&current, id, true, &received) == NULL);
+    assert(snprintf(path, sizeof(path), "%s/sd-explicit", argv[2]) < (int)sizeof(path));
+    assert(access(path, F_OK) == 0);
+    physical(path, "/sd-explicit");
+    assert(access(path, F_OK) == -1 && errno == ENOENT);
+
+    root_volume = ESP_VISION_STORAGE_VOLUME_SD;
+    assert_error(ev_file_transfer_begin(&current, "/./flash", true, 0, hash, id), "INVALID_ARGUMENT");
+    assert(ev_file_transfer_begin(&current, "/./primary-only", true, 0, hash, id) == NULL);
+    assert(gate_volume == ESP_VISION_STORAGE_VOLUME_SD);
+    assert(ev_file_transfer_end(&current, id, true, &received) == NULL);
+    assert(snprintf(path, sizeof(path), "%s/primary-only", argv[2]) < (int)sizeof(path));
+    assert(access(path, F_OK) == 0);
+    physical(path, "/primary-only");
+    assert(access(path, F_OK) == -1 && errno == ENOENT);
+
+    assert(ev_file_transfer_begin(&current, "/./flash/explicit", true, 0, hash, id) == NULL);
+    assert(gate_volume == ESP_VISION_STORAGE_VOLUME_FLASH);
+    assert(ev_file_transfer_end(&current, id, true, &received) == NULL);
+    physical(path, "/explicit");
+    assert(access(path, F_OK) == 0);
+    flash_mounted = false;
+    assert_error(ev_file_transfer_begin(&current, "/flash/unavailable", true, 0, hash, id), "STORAGE_UNAVAILABLE");
+    flash_mounted = true;
+
+    root_volume = ESP_VISION_STORAGE_VOLUME_COUNT;
+    assert_error(ev_file_transfer_begin(&current, "/unavailable", true, 0, hash, id), "STORAGE_UNAVAILABLE");
+    assert(ev_file_transfer_begin(&current, "/flash/explicit", true, 0, hash, id) == NULL);
+    assert(gate_volume == ESP_VISION_STORAGE_VOLUME_FLASH);
+    assert(ev_file_transfer_end(&current, id, true, &received) == NULL);
+    root_volume = ESP_VISION_STORAGE_VOLUME_FLASH;
+
     begin(id, data, 4096); fail_close = true; assert_error(ev_file_transfer_end(&current, id, false, &received), "FILE_CLOSE_FAILED"); assert(gate == 1);
     assert_error(ev_file_transfer_begin(&current, "/other", true, 4096, hash, other), "TRANSFER_BUSY");
     free(data); puts("binary file engine: integrity, offsets, partial IO, FAT replacement/rollback, lifecycle and close barrier passed");

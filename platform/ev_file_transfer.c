@@ -125,6 +125,7 @@ const char *ev_file_transfer_begin(const ev_session_snapshot_t *owner, const cha
     const char *error = NULL;
     uint8_t digest[32], token[16];
     bool path_safe = path != NULL;
+    size_t path_len = path_safe ? strlen(path) : 0;
     if (path != NULL) {
         for (const unsigned char *p = (const unsigned char *)path; *p != '\0'; ++p) {
             if (*p < 0x20 || *p == 0x7f || *p == '\\' || *p == '"') {
@@ -136,33 +137,29 @@ const char *ev_file_transfer_begin(const ev_session_snapshot_t *owner, const cha
         error = "SESSION_LOST";
     } else if (s_file.active) {
         error = "TRANSFER_BUSY";
-    } else if (!path_safe || path[0] != '/' || strlen(path) > 123 || path[1] == '\0' ||
-               path[strlen(path) - 1] == '/' || strstr(path, "..") != NULL || strstr(path, "//") != NULL ||
-               strcmp(path, ESP_VISION_STORAGE_SDCARD_PATH) == 0 || strcmp(path, ESP_VISION_STORAGE_FLASH_ALIAS) == 0 ||
+    } else if (!path_safe || path[0] != '/' || path_len < 2 || path_len > 123 ||
+               path[path_len - 1] == '/' || strstr(path, "..") != NULL || strstr(path, "//") != NULL ||
                !unhex(sha256, digest, sizeof(digest)) || !unhex(upload_id, token, sizeof(token))) {
         error = "INVALID_ARGUMENT";
     } else {
         memset(&s_file, 0, sizeof(s_file));
         s_file.fd = -1;
         s_file.hash = (psa_hash_operation_t)PSA_HASH_OPERATION_INIT;
-        s_file.volume = ESP_VISION_STORAGE_VOLUME_FLASH;
-        const size_t sd_len = strlen(ESP_VISION_STORAGE_SDCARD_PATH);
-        if (strncmp(path, ESP_VISION_STORAGE_SDCARD_PATH, sd_len) == 0 && path[sd_len] == '/') {
-            s_file.volume = ESP_VISION_STORAGE_VOLUME_SD;
+        const char *relative_path;
+        s_file.volume = esp_vision_storage_path_volume(path, &relative_path);
+        if (s_file.volume == ESP_VISION_STORAGE_VOLUME_COUNT) {
+            s_file.volume = esp_vision_storage_root_volume();
         }
-        const char *relative_path = path;
-        const size_t flash_alias_len = strlen(ESP_VISION_STORAGE_FLASH_ALIAS);
-        if (s_file.volume == ESP_VISION_STORAGE_VOLUME_FLASH &&
-                strncmp(path, ESP_VISION_STORAGE_FLASH_ALIAS, flash_alias_len) == 0 && path[flash_alias_len] == '/') {
-            relative_path += flash_alias_len;
-        }
-        int count = snprintf(s_file.target, sizeof(s_file.target), "%s%s",
-                             s_file.volume == ESP_VISION_STORAGE_VOLUME_FLASH ? ESP_VISION_STORAGE_FLASH_PATH : "", relative_path);
-        if (count < 0 || (size_t)count >= sizeof(s_file.target)) {
-            error = "INVALID_PATH";
-        } else if (!(s_file.volume == ESP_VISION_STORAGE_VOLUME_FLASH
-                     ? esp_vision_storage_flash_is_mounted() : esp_vision_storage_sdcard_is_mounted())) {
+        const bool flash = s_file.volume == ESP_VISION_STORAGE_VOLUME_FLASH;
+        const char *base_path = flash ? ESP_VISION_STORAGE_FLASH_PATH : ESP_VISION_STORAGE_SDCARD_PATH;
+        int count = snprintf(s_file.target, sizeof(s_file.target), "%s%s", base_path, relative_path);
+        if (relative_path[0] == '\0') {
+            error = "INVALID_ARGUMENT";
+        } else if (s_file.volume == ESP_VISION_STORAGE_VOLUME_COUNT ||
+                   !(flash ? esp_vision_storage_flash_is_mounted() : esp_vision_storage_sdcard_is_mounted())) {
             error = "STORAGE_UNAVAILABLE";
+        } else if (count < 0 || (size_t)count >= sizeof(s_file.target)) {
+            error = "INVALID_PATH";
         } else if (!esp_vision_msc_writer_vfs_begin(s_file.volume, true)) {
             error = "STORAGE_READ_ONLY";
         } else {

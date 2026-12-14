@@ -30,6 +30,19 @@ static bool esp_vision_msc_lun_valid(uint8_t lun)
     return lun < ESP_VISION_MSC_LUN_COUNT;
 }
 
+static bool esp_vision_msc_lun_mounted(uint8_t lun)
+{
+    if (lun == ESP_VISION_MSC_FLASH_LUN) {
+        return esp_vision_storage_flash_is_mounted();
+    }
+#if MICROPY_HW_ENABLE_SDCARD && SOC_SDMMC_HOST_SUPPORTED
+    if (lun == ESP_VISION_MSC_SDCARD_LUN) {
+        return esp_vision_storage_sdcard_is_mounted();
+    }
+#endif
+    return false;
+}
+
 static uint32_t esp_vision_msc_block_count(uint8_t lun)
 {
     if (lun == ESP_VISION_MSC_FLASH_LUN) {
@@ -45,13 +58,12 @@ static uint32_t esp_vision_msc_block_count(uint8_t lun)
 
 static bool esp_vision_msc_lun_ready(uint8_t lun)
 {
-    if (!esp_vision_msc_lun_valid(lun) || !esp_vision_msc_writer_host_ready(lun)) {
+    // Publish capacity and data I/O only after mounting and writer admission.
+    if (!esp_vision_msc_lun_mounted(lun) || !esp_vision_msc_writer_host_ready(lun)) {
         return false;
     }
     if (lun == ESP_VISION_MSC_FLASH_LUN) {
-        // A partition may already exist while provisioning is incomplete.
-        // Do not admit host files before the durable READY record and mount.
-        return esp_vision_storage_flash_is_mounted() && esp_vision_storage_flash_block_count() != 0;
+        return esp_vision_storage_flash_block_count() != 0;
     }
 #if MICROPY_HW_ENABLE_SDCARD && SOC_SDMMC_HOST_SUPPORTED
     if (lun == ESP_VISION_MSC_SDCARD_LUN) {
@@ -154,7 +166,7 @@ bool tud_msc_test_unit_ready_cb(uint8_t lun)
 void tud_msc_capacity_cb(uint8_t lun, uint32_t *block_count, uint16_t *block_size)
 {
     *block_size = ESP_VISION_STORAGE_BLOCK_SIZE;
-    *block_count = esp_vision_msc_block_count(lun);
+    *block_count = esp_vision_msc_lun_ready(lun) ? esp_vision_msc_block_count(lun) : 0;
 }
 
 bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power_condition, bool start, bool load_eject)
@@ -162,6 +174,12 @@ bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power_condition, bool start, boo
     (void)power_condition;
 
     if (!esp_vision_msc_lun_valid(lun)) {
+        return false;
+    }
+    // An empty slot has no handoff to perform. A mounted medium that stops
+    // responding still goes through the writer's failure handling.
+    if (!esp_vision_msc_lun_mounted(lun)) {
+        tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x3a, 0x00);
         return false;
     }
     return esp_vision_msc_writer_host_start_stop(lun, start, load_eject);

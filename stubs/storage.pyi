@@ -5,8 +5,18 @@
 from __future__ import annotations
 
 
+#: Report the persisted selection and the volume currently serving the Python root.
+#: selected and active are "flash", "sd", or None. ready reports whether the current root admits Python I/O.
+#: error is None or the ESP-IDF configuration read error name.
+def primary() -> dict: ...
+
+#: Select "flash" or "sd" as the primary volume for the next VM startup.
+#: The selection sets / and the source of boot.py and main.py.
+#: This saves a preference in NVS without resetting, copying or formatting user files.
+def set_primary(volume: str) -> None: ...
+
 #: Return non-destructive status and recovery guidance for flash or sd.
-#: Storage faults are represented in the result, not by rebooting the board.
+#: writer_reason reports an ownership or isolation reason when one is available.
 #: volume: "flash" (default) or "sd".
 def status(volume: str = "flash") -> dict: ...
 

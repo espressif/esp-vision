@@ -8,6 +8,7 @@
 #include <string.h>
 #include "storage.h"
 #include "esp_partition.h"
+#include "nvs.h"
 
 #define SOC_SDMMC_HOST_SUPPORTED 1
 #define MICROPY_HW_ENABLE_SDCARD 1
@@ -16,6 +17,9 @@
 #define pdTRUE 1
 #define portENTER_CRITICAL(lock) ((void)(lock))
 #define portEXIT_CRITICAL(lock) ((void)(lock))
+#define ESP_LOGE(...) ((void)0)
+#define PRIMARY_NAMESPACE "ev_storage"
+#define PRIMARY_KEY "primary"
 #define ESP_LOGW(...) ((void)0)
 
 static void *s_flash_mutex, *s_sdcard_mutex, *s_recovery_lock;
@@ -36,6 +40,68 @@ static esp_err_t flash_result, sd_result;
 static bool flash_policy, sd_policy;
 static const char *mount_paths[3], *base_paths[3];
 static const char s_flash_drive[] = "0:", s_sdcard_drive[] = "1:";
+static esp_vision_storage_volume_t active_primary, denied_volume;
+static bool selection_stored, fail_root_mount;
+static uint8_t stored_primary, pending_primary;
+static esp_err_t nvs_read_error, nvs_commit_error;
+static unsigned commits;
+
+esp_err_t nvs_open(const char *name, nvs_open_mode_t mode, nvs_handle_t *handle)
+{
+    assert(strcmp(name, PRIMARY_NAMESPACE) == 0);
+    *handle = mode;
+    if (mode == NVS_READONLY && nvs_read_error != ESP_OK) {
+        return nvs_read_error;
+    }
+    return mode == NVS_READONLY && !selection_stored ? ESP_ERR_NVS_NOT_FOUND : ESP_OK;
+}
+
+esp_err_t nvs_get_u8(nvs_handle_t handle, const char *key, uint8_t *value)
+{
+    assert(handle == NVS_READONLY && strcmp(key, PRIMARY_KEY) == 0);
+    *value = stored_primary;
+    return ESP_OK;
+}
+
+esp_err_t nvs_set_u8(nvs_handle_t handle, const char *key, uint8_t value)
+{
+    assert(handle == NVS_READWRITE && strcmp(key, PRIMARY_KEY) == 0);
+    pending_primary = value;
+    return ESP_OK;
+}
+
+esp_err_t nvs_commit(nvs_handle_t handle)
+{
+    assert(handle == NVS_READWRITE);
+    if (nvs_commit_error == ESP_OK) {
+        stored_primary = pending_primary;
+        selection_stored = true;
+        ++commits;
+    }
+    return nvs_commit_error;
+}
+
+void nvs_close(nvs_handle_t handle)
+{
+    assert(handle == NVS_READONLY || handle == NVS_READWRITE);
+}
+
+bool esp_vision_msc_writer_python_io_allowed(esp_vision_storage_volume_t volume)
+{
+    return volume != denied_volume;
+}
+
+esp_err_t esp_vision_msc_writer_status(esp_vision_storage_volume_t volume,
+                                       esp_vision_storage_writer_status_t *status)
+{
+    status->reason = volume == denied_volume ? "WRITER_HANDOFF_UNCERTAIN" : NULL;
+    return ESP_OK;
+}
+
+static void esp_vision_storage_set_root_volume(esp_vision_storage_volume_t volume)
+{
+    active_primary = volume;
+}
 
 esp_err_t esp_vision_storage_set_default_label(esp_vision_storage_volume_t volume,
                                                const char *drive, const char *label)
@@ -92,7 +158,13 @@ static esp_err_t esp_vision_storage_register_flash_vfs(bool format, bool automat
     assert(!format && s_flash_mutex != NULL);
     flash_calls++;
     flash_policy = automatic;
+    if (!flash_present) {
+        return ESP_ERR_NOT_FOUND;
+    }
     s_flash_mounted = flash_result == ESP_OK;
+    s_flash_status.error = flash_result;
+    s_flash_status.state = s_flash_mounted ? ESP_VISION_STORAGE_READY : ESP_VISION_STORAGE_IO_ERROR;
+    s_flash_status.mounted = s_flash_mounted;
     return flash_result;
 }
 
@@ -101,15 +173,22 @@ static esp_err_t esp_vision_storage_mount_sdcard(bool automatic)
     assert(s_sdcard_mutex != NULL);
     sd_calls++;
     sd_policy = automatic;
+    if (!sd_present) {
+        return ESP_ERR_NOT_FOUND;
+    }
     s_sdcard_mounted = sd_result == ESP_OK;
     return sd_result;
 }
 
-static void esp_vision_storage_mount_volume(const char *base, const char *mount)
+static bool esp_vision_storage_mount_volume(const char *base, const char *mount)
 {
+    if (fail_root_mount && strcmp(mount, "/") == 0) {
+        return false;
+    }
     assert(bridges < 3);
     base_paths[bridges] = base;
     mount_paths[bridges++] = mount;
+    return true;
 }
 
 /* PRODUCTION_FUNCTIONS */
@@ -123,6 +202,75 @@ static void reset(void)
     flash_result = sd_result = ESP_OK;
     flash_policy = sd_policy = false;
     s_sdcard_error = ESP_ERR_NOT_FOUND;
+    denied_volume = active_primary = ESP_VISION_STORAGE_VOLUME_COUNT;
+    selection_stored = fail_root_mount = false;
+    nvs_read_error = nvs_commit_error = ESP_OK;
+    commits = 0;
+}
+
+static void test_primary_selection(void)
+{
+    esp_vision_storage_volume_t primary;
+    reset();
+    sd_present = false;
+    assert(esp_vision_storage_init() == ESP_OK);
+    assert(esp_vision_storage_retry(ESP_VISION_STORAGE_VOLUME_FLASH) == ESP_OK);
+    assert(esp_vision_storage_get_primary(&primary) == ESP_OK);
+    assert(primary == ESP_VISION_STORAGE_VOLUME_FLASH && commits == 0);
+    assert(esp_vision_storage_mount_micropython());
+    assert(active_primary == ESP_VISION_STORAGE_VOLUME_FLASH && bridges == 2);
+
+    assert(esp_vision_storage_set_primary(ESP_VISION_STORAGE_VOLUME_SD) == ESP_OK);
+    assert(active_primary == ESP_VISION_STORAGE_VOLUME_FLASH && commits == 1);
+    assert(esp_vision_storage_set_primary(ESP_VISION_STORAGE_VOLUME_SD) == ESP_OK);
+    assert(commits == 1);
+    bridges = 0;
+    assert(!esp_vision_storage_mount_micropython());
+    assert(active_primary == ESP_VISION_STORAGE_VOLUME_COUNT);
+    assert(bridges == 1 && strcmp(mount_paths[0], "/flash") == 0);
+
+    sd_present = true;
+    assert(esp_vision_storage_retry(ESP_VISION_STORAGE_VOLUME_SD) == ESP_OK);
+    bridges = 0;
+    assert(esp_vision_storage_mount_micropython());
+    assert(active_primary == ESP_VISION_STORAGE_VOLUME_SD && bridges == 3);
+    assert(strcmp(mount_paths[0], "/") == 0 && strcmp(base_paths[0], "/sdcard") == 0);
+    assert(strcmp(mount_paths[1], "/flash") == 0 && strcmp(mount_paths[2], "/sdcard") == 0);
+
+    denied_volume = ESP_VISION_STORAGE_VOLUME_SD;
+    bridges = 0;
+    assert(!esp_vision_storage_mount_micropython());
+    assert(active_primary == ESP_VISION_STORAGE_VOLUME_COUNT && bridges == 2);
+    assert(!esp_vision_storage_python_ready(ESP_VISION_STORAGE_VOLUME_SD));
+    assert(esp_vision_storage_python_ready(ESP_VISION_STORAGE_VOLUME_FLASH));
+    denied_volume = ESP_VISION_STORAGE_VOLUME_COUNT;
+
+    nvs_commit_error = ESP_FAIL;
+    assert(esp_vision_storage_set_primary(ESP_VISION_STORAGE_VOLUME_FLASH) == ESP_FAIL);
+    assert(esp_vision_storage_get_primary(&primary) == ESP_OK && primary == ESP_VISION_STORAGE_VOLUME_SD);
+    nvs_read_error = ESP_FAIL;
+    bridges = 0;
+    assert(!esp_vision_storage_mount_micropython());
+    assert(esp_vision_storage_get_primary(&primary) == ESP_FAIL && primary == ESP_VISION_STORAGE_VOLUME_COUNT);
+    assert(active_primary == ESP_VISION_STORAGE_VOLUME_COUNT && bridges == 2);
+    nvs_read_error = ESP_OK;
+    stored_primary = 0xff;
+    assert(esp_vision_storage_get_primary(&primary) == ESP_ERR_INVALID_STATE);
+    assert(primary == ESP_VISION_STORAGE_VOLUME_COUNT);
+    assert(esp_vision_storage_set_primary(ESP_VISION_STORAGE_VOLUME_COUNT) == ESP_ERR_INVALID_ARG);
+
+    reset();
+    flash_result = ESP_FAIL;
+    esp_vision_storage_init();
+    assert(esp_vision_storage_retry(ESP_VISION_STORAGE_VOLUME_SD) == ESP_OK);
+    assert(esp_vision_storage_set_primary(ESP_VISION_STORAGE_VOLUME_SD) == ESP_OK);
+    fail_root_mount = true;
+    assert(!esp_vision_storage_mount_micropython());
+    assert(active_primary == ESP_VISION_STORAGE_VOLUME_COUNT && bridges == 1);
+    fail_root_mount = false;
+    bridges = 0;
+    assert(esp_vision_storage_mount_micropython());
+    assert(active_primary == ESP_VISION_STORAGE_VOLUME_SD && bridges == 2);
 }
 
 int main(void)
@@ -204,5 +352,6 @@ int main(void)
     assert(esp_vision_storage_init() == ESP_OK);
     assert(flash_calls == ESP_VISION_STORAGE_AUTO_MOUNT_FLASH && sd_calls == 0);
     assert(esp_vision_storage_sdcard_try_mount() == ESP_ERR_NO_MEM);
+    test_primary_selection();
     return 0;
 }

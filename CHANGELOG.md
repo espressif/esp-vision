@@ -6,6 +6,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Added
 
+- Select Flash or SD as the persistent primary storage with `storage.set_primary()`. The selected volume provides the default root, startup scripts and unprefixed native uploads. An unavailable primary leaves REPL and storage diagnostics available.
+
 - Expose the native Libs workspace bound for rectangle, circle and ellipse masks and use it in the Python image bindings.
 
 - Expose Libs workspace queries for in-place filter families, histograms and image decoding, and use them in the Python bindings. Document their return values in the native C API reference.
@@ -76,6 +78,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Cap buffered compatibility file I/O at 4 KiB per active stream and report end-of-file correctly across chunks.
 
 ### Fixed
+
+- Report unmounted USB MSC slots as not ready for load and eject while preserving writer state. Report disk capacity only for ready media, preserve active board-side storage leases during host requests, and scope EV-MUX session invalidation to leases.
 
 - Release the ESP32-S3 camera GDMA route on shutdown so the camera can reopen on a different DMA channel after LCD use.
 

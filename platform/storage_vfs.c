@@ -35,6 +35,7 @@ typedef struct {
     const char *base_path;
     char cwd[MICROPY_ALLOC_PATH_MAX + 1];
     bool readonly;
+    bool is_root;
 } esp_vision_storage_vfs_obj_t;
 
 typedef struct {
@@ -43,6 +44,7 @@ typedef struct {
     mp_fun_1_t finaliser;
     DIR *dir;
     bool is_str;
+    bool hide_volume_aliases;
     esp_vision_storage_volume_t volume;
 } esp_vision_storage_dir_iter_t;
 
@@ -55,6 +57,7 @@ typedef struct {
 static const char *TAG = "esp_vision_storage_vfs";
 static portMUX_TYPE s_vfs_handle_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t s_vfs_open_handles[ESP_VISION_STORAGE_VOLUME_COUNT];
+static esp_vision_storage_volume_t s_root_volume = ESP_VISION_STORAGE_VOLUME_COUNT;
 extern const mp_obj_type_t esp_vision_storage_vfs_type;
 extern const mp_obj_type_t esp_vision_storage_fileio_type;
 extern const mp_obj_type_t esp_vision_storage_textio_type;
@@ -74,6 +77,21 @@ static esp_vision_storage_volume_t esp_vision_storage_volume_for_path(const char
         return ESP_VISION_STORAGE_VOLUME_SD;
     }
     return ESP_VISION_STORAGE_VOLUME_FLASH;
+}
+
+esp_vision_storage_volume_t esp_vision_storage_root_volume(void)
+{
+    portENTER_CRITICAL(&s_vfs_handle_mux);
+    esp_vision_storage_volume_t volume = s_root_volume;
+    portEXIT_CRITICAL(&s_vfs_handle_mux);
+    return volume;
+}
+
+static void esp_vision_storage_set_root_volume(esp_vision_storage_volume_t volume)
+{
+    portENTER_CRITICAL(&s_vfs_handle_mux);
+    s_root_volume = volume;
+    portEXIT_CRITICAL(&s_vfs_handle_mux);
 }
 
 static void esp_vision_storage_vfs_begin(esp_vision_storage_volume_t volume, bool writing)
@@ -437,7 +455,7 @@ static void esp_vision_storage_normalize_path(esp_vision_storage_vfs_obj_t *self
     output[output_len] = '\0';
 }
 
-static void esp_vision_storage_make_path_raw(esp_vision_storage_vfs_obj_t *self,
+static bool esp_vision_storage_make_path_raw(esp_vision_storage_vfs_obj_t *self,
                                              const char *path,
                                              size_t path_len,
                                              char *internal_path,
@@ -448,6 +466,10 @@ static void esp_vision_storage_make_path_raw(esp_vision_storage_vfs_obj_t *self,
                                       path_len,
                                       internal_path,
                                       MICROPY_ALLOC_PATH_MAX + 1);
+    // An unmounted named volume must never fall through to a primary FAT directory.
+    if (self->is_root && esp_vision_storage_path_volume(internal_path, NULL) != ESP_VISION_STORAGE_VOLUME_COUNT) {
+        return false;
+    }
 
     size_t base_len = strlen(self->base_path);
     size_t internal_len = strlen(internal_path);
@@ -459,6 +481,7 @@ static void esp_vision_storage_make_path_raw(esp_vision_storage_vfs_obj_t *self,
     memcpy(full_path, self->base_path, base_len);
     memcpy(full_path + base_len, internal_path + suffix_offset, internal_len - suffix_offset);
     full_path[required - 1] = '\0';
+    return true;
 }
 
 static void esp_vision_storage_make_path(esp_vision_storage_vfs_obj_t *self,
@@ -468,7 +491,9 @@ static void esp_vision_storage_make_path(esp_vision_storage_vfs_obj_t *self,
 {
     size_t path_len;
     const char *path = (const char *)mp_obj_str_get_data(path_obj, &path_len);
-    esp_vision_storage_make_path_raw(self, path, path_len, internal_path, full_path);
+    if (!esp_vision_storage_make_path_raw(self, path, path_len, internal_path, full_path)) {
+        mp_raise_OSError(MP_ENOENT);
+    }
 }
 
 static void esp_vision_storage_require_writable(esp_vision_storage_vfs_obj_t *self)
@@ -493,7 +518,10 @@ static MP_DEFINE_CONST_FUN_OBJ_3(esp_vision_storage_vfs_mount_obj, esp_vision_st
 
 static mp_obj_t esp_vision_storage_vfs_umount(mp_obj_t self_in)
 {
-    (void)self_in;
+    esp_vision_storage_vfs_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    if (self->is_root) {
+        esp_vision_storage_set_root_volume(ESP_VISION_STORAGE_VOLUME_COUNT);
+    }
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(esp_vision_storage_vfs_umount_obj, esp_vision_storage_vfs_umount);
@@ -589,6 +617,11 @@ static mp_obj_t esp_vision_storage_dir_iter_next(mp_obj_t self_in)
                  (entry->d_name[1] == '.' && entry->d_name[2] == '\0'))) {
             continue;
         }
+        if (self->hide_volume_aliases &&
+                (strcmp(entry->d_name, ESP_VISION_STORAGE_FLASH_ALIAS + 1) == 0 ||
+                 strcmp(entry->d_name, ESP_VISION_STORAGE_SDCARD_ALIAS + 1) == 0)) {
+            continue;
+        }
 
         mp_obj_tuple_t *tuple = MP_OBJ_TO_PTR(mp_obj_new_tuple(3, NULL));
         if (self->is_str) {
@@ -625,6 +658,7 @@ static mp_obj_t esp_vision_storage_vfs_ilistdir(mp_obj_t self_in, mp_obj_t path_
     iter->finaliser = esp_vision_storage_dir_iter_close;
     iter->dir = NULL;
     iter->is_str = mp_obj_get_type(path_in) == &mp_type_str;
+    iter->hide_volume_aliases = self->is_root && strcmp(internal_path, "/") == 0;
     iter->volume = esp_vision_storage_volume_for_path(full_path);
 
     esp_vision_storage_vfs_begin(iter->volume, false);
@@ -841,7 +875,9 @@ static mp_import_stat_t esp_vision_storage_vfs_import_stat(void *self_in, const 
     esp_vision_storage_vfs_obj_t *self = self_in;
     char internal_path[MICROPY_ALLOC_PATH_MAX + 1];
     char full_path[ESP_VISION_STORAGE_FULL_PATH_MAX];
-    esp_vision_storage_make_path_raw(self, path, strlen(path), internal_path, full_path);
+    if (!esp_vision_storage_make_path_raw(self, path, strlen(path), internal_path, full_path)) {
+        return MP_IMPORT_STAT_NO_EXIST;
+    }
 
     esp_vision_storage_volume_t volume = esp_vision_storage_volume_for_path(full_path);
     if (!esp_vision_msc_writer_vfs_begin(volume, false)) {
@@ -892,7 +928,7 @@ MP_DEFINE_CONST_OBJ_TYPE(
     locals_dict, &esp_vision_storage_vfs_locals
 );
 
-static mp_obj_t esp_vision_storage_vfs_new(const char *base_path)
+static mp_obj_t esp_vision_storage_vfs_new(const char *base_path, bool is_root)
 {
     esp_vision_storage_vfs_obj_t *self = mp_obj_malloc(esp_vision_storage_vfs_obj_t,
                                                        &esp_vision_storage_vfs_type);
@@ -900,39 +936,62 @@ static mp_obj_t esp_vision_storage_vfs_new(const char *base_path)
     self->cwd[0] = '/';
     self->cwd[1] = '\0';
     self->readonly = false;
+    self->is_root = is_root;
     return MP_OBJ_FROM_PTR(self);
 }
 
-static void esp_vision_storage_mount_volume(const char *base_path, const char *mount_path)
+static bool esp_vision_storage_mount_volume(const char *base_path, const char *mount_path)
 {
     nlr_buf_t nlr;
     if (nlr_push(&nlr) == 0) {
         mp_obj_t args[] = {
-            esp_vision_storage_vfs_new(base_path),
+            esp_vision_storage_vfs_new(base_path, strcmp(mount_path, "/") == 0),
             MP_OBJ_NEW_QSTR(qstr_from_str(mount_path)),
         };
         mp_vfs_mount(MP_ARRAY_SIZE(args), args, (mp_map_t *)&mp_const_empty_map);
         nlr_pop();
+        return true;
     } else {
         ESP_LOGE(TAG, "failed to publish MicroPython mount %s", mount_path);
         mp_obj_print_exception(&mp_plat_print, MP_OBJ_FROM_PTR(nlr.ret_val));
+        return false;
     }
 }
 
-void esp_vision_storage_mount_micropython(void)
+bool esp_vision_storage_mount_micropython(void)
 {
-    if (esp_vision_storage_flash_is_mounted()) {
-        esp_vision_storage_mount_volume(ESP_VISION_STORAGE_FLASH_PATH, "/");
-        // A second bridge to the same IDF filesystem, not a second FAT mount.
-        esp_vision_storage_mount_volume(ESP_VISION_STORAGE_FLASH_PATH, ESP_VISION_STORAGE_FLASH_ALIAS);
-    }
-
     // Only probe removable media once per VM start, after control is available.
     if (ESP_VISION_STORAGE_AUTO_MOUNT_SD) {
         esp_vision_storage_sdcard_auto_mount();
     }
-    if (esp_vision_storage_sdcard_is_mounted()) {
-        esp_vision_storage_mount_volume(ESP_VISION_STORAGE_SDCARD_PATH,
-                                        ESP_VISION_STORAGE_SDCARD_PATH);
+
+    esp_vision_storage_set_root_volume(ESP_VISION_STORAGE_VOLUME_COUNT);
+    esp_vision_storage_volume_t primary;
+    esp_err_t ret = esp_vision_storage_get_primary(&primary);
+    bool ready = false;
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "cannot read primary storage selection: %s", esp_err_to_name(ret));
+    } else if (esp_vision_storage_python_ready(primary)) {
+        ready = esp_vision_storage_mount_volume(primary == ESP_VISION_STORAGE_VOLUME_SD
+                                                ? ESP_VISION_STORAGE_SDCARD_PATH : ESP_VISION_STORAGE_FLASH_PATH, "/");
+        if (ready) {
+            esp_vision_storage_set_root_volume(primary);
+        }
+    } else {
+        esp_vision_storage_status_t status;
+        esp_vision_storage_writer_status_t writer = {0};
+        esp_vision_storage_get_status(primary, &status);
+        esp_vision_msc_writer_status(primary, &writer);
+        ESP_LOGW(TAG, "primary storage %s unavailable: filesystem=%s writer=%s",
+                 primary == ESP_VISION_STORAGE_VOLUME_SD ? "sd" : "flash",
+                 esp_vision_storage_status_code(status.state), writer.reason == NULL ? "none" : writer.reason);
     }
+
+    if (esp_vision_storage_flash_is_mounted()) {
+        esp_vision_storage_mount_volume(ESP_VISION_STORAGE_FLASH_PATH, ESP_VISION_STORAGE_FLASH_ALIAS);
+    }
+    if (esp_vision_storage_sdcard_is_mounted()) {
+        esp_vision_storage_mount_volume(ESP_VISION_STORAGE_SDCARD_PATH, ESP_VISION_STORAGE_SDCARD_ALIAS);
+    }
+    return ready;
 }

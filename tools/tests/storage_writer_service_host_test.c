@@ -30,12 +30,14 @@ static unsigned int s_delay_count;
 static bool s_finish_vfs_on_first_delay;
 static bool s_close_handle_on_second_delay;
 static bool s_complete_write_on_first_delay;
+static bool s_reset_vm_before_closing_sd_handle;
 static unsigned int s_flash_sync_count;
 static unsigned int s_sd_sync_count;
 static unsigned int s_refresh_count;
 static esp_err_t s_flash_write_result = ESP_OK;
 static bool s_quarantine_during_commit;
 static bool s_flash_mounted = true;
+static bool s_sd_mounted = true;
 static bool s_sd_ready = true;
 static unsigned int s_flash_read_count;
 static unsigned int s_flash_write_count;
@@ -124,6 +126,11 @@ void vTaskDelay(TickType_t ticks)
 {
     assert(ticks > 0);
     s_delay_count++;
+    if (s_reset_vm_before_closing_sd_handle) {
+        s_reset_vm_before_closing_sd_handle = false;
+        esp_vision_msc_writer_session_changed(NULL);
+        s_open_handles[ESP_VISION_STORAGE_VOLUME_SD] = 0;
+    }
     if (s_delay_count == 1 && s_finish_vfs_on_first_delay) {
         assert(!esp_vision_msc_writer_vfs_begin(ESP_VISION_STORAGE_VOLUME_FLASH, false));
         bool finished = esp_vision_msc_writer_vfs_finish(ESP_VISION_STORAGE_VOLUME_FLASH);
@@ -153,7 +160,7 @@ esp_err_t esp_vision_storage_flash_sync(void)
 esp_err_t esp_vision_storage_sdcard_sync(void)
 {
     s_sd_sync_count++;
-    return ESP_OK;
+    return s_sd_mounted && s_sd_ready ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
 
 uint32_t esp_vision_storage_flash_block_count(void)
@@ -183,14 +190,19 @@ esp_err_t esp_vision_storage_flash_write(uint32_t address, const void *buffer, s
     return s_flash_write_result;
 }
 
+bool esp_vision_storage_sdcard_is_mounted(void)
+{
+    return s_sd_mounted;
+}
+
 bool esp_vision_storage_sdcard_is_ready(void)
 {
-    return s_sd_ready;
+    return s_sd_mounted && s_sd_ready;
 }
 
 uint32_t esp_vision_storage_sdcard_block_count(void)
 {
-    return 1024;
+    return s_sd_mounted ? 1024 : 0;
 }
 
 esp_err_t esp_vision_storage_sdcard_read(uint64_t address, void *buffer, size_t len)
@@ -491,6 +503,13 @@ static void test_unmounted_flash_cannot_accept_host_files(void)
     uint8_t buffer[512] = {0};
     assert(!tud_msc_test_unit_ready_cb(0));
     assert(!tud_msc_is_writable_cb(0));
+    uint32_t block_count;
+    uint16_t block_size;
+    tud_msc_capacity_cb(0, &block_count, &block_size);
+    assert(block_count == 0 && block_size == 512);
+    assert(!tud_msc_start_stop_cb(0, 0, false, true));
+    assert(s_flash_sync_count == 0 && s_refresh_count == 0);
+    assert(s_nvs_blob_length[ESP_VISION_STORAGE_VOLUME_FLASH] == 0);
     assert(tud_msc_read10_cb(0, 0, 0, buffer, sizeof(buffer)) == -1);
     assert(tud_msc_write10_cb(0, 0, 0, buffer, sizeof(buffer)) == -1);
     assert(s_flash_read_count == 0 && s_flash_write_count == 0);
@@ -511,6 +530,124 @@ static void test_unmounted_flash_cannot_accept_host_files(void)
     assert(tud_msc_write10_cb(1, 0, 0, buffer, sizeof(buffer)) == -1);
     s_flash_mounted = false;
     assert(!tud_msc_test_unit_ready_cb(0) && !tud_msc_test_unit_ready_cb(1));
+}
+
+static void test_empty_sd_slot_only_admits_media_after_mount(void)
+{
+    setup();
+    s_sd_mounted = false;
+    assert(tud_msc_get_maxlun_cb() == 2);
+    assert(tud_msc_test_unit_ready_cb(0));
+    assert(!tud_msc_test_unit_ready_cb(1));
+    assert(!tud_msc_start_stop_cb(1, 0, false, true));
+
+    esp_vision_storage_writer_status_t status;
+    assert(esp_vision_msc_writer_status(ESP_VISION_STORAGE_VOLUME_SD, &status) == ESP_OK);
+    assert(status.mode == ESP_VISION_STORAGE_WRITER_AVAILABLE);
+    assert(!tud_msc_start_stop_cb(1, 0, true, true));
+    assert(!tud_msc_start_stop_cb(1, 0, false, false));
+    assert(s_sd_sync_count == 0 && s_refresh_count == 0);
+    assert(s_nvs_blob_length[ESP_VISION_STORAGE_VOLUME_SD] == 0);
+
+    uint32_t block_count;
+    uint16_t block_size;
+    tud_msc_capacity_cb(1, &block_count, &block_size);
+    assert(block_count == 0 && block_size == 512);
+
+    s_sd_mounted = true;
+    assert(tud_msc_test_unit_ready_cb(1));
+    tud_msc_capacity_cb(1, &block_count, &block_size);
+    assert(block_count == 1024 && block_size == 512);
+    uint8_t buffer[512] = { 0 };
+    assert(tud_msc_read10_cb(1, 0, 0, buffer, sizeof(buffer)) == sizeof(buffer));
+
+    assert(tud_msc_start_stop_cb(1, 0, false, true));
+    assert(!tud_msc_test_unit_ready_cb(1));
+    tud_msc_capacity_cb(1, &block_count, &block_size);
+    assert(block_count == 0);
+    assert(tud_msc_start_stop_cb(1, 0, true, true));
+    assert(tud_msc_test_unit_ready_cb(1));
+}
+
+static void test_start_stop_respects_board_ownership(void)
+{
+    setup();
+    const esp_vision_storage_volume_t sd = ESP_VISION_STORAGE_VOLUME_SD;
+    const char *operation_id = "0123456789abcdef0123456789abcdef";
+    const char *session_id = "abcdef0123456789abcdef0123456789";
+    char lease_id[33];
+    assert(tud_msc_start_stop_cb(1, 0, false, true));
+    assert(esp_vision_msc_writer_acquire(sd, operation_id, session_id, lease_id) == ESP_OK);
+
+    const unsigned int refreshes = s_refresh_count;
+    assert(!tud_msc_start_stop_cb(1, 0, true, true));
+    assert(!tud_msc_start_stop_cb(1, 0, false, true));
+    assert(s_refresh_count == refreshes);
+    esp_vision_storage_writer_status_t status;
+    assert(esp_vision_msc_writer_status(sd, &status) == ESP_OK);
+    assert(status.mode == ESP_VISION_STORAGE_WRITER_HELD);
+    assert(strcmp(status.lease_id, lease_id) == 0);
+    assert(esp_vision_msc_writer_release(sd, operation_id, lease_id, session_id, true) == ESP_OK);
+
+    s_open_handles[sd] = 1; // Python is already using the safely ejected volume.
+    assert(tud_msc_start_stop_cb(1, 0, false, true));
+    assert(s_refresh_count == refreshes + 1);
+    assert(esp_vision_msc_writer_status(sd, &status) == ESP_OK);
+    assert(status.mode == ESP_VISION_STORAGE_WRITER_HANDOFF_READY);
+    s_open_handles[sd] = 0;
+    assert(tud_msc_start_stop_cb(1, 0, true, true));
+    assert(tud_msc_test_unit_ready_cb(1));
+}
+
+static void test_failed_sd_eject_still_quarantines_across_reboot(void)
+{
+    setup();
+    const esp_vision_storage_volume_t sd = ESP_VISION_STORAGE_VOLUME_SD;
+    assert(tud_msc_test_unit_ready_cb(1));
+    s_sd_ready = false; // A mounted card stops responding during handoff.
+    assert(!tud_msc_start_stop_cb(1, 0, false, true));
+    assert(s_sd_sync_count == 1 && s_refresh_count == 0);
+    assert(s_nvs_blob_length[sd] == sizeof(writer_record_t));
+
+    s_writer_initialized = false;
+    s_writer_store_ready = false;
+    s_sd_ready = true;
+    assert(esp_vision_msc_writer_init() == ESP_OK);
+    esp_vision_storage_writer_status_t status;
+    assert(esp_vision_msc_writer_status(sd, &status) == ESP_OK);
+    assert(status.mode == ESP_VISION_STORAGE_WRITER_QUARANTINED);
+    assert(!tud_msc_start_stop_cb(1, 0, true, true));
+    assert(!tud_msc_test_unit_ready_cb(1));
+    assert(tud_msc_test_unit_ready_cb(0));
+}
+
+static void test_usb_handoff_is_independent_of_vm_session(void)
+{
+    setup();
+    const esp_vision_storage_volume_t sd = ESP_VISION_STORAGE_VOLUME_SD;
+    const char *operation_id = "0123456789abcdef0123456789abcdef";
+    const char *session_id = "abcdef0123456789abcdef0123456789";
+    char lease_id[33];
+
+    s_open_handles[sd] = 1;
+    s_reset_vm_before_closing_sd_handle = true;
+    assert(tud_msc_start_stop_cb(1, 0, false, true));
+    assert(!tud_msc_test_unit_ready_cb(1));
+    assert(esp_vision_msc_writer_acquire(sd, operation_id, session_id, lease_id) == ESP_OK);
+    assert(esp_vision_msc_writer_release(sd, operation_id, lease_id, session_id, true) == ESP_OK);
+
+    s_open_handles[sd] = 1;
+    s_reset_vm_before_closing_sd_handle = true;
+    assert(tud_msc_start_stop_cb(1, 0, true, true));
+    assert(tud_msc_test_unit_ready_cb(1));
+
+    assert(tud_msc_start_stop_cb(1, 0, false, true));
+    s_open_handles[sd] = 1;
+    s_reset_vm_before_closing_sd_handle = true;
+    assert(esp_vision_msc_writer_acquire(sd, operation_id, session_id, lease_id) != ESP_OK);
+    esp_vision_storage_writer_status_t status;
+    assert(esp_vision_msc_writer_status(sd, &status) == ESP_OK);
+    assert(status.mode == ESP_VISION_STORAGE_WRITER_QUARANTINED);
 }
 
 int main(int argc, char **argv)
@@ -539,6 +676,14 @@ int main(int argc, char **argv)
         test_open_handle_timeout_never_refreshes_volume();
     } else if (strcmp(argv[1], "unmounted-flash") == 0) {
         test_unmounted_flash_cannot_accept_host_files();
+    } else if (strcmp(argv[1], "empty-sd") == 0) {
+        test_empty_sd_slot_only_admits_media_after_mount();
+    } else if (strcmp(argv[1], "board-ownership") == 0) {
+        test_start_stop_respects_board_ownership();
+    } else if (strcmp(argv[1], "sd-eject-failure") == 0) {
+        test_failed_sd_eject_still_quarantines_across_reboot();
+    } else if (strcmp(argv[1], "usb-session-independent") == 0) {
+        test_usb_handoff_is_independent_of_vm_session();
     } else {
         assert(!"unknown test scenario");
     }

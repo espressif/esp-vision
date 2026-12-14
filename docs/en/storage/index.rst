@@ -16,7 +16,7 @@ Media and filesystem ownership
      - Current use
      - Contract
    * - Internal Flash ``ffat``
-     - FAT, exposed to Python at ``/`` and alias ``/flash``; native IDF path ``/flash``; MSC LUN 0 on supported USB-device boards
+     - FAT at ``/flash``. Flash is the default primary volume. It is MSC LUN 0 on supported USB-device boards.
      - ESP-IDF owns the filesystem. The Python VFS and MSC share the same bytes, not independent copies. This named data/FAT partition may be initialized by the configured automatic policy or an explicitly confirmed recovery call.
    * - Legacy Flash ``vfs``
      - Mount existing FAT; may contain a filesystem from older firmware
@@ -25,7 +25,7 @@ Media and filesystem ownership
      - FAT at ``/sdcard``; MSC LUN 1 on SD-capable USB-device boards
      - ESP-IDF owns the filesystem. Missing/failed cards do not prevent Flash, the VM or communications from operating. The automatic policy may initialize an unrecognized card; explicit Python SD formatting remains unsupported. Use a selected host card for other recovery after backup.
    * - NVS
-     - Network/settings, writer ownership and format-transaction records
+     - Network settings, primary volume selection, writer ownership and format-transaction records
      - Keep separate from user files. NVS errors do not authorize erasing NVS or formatting a data volume. A Flash-file backup does not include NVS.
    * - External NAND, where fitted
      - Not currently exposed as an ESP-VISION filesystem, including the onboard NAND on ESP-Mosaico
@@ -40,10 +40,31 @@ Board partition tables are authoritative for offsets and sizes. Never infer a de
 
 The Flash backend currently writes through the project's raw block driver with 512-byte logical sectors and 4096-byte erase-block read/modify/write. It is not a journaled filesystem or an ESP-IDF wear-levelling volume. Frequent logs, images and recordings should use an appropriate removable medium and retention limits; account for free space, erase wear and metadata overhead.
 
-Optional volumes and automatic mounting
----------------------------------------
+Primary storage
+---------------
 
-Flash and SD are independent optional volumes. By default, startup attempts to mount Flash and, on boards with SD support, an available SD card. A missing/failed Flash volume does not prevent SD from mounting; a missing/failed SD card does not prevent Flash from mounting. Initialization follows the separate policy below; generic mount errors do not trigger it. With neither volume available, the VM and control transports remain usable with a virtual root and diagnostics; startup scripts are not automatically relocated to SD.
+Flash is primary on devices without a saved selection. The primary volume provides ``/``, the initial working directory, ``/boot.py``, ``/main.py`` and the destination for native file uploads without a volume prefix. Mounted Flash and SD also have fixed paths at ``/flash`` and ``/sdcard``. Firmware creates its default startup files on Flash when Flash is primary.
+
+Use an explicit path such as ``/flash/result.jpg`` or ``/sdcard/result.jpg`` to target that volume in Python or a native file upload, regardless of the primary selection. If the requested volume is unavailable or access is blocked, the operation returns an error.
+
+Select a volume in the REPL on an SD-capable board, then restart the VM to apply the preference.
+
+.. code-block:: python
+
+   import machine
+   import storage
+
+   storage.set_primary("sd")
+   machine.soft_reset()
+
+Use ``"flash"`` to select Flash again. The setting is saved in NVS and applies to subsequent soft resets and power cycles. Selecting a volume leaves its files and USB writer ownership intact. Back up or copy any required startup files explicitly before switching.
+
+Flash as primary supports normal boot and file operations with an empty SD slot. If the selected primary cannot mount or its writer gate blocks Python access at VM startup, the firmware skips user startup scripts and keeps the REPL and control transports available. The virtual root still lists mounted volume aliases. From the REPL, ``storage.primary()`` reports the configured selection, active root, readiness and any configuration-read error. Use ``storage.status("sd")`` or ``storage.status("flash")`` to inspect filesystem state and ``writer_reason``. With the selected medium available again, restart the VM to publish its root. You can also select the other volume and restart from it.
+
+Automatic mounting
+------------------
+
+The firmware attempts Flash and SD mounts independently when supported and enabled. A failure on one volume still allows the other mount to proceed. Each volume's initialization follows the board policy below.
 
 Each board may override the following independent defaults in ``boards/<BOARD>/boardconfig.h``:
 
@@ -62,9 +83,10 @@ An existing mountable FAT is preserved. ``FR_INT_ERR``, I/O/not-ready/write-prot
 
 Internal Flash persists PENDING/READY format transactions in NVS; an interrupted transaction blocks further automatic formatting even when its policy is enabled and needs a new explicit recovery decision. SD currently has no persistent format journal or equivalent interrupted-format guard. If SD automatic initialization is explicitly enabled, a power cut can be followed by another initialization when the next mount returns ``FR_NO_FILESYSTEM``. With either policy setting, a partially created FAT may appear readable; that does not prove power-loss recovery. Keep verified off-device backups; the default SD policy preserves unrecognized contents instead of formatting them.
 
-Flash paths ``/main.py`` and ``/flash/main.py`` refer to the same file. The alias is a second Python VFS bridge to the existing IDF filesystem, not another FAT mount, copy or USB disk. Relative paths follow the selected bridge's current directory. Use one consistent prefix for both arguments of ``os.rename()``: MicroPython rejects a rename between distinct VFS mount points, including ``/`` and ``/flash``. ``/flash`` is reserved as a mount point; a pre-existing physical ``flash`` directory is retained and can be accessed at ``/flash/flash``. ``/flash/sdcard`` refers to a directory on Flash, not the separate SD volume at ``/sdcard``.
+The root and the fixed alias of the active primary point to the same files. Use one prefix consistently for both arguments to ``os.rename()``, because MicroPython rejects renames between distinct mount points. The names ``/flash`` and ``/sdcard`` are reserved at the root. Access a pre-existing directory with either name through its volume's explicit alias, for example ``/flash/sdcard`` for a directory on internal Flash.
 
-Backup and restore tools must identify volumes rather than count path prefixes: do not back up ``/`` and ``/flash`` as separate copies or recursively traverse synthetic mount points. Prefer ``/flash`` as the explicit Flash backup root, and back up ``/sdcard`` separately.
+Back up Flash from ``/flash`` and SD from ``/sdcard`` separately. The root exposes the primary's files again and lists the fixed mount points.
+
 
 USB with two volumes
 --------------------
@@ -73,7 +95,7 @@ Default labels are ``ESP_FLASH`` and ``ESP_SDCARD``. Automatic mounts name only 
 
 On boards/ports with native USB device MSC enabled, one MSC interface exports fixed logical-unit slots: LUN 0 is internal Flash and LUN 1 is SD when the board supports it. If both volumes are mounted, healthy and admitted to the host by the writer gate, the host can enumerate two separate media. Drive letters, mount paths and empty-slot presentation are controlled by the host OS. A board without SD support exports only the Flash slot. The USB Serial/JTAG debug interface does not provide these MSC disks.
 
-An absent, unmounted or unavailable medium reports not ready for that slot; SD never shifts to LUN 0 when Flash is unavailable. Turning off automatic mounting defers that slot's readiness, not the other volume or the entire USB interface. ``/flash`` creates no additional LUN. Ejection and writer handoff are per volume: safely eject the selected OS volume and verify its ownership before Python/IDE writes; two visible disks do not authorize simultaneous host and VM writes to either shared filesystem.
+An absent, unmounted or unavailable medium reports not ready for that slot; SD never shifts to LUN 0 when Flash is unavailable. Turning off automatic mounting defers readiness for that slot. USB enumerates independently of the primary selection and the presence of a card. Ejection and writer handoff are per volume: safely eject the selected OS volume and verify its ownership before Python/IDE writes; two visible disks do not authorize simultaneous host and VM writes to either shared filesystem.
 
 Failure policy: preserve data and keep control available
 --------------------------------------------------------

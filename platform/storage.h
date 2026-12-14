@@ -22,8 +22,7 @@
 #define ESP_VISION_STORAGE_FLASH_LABEL "ESP_FLASH"
 #define ESP_VISION_STORAGE_SDCARD_LABEL "ESP_SDCARD"
 
-/* Each medium is optional. Boards may defer either automatic mount while
- * retaining the non-destructive storage.retry() operation. */
+/* Boards may defer either automatic mount while retaining storage.retry(). */
 #ifndef ESP_VISION_STORAGE_AUTO_MOUNT_FLASH
 #define ESP_VISION_STORAGE_AUTO_MOUNT_FLASH (1)
 #endif
@@ -41,15 +40,14 @@
 #endif
 
 /*
- * The board is the single source of truth for where the SD card is mounted:
- * IDF mounts it at ESP_VISION_SDCARD_MOUNT_PATH (from boardconfig.h), and the
- * MicroPython bridge must publish that exact same path, so both sides use
- * this one macro instead of keeping independent literals in sync by hand.
+ * The board selects the IDF mount path. MicroPython and EV-MUX use the
+ * same fixed public alias on every board, independently of the primary.
  */
 #ifndef ESP_VISION_SDCARD_MOUNT_PATH
 #define ESP_VISION_SDCARD_MOUNT_PATH "/sdcard"
 #endif
 #define ESP_VISION_STORAGE_SDCARD_PATH ESP_VISION_SDCARD_MOUNT_PATH
+#define ESP_VISION_STORAGE_SDCARD_ALIAS "/sdcard"
 
 #define ESP_VISION_STORAGE_BLOCK_SIZE (512U)
 
@@ -58,7 +56,16 @@ esp_err_t esp_vision_storage_init(void);
  * Failure is diagnostic, never permission to format or abandon a mounted FAT. */
 esp_err_t esp_vision_storage_set_default_label(esp_vision_storage_volume_t volume,
                                                const char *drive, const char *label);
-void esp_vision_storage_mount_micropython(void);
+/* The configured primary is applied when publishing mounts at VM startup.
+ * VOLUME_COUNT from root_volume means the primary root is unavailable. */
+esp_err_t esp_vision_storage_get_primary(esp_vision_storage_volume_t *volume);
+esp_err_t esp_vision_storage_set_primary(esp_vision_storage_volume_t volume);
+bool esp_vision_storage_python_ready(esp_vision_storage_volume_t volume);
+esp_vision_storage_volume_t esp_vision_storage_root_volume(void);
+bool esp_vision_storage_mount_micropython(void);
+/* Skip leading dot components and resolve an explicit volume prefix.
+ * VOLUME_COUNT means the caller should use its default root. */
+esp_vision_storage_volume_t esp_vision_storage_path_volume(const char *path, const char **relative);
 
 bool esp_vision_storage_flash_is_mounted(void);
 bool esp_vision_storage_flash_is_present(void);

@@ -15,6 +15,7 @@
 typedef struct {
     bool ejected;
     bool transition_pending;
+    bool acquiring_lease;
     bool lease_held;
     bool handoff_ready;
     bool managed;
@@ -29,6 +30,7 @@ static inline void esp_vision_storage_writer_gate_init(esp_vision_storage_writer
 {
     gate->ejected = recovered_quarantine || recovered_handoff;
     gate->transition_pending = false;
+    gate->acquiring_lease = false;
     gate->lease_held = false;
     gate->handoff_ready = recovered_handoff;
     gate->managed = recovered_quarantine || recovered_handoff;
@@ -186,15 +188,17 @@ static inline bool esp_vision_storage_writer_begin_acquire(esp_vision_storage_wr
         return false;
     }
     gate->transition_pending = true;
+    gate->acquiring_lease = true;
     return true;
 }
 
 static inline bool esp_vision_storage_writer_finish_acquire(esp_vision_storage_writer_gate_t *gate)
 {
-    if (!gate->transition_pending || !esp_vision_storage_writer_io_drained(gate)) {
+    if (!gate->acquiring_lease || gate->quarantined || !esp_vision_storage_writer_io_drained(gate)) {
         return false;
     }
     gate->transition_pending = false;
+    gate->acquiring_lease = false;
     gate->lease_held = true;
     gate->handoff_ready = false;
     gate->managed = true;
@@ -228,15 +232,22 @@ static inline bool esp_vision_storage_writer_finish_release(esp_vision_storage_w
 static inline void esp_vision_storage_writer_quarantine(esp_vision_storage_writer_gate_t *gate)
 {
     gate->transition_pending = false;
+    gate->acquiring_lease = false;
     gate->lease_held = false;
     gate->managed = true;
     gate->quarantined = true;
     gate->ejected = true;
 }
 
+static inline bool esp_vision_storage_writer_session_bound(const esp_vision_storage_writer_gate_t *gate)
+{
+    // Native MSC load and eject have no EV-MUX lease.
+    return gate->acquiring_lease || gate->lease_held;
+}
+
 static inline void esp_vision_storage_writer_session_invalidated(esp_vision_storage_writer_gate_t *gate)
 {
-    if (gate->transition_pending || gate->lease_held) {
+    if (esp_vision_storage_writer_session_bound(gate)) {
         esp_vision_storage_writer_quarantine(gate);
     }
 }

@@ -20,6 +20,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/portmacro.h"
+#include "nvs.h"
 #include "py/mpconfig.h"
 #include "sdmmc_cmd.h"
 #include "soc/soc_caps.h"
@@ -29,6 +30,8 @@
 
 #define ESP_VISION_STORAGE_ERASE_BLOCK_SIZE (4096U)
 #define ESP_VISION_STORAGE_MAX_FILES        (16)
+#define PRIMARY_NAMESPACE "ev_storage"
+#define PRIMARY_KEY       "primary"
 
 #ifndef ESP_VISION_SDCARD_SLOT
 #define ESP_VISION_SDCARD_SLOT (0)
@@ -976,6 +979,91 @@ void esp_vision_storage_get_status(esp_vision_storage_volume_t volume, esp_visio
         }
     }
 #endif
+}
+
+esp_err_t esp_vision_storage_get_primary(esp_vision_storage_volume_t *volume)
+{
+    *volume = ESP_VISION_STORAGE_VOLUME_COUNT;
+    uint8_t value = ESP_VISION_STORAGE_VOLUME_FLASH;
+    nvs_handle_t handle;
+    esp_err_t ret = nvs_open(PRIMARY_NAMESPACE, NVS_READONLY, &handle);
+    if (ret == ESP_OK) {
+        ret = nvs_get_u8(handle, PRIMARY_KEY, &value);
+        nvs_close(handle);
+    }
+    if (ret == ESP_ERR_NVS_NOT_FOUND) {
+        *volume = ESP_VISION_STORAGE_VOLUME_FLASH;
+        return ESP_OK;
+    }
+    if (ret == ESP_OK && value >= ESP_VISION_STORAGE_VOLUME_COUNT) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (ret == ESP_OK) {
+        *volume = (esp_vision_storage_volume_t)value;
+    }
+    return ret;
+}
+
+esp_err_t esp_vision_storage_set_primary(esp_vision_storage_volume_t volume)
+{
+    if ((unsigned int)volume >= ESP_VISION_STORAGE_VOLUME_COUNT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_vision_storage_status_t status;
+    esp_vision_storage_get_status(volume, &status);
+    if (!status.supported) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    esp_vision_storage_volume_t current;
+    if (esp_vision_storage_get_primary(&current) == ESP_OK && current == volume) {
+        return ESP_OK;
+    }
+    nvs_handle_t handle;
+    esp_err_t ret = nvs_open(PRIMARY_NAMESPACE, NVS_READWRITE, &handle);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    ret = nvs_set_u8(handle, PRIMARY_KEY, (uint8_t)volume);
+    if (ret == ESP_OK) {
+        ret = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    return ret;
+}
+
+bool esp_vision_storage_python_ready(esp_vision_storage_volume_t volume)
+{
+    if ((unsigned int)volume >= ESP_VISION_STORAGE_VOLUME_COUNT) {
+        return false;
+    }
+    esp_vision_storage_status_t status;
+    esp_vision_storage_get_status(volume, &status);
+    return status.present && status.mounted && status.state == ESP_VISION_STORAGE_READY &&
+           esp_vision_msc_writer_python_io_allowed(volume);
+}
+
+esp_vision_storage_volume_t esp_vision_storage_path_volume(const char *path, const char **relative)
+{
+    static const char *const prefixes[] = {
+        [ESP_VISION_STORAGE_VOLUME_FLASH] = ESP_VISION_STORAGE_FLASH_ALIAS,
+        [ESP_VISION_STORAGE_VOLUME_SD] = ESP_VISION_STORAGE_SDCARD_ALIAS,
+    };
+    while (strncmp(path, "/./", 3) == 0) {
+        path += 2;
+    }
+    for (unsigned int i = 0; i < ESP_VISION_STORAGE_VOLUME_COUNT; ++i) {
+        size_t len = strlen(prefixes[i]);
+        if (strncmp(path, prefixes[i], len) == 0 && (path[len] == '\0' || path[len] == '/')) {
+            if (relative != NULL) {
+                *relative = path + len;
+            }
+            return (esp_vision_storage_volume_t)i;
+        }
+    }
+    if (relative != NULL) {
+        *relative = path;
+    }
+    return ESP_VISION_STORAGE_VOLUME_COUNT;
 }
 
 esp_err_t esp_vision_storage_retry(esp_vision_storage_volume_t volume)

@@ -486,7 +486,7 @@ void esp_vision_msc_writer_session_changed(const char *current_session_id)
             continue;
         }
         portENTER_CRITICAL(&s_writer_mux);
-        bool invalidate = (s_gate[volume].lease_held || s_gate[volume].transition_pending) &&
+        bool invalidate = esp_vision_storage_writer_session_bound(&s_gate[volume]) &&
                           (current_session_id == NULL || strcmp(current_session_id, s_record[volume].session_id) != 0);
         if (invalidate) {
             esp_vision_storage_writer_session_invalidated(&s_gate[volume]);
@@ -628,11 +628,6 @@ bool esp_vision_msc_writer_vfs_finish(esp_vision_storage_volume_t volume)
     return finished;
 }
 
-static void writer_host_quarantine(esp_vision_storage_volume_t volume)
-{
-    writer_quarantine(volume);
-}
-
 bool esp_vision_msc_writer_host_start_stop(uint8_t lun, bool start, bool load_eject)
 {
     esp_vision_storage_volume_t volume;
@@ -649,19 +644,24 @@ bool esp_vision_msc_writer_host_start_stop(uint8_t lun, bool start, bool load_ej
     }
     if (!start) {
         portENTER_CRITICAL(&s_writer_mux);
-        bool started = esp_vision_storage_writer_begin_eject(&s_gate[volume]);
-        bool managed = s_gate[volume].managed;
+        esp_vision_storage_writer_gate_t *gate = &s_gate[volume];
+        bool already_ejected = gate->handoff_ready && esp_vision_storage_writer_host_load_allowed(gate);
+        bool started = !already_ejected && esp_vision_storage_writer_begin_eject(gate);
+        bool managed = gate->managed;
         portEXIT_CRITICAL(&s_writer_mux);
-        if (!started || !writer_wait_quiescent(volume) || writer_refresh(volume) != ESP_OK ||
+        if (!started) {
+            return already_ejected;
+        }
+        if (!writer_wait_quiescent(volume) || writer_refresh(volume) != ESP_OK ||
                 (managed && writer_store(volume, WRITER_PERSIST_HANDOFF, NULL, NULL, NULL) != ESP_OK)) {
-            writer_host_quarantine(volume);
+            writer_quarantine(volume);
             return false;
         }
         portENTER_CRITICAL(&s_writer_mux);
         bool finished = esp_vision_storage_writer_finish_eject(&s_gate[volume]);
         portEXIT_CRITICAL(&s_writer_mux);
         if (!finished) {
-            writer_host_quarantine(volume);
+            writer_quarantine(volume);
             return false;
         }
         return true;
@@ -675,16 +675,19 @@ bool esp_vision_msc_writer_host_start_stop(uint8_t lun, bool start, bool load_ej
     if (already_host) {
         return true;
     }
-    if (!allowed || !writer_wait_quiescent(volume) || writer_refresh(volume) != ESP_OK ||
+    if (!allowed) {
+        return false;
+    }
+    if (!writer_wait_quiescent(volume) || writer_refresh(volume) != ESP_OK ||
             (managed && writer_store(volume, WRITER_PERSIST_MANAGED_HOST, NULL, NULL, NULL) != ESP_OK)) {
-        writer_host_quarantine(volume);
+        writer_quarantine(volume);
         return false;
     }
     portENTER_CRITICAL(&s_writer_mux);
     bool finished = esp_vision_storage_writer_finish_load(&s_gate[volume]);
     portEXIT_CRITICAL(&s_writer_mux);
     if (!finished) {
-        writer_host_quarantine(volume);
+        writer_quarantine(volume);
         return false;
     }
     return true;

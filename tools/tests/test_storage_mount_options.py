@@ -32,10 +32,13 @@ class StorageMountOptions(unittest.TestCase):
             "esp_err_t esp_vision_storage_sdcard_auto_mount(",
             "esp_err_t esp_vision_storage_init(",
             "void esp_vision_storage_get_status(",
+            "esp_err_t esp_vision_storage_get_primary(",
+            "esp_err_t esp_vision_storage_set_primary(",
+            "bool esp_vision_storage_python_ready(",
             "esp_err_t esp_vision_storage_retry(",
         )
         production = "\n".join(function(storage, signature) for signature in signatures)
-        production += "\n" + function(vfs, "void esp_vision_storage_mount_micropython(")
+        production += "\n" + function(vfs, "bool esp_vision_storage_mount_micropython(")
         source = (ROOT / "tools/tests/storage_mount_options_host_test.c").read_text().replace(
             "/* PRODUCTION_FUNCTIONS */", production)
         with tempfile.TemporaryDirectory(prefix="ev-storage-mounts-") as temporary:
@@ -43,7 +46,7 @@ class StorageMountOptions(unittest.TestCase):
             executable = Path(temporary) / "mounts"
             unit.write_text(source)
             policies = (
-                (None, None, None, None),  # Real header defaults: Flash on, SD off.
+                (None, None, None, None),  # Real header defaults: Flash and SD on.
                 (0, 0, 1, 0), (0, 1, 1, 0), (1, 0, 1, 0),
                 (1, 1, 0, 0), (1, 1, 0, 1), (1, 1, 1, 1),
             )
