@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
 # SPDX-License-Identifier: Apache-2.0
-"""Exercise actual Mosaico RGB565 submission and capture failure boundaries."""
+"""Exercise RGB565 submission and capture on byte-swapping SPI panels."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,11 +10,23 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 
 
-class MosaicoDisplayBytesTests(unittest.TestCase):
+class SpiDisplayBytesTests(unittest.TestCase):
     def test_dma_keeps_transport_order_until_drain_and_restores_capture_order(self):
-        board = (ROOT / 'boards/ESP32_S31_MOSAICO/bmgr/setup_device.c').read_text()
-        callback = board[board.index('static esp_err_t esp_vision_mosaico_draw_bitmap('):
-                         board.index('\nstatic const co5300_lcd_init_cmd_t')]
+        panels = (
+            ('ESP32_S31_MOSAICO', 'co5300', 'mosaico',
+             'static esp_err_t esp_vision_mosaico_draw_bitmap(', '\nstatic const co5300_lcd_init_cmd_t'),
+            ('ESP32_S3_EYE', 'st7789', 's3_eye',
+             'static void esp_vision_s3_eye_swap_rgb565(', '\nesp_err_t lcd_panel_factory_entry_t('),
+        )
+        for board, panel, model, start, end in panels:
+            with self.subTest(board=board):
+                source = (ROOT / 'boards' / board / 'bmgr/setup_device.c').read_text()
+                callback = source[source.index(start):source.index(end, source.index(start))]
+                callback = callback.replace(f's_{panel}_', 's_spi_')
+                callback = callback.replace(f'esp_vision_{model}_draw_bitmap', 'esp_vision_spi_draw_bitmap')
+                self.check_display_submission(callback)
+
+    def check_display_submission(self, callback):
         display = (ROOT / 'platform/display.c').read_text()
         submit = display[display.index('static esp_err_t esp_vision_display_submit_frame('):
                          display.index('\nvoid esp_vision_display_init0(')]
@@ -28,7 +40,7 @@ typedef int esp_err_t;
 typedef int esp_lcd_panel_t;
 #define ESP_OK 0
 static int panel, io, draw_result, drain_result, drains;
-static int *s_co5300_io=&io;
+static int *s_spi_io=&io;
 static uint16_t pixels[4];
 static const uint16_t native[4]={0x18c3,0xf800,0x07e0,0x001f};
 static const uint16_t wire[4]={0xc318,0x00f8,0xe007,0x1f00};
@@ -45,7 +57,7 @@ static int fake_draw(esp_lcd_panel_t *p,int x,int y,int end_x,int end_y,const vo
     assert(!s_display.frame_valid && !drains);
     return draw_result;
 }
-static int (*s_co5300_draw_bitmap)(esp_lcd_panel_t *,int,int,int,int,const void *)=fake_draw;
+static int (*s_spi_draw_bitmap)(esp_lcd_panel_t *,int,int,int,int,const void *)=fake_draw;
 static int esp_lcd_panel_io_tx_param(int *handle,int cmd,const void *data,size_t count) {
     assert(handle==&io && cmd==-1 && data==NULL && !count);
     assert(!s_display.frame_valid);
@@ -59,7 +71,7 @@ static int esp_lcd_panel_io_tx_param(int *handle,int cmd,const void *data,size_t
         source += callback
         source += r'''
 static int esp_lcd_panel_draw_bitmap(esp_lcd_panel_t *p,int x,int y,int ex,int ey,const void *data) {
-    return esp_vision_mosaico_draw_bitmap(p,x,y,ex,ey,data);
+    return esp_vision_spi_draw_bitmap(p,x,y,ex,ey,data);
 }
 '''
         source += submit
@@ -95,7 +107,7 @@ int main(void) {
 '''
         compiler = shutil.which('cc')
         self.assertIsNotNone(compiler)
-        with tempfile.TemporaryDirectory(prefix='mosaico-display-') as directory:
+        with tempfile.TemporaryDirectory(prefix='spi-display-') as directory:
             path = Path(directory) / 'display.c'
             binary = Path(directory) / 'display-test'
             path.write_text(source)

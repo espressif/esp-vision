@@ -206,7 +206,6 @@ soft_reset:
     // and boot.py. The transport task below keeps it serviced while the VM is
     // busy; no second USB driver or descriptor owner is involved.
     mp_usbd_init();
-    ESP_ERROR_CHECK(esp_vision_uvc_init());
     #endif
     ev_mux_init_err = ev_stdio_init0();
     if (ev_mux_init_err == ESP_OK) {
@@ -220,6 +219,15 @@ soft_reset:
                  "EV-MUX unavailable for this VM lifetime (%s); raw console remains active; retrying after soft reset",
                  esp_err_to_name(ev_mux_init_err));
     }
+    #if MICROPY_HW_ENABLE_USBDEV
+    // A media worker failure must leave the existing CDC/control stack running.
+    err = esp_vision_uvc_init();
+    if (err != ESP_OK) {
+        ESP_LOGE("esp_init", "UVC initialization failed: %s (0x%x)",
+                 esp_err_to_name(err), (unsigned int)err);
+    }
+    #endif
+    // Keep /sdcard available to boot scripts, but start control first.
     esp_vision_storage_mount_micropython();
     esp_vision_camera_framebuffer_init0();
     esp_vision_camera_init0();

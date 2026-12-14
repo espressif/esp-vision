@@ -1,0 +1,131 @@
+--- a/target/esp32s3/ll_cam.c
++++ b/target/esp32s3/ll_cam.c
+@@ -89,7 +89,6 @@
+     GDMA.channel[cam->dma_num].in.conf1.in_check_owner = 0;
+     // GDMA.channel[cam->dma_num].in.conf1.in_ext_mem_bk_size = 2;
+
+-    GDMA.channel[cam->dma_num].in.peri_sel.sel = 5;
+     //GDMA.channel[cam->dma_num].in.pri.rx_pri = 1;//rx prio 0-15
+     //GDMA.channel[cam->dma_num].in.sram_size.in_size = 6;//This register is used to configure the size of L2 Tx FIFO for Rx channel. 0:16 bytes, 1:24 bytes, 2:32 bytes, 3: 40 bytes, 4: 48 bytes, 5:56 bytes, 6: 64 bytes, 7: 72 bytes, 8: 80 bytes.
+     //GDMA.channel[cam->dma_num].in.weight.rx_weight = 7;//The weight of Rx channel 0-15
+@@ -141,6 +140,9 @@
+
+ bool IRAM_ATTR ll_cam_stop(cam_obj_t *cam)
+ {
++    if (cam->dma_channel_handle == NULL) {
++        return true;
++    }
+     if (cam->jpeg_mode || !cam->psram_mode) {
+         GDMA.channel[cam->dma_num].in.int_ena.in_suc_eof = 0;
+         GDMA.channel[cam->dma_num].in.int_clr.in_suc_eof = 1;
+@@ -182,6 +184,7 @@
+
+ esp_err_t ll_cam_deinit(cam_obj_t *cam)
+ {
++    LCD_CAM.cam_ctrl1.cam_start = 0;
+     if (cam->cam_intr_handle) {
+         esp_intr_free(cam->cam_intr_handle);
+         cam->cam_intr_handle = NULL;
+@@ -192,12 +195,10 @@
+         cam->dma_intr_handle = NULL;
+     }
+     if (cam->dma_channel_handle) {
+-        // gdma_disconnect(cam->dma_channel_handle); // not needed since code never calls gdma_connect() to connect channel to peripheral
++        gdma_disconnect(cam->dma_channel_handle);
+         gdma_del_channel(cam->dma_channel_handle);
+         cam->dma_channel_handle = NULL;
+-        // GDMA.channel[cam->dma_num].in.link.addr = 0x0;
+-    }
+-    LCD_CAM.cam_ctrl1.cam_start = 0;
++    }
+     LCD_CAM.cam_ctrl1.cam_reset = 1;
+     LCD_CAM.cam_ctrl1.cam_reset = 0;
+     return ESP_OK;
+@@ -205,46 +206,32 @@
+
+ static esp_err_t ll_cam_dma_init(cam_obj_t *cam)
+ {
+-    //alloc rx gdma channel
++    // Publish the handle only after the CAM request is connected.
++    gdma_channel_handle_t channel = NULL;
+ #if (ESP_IDF_VERSION_MAJOR < 6)
+     gdma_channel_alloc_config_t rx_alloc_config = {
+         .direction = GDMA_CHANNEL_DIRECTION_RX,
+     };
+ #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 4, 0)
+-    esp_err_t ret = gdma_new_ahb_channel(&rx_alloc_config, &cam->dma_channel_handle);
+-#else
+-    esp_err_t ret = gdma_new_channel(&rx_alloc_config, &cam->dma_channel_handle);
++    esp_err_t ret = gdma_new_ahb_channel(&rx_alloc_config, &channel);
++#else
++    esp_err_t ret = gdma_new_channel(&rx_alloc_config, &channel);
+ #endif
+ #else
+     gdma_channel_alloc_config_t rx_alloc_config = {0};
+-    esp_err_t ret = gdma_new_ahb_channel(&rx_alloc_config, NULL, &cam->dma_channel_handle);
++    esp_err_t ret = gdma_new_ahb_channel(&rx_alloc_config, NULL, &channel);
+ #endif
+     if (ret != ESP_OK) {
+-        cam_deinit();
+-        ESP_LOGE(TAG, "Can't find available GDMA channel");
+-        return ESP_FAIL;
++        ESP_LOGE(TAG, "Can't find available GDMA channel: %s", esp_err_to_name(ret));
++        return ret;
+     }
+     int chan_id = -1;
+-    ret = gdma_get_channel_id(cam->dma_channel_handle, &chan_id);
++    ret = gdma_get_channel_id(channel, &chan_id);
+     if (ret != ESP_OK) {
+-        cam_deinit();
+-        ESP_LOGE(TAG, "Can't get GDMA channel number");
+-        return ESP_FAIL;
+-    }
+-    cam->dma_num = chan_id;
+-    ESP_LOGI(TAG, "DMA Channel=%d", cam->dma_num);
+-    // for (int x = (SOC_GDMA_PAIRS_PER_GROUP - 1); x >= 0; x--) {
+-    //     if (GDMA.channel[x].in.link.addr == 0x0) {
+-    //         cam->dma_num = x;
+-    //         ESP_LOGI(TAG, "DMA Channel=%d", cam->dma_num);
+-    //         break;
+-    //     }
+-    //     if (x == 0) {
+-    //         cam_deinit();
+-    //         ESP_LOGE(TAG, "Can't found available GDMA channel");
+-	// 		return ESP_FAIL;
+-    //     }
+-    // }
++        ESP_LOGE(TAG, "Can't get GDMA channel number: %s", esp_err_to_name(ret));
++        gdma_del_channel(channel);
++        return ret;
++    }
+
+ #if ESP_IDF_VERSION_MAJOR > 5
+     if (!(DPORT_REG_GET_BIT(SYSTEM_PERIP_RST_EN1_REG, SYSTEM_DMA_RST) == 0 &&
+@@ -260,6 +247,15 @@
+         periph_ll_enable_clk_clear_rst(PERIPH_GDMA_MODULE);
+     }
+ #endif
++    ret = gdma_connect(channel, GDMA_MAKE_TRIGGER(GDMA_TRIG_PERIPH_CAM, 0));
++    if (ret != ESP_OK) {
++        ESP_LOGE(TAG, "Can't connect CAM to GDMA: %s", esp_err_to_name(ret));
++        gdma_del_channel(channel);
++        return ret;
++    }
++    cam->dma_num = chan_id;
++    cam->dma_channel_handle = channel;
++    ESP_LOGI(TAG, "DMA Channel=%d", cam->dma_num);
+     ll_cam_dma_reset(cam);
+     return ESP_OK;
+ }
+@@ -367,8 +363,10 @@
+     LCD_CAM.cam_ctrl1.cam_start = 1;
+
+     ret = ll_cam_dma_init(cam);
+-
++    if (ret != ESP_OK) {
++        ll_cam_deinit(cam);
++    }
+     return ret;
+ }
+
+ void ll_cam_vsync_intr_enable(cam_obj_t *cam, bool en)

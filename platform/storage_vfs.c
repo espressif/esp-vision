@@ -53,7 +53,6 @@ typedef struct {
 } esp_vision_storage_file_obj_t;
 
 static const char *TAG = "esp_vision_storage_vfs";
-static bool s_initial_vm_mount_done;
 static portMUX_TYPE s_vfs_handle_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t s_vfs_open_handles[ESP_VISION_STORAGE_VOLUME_COUNT];
 extern const mp_obj_type_t esp_vision_storage_vfs_type;
@@ -928,13 +927,9 @@ void esp_vision_storage_mount_micropython(void)
         esp_vision_storage_mount_volume(ESP_VISION_STORAGE_FLASH_PATH, ESP_VISION_STORAGE_FLASH_ALIAS);
     }
 
-    /* Storage initialization already attempted the cold-boot SD mount. Retry
-     * only on later VM starts so an absent card does not incur two probes at
-     * cold boot, while a card inserted later is picked up on soft reset. */
-    if (s_initial_vm_mount_done && ESP_VISION_STORAGE_AUTO_MOUNT_SD) {
+    // Only probe removable media once per VM start, after control is available.
+    if (ESP_VISION_STORAGE_AUTO_MOUNT_SD) {
         esp_vision_storage_sdcard_auto_mount();
-    } else {
-        s_initial_vm_mount_done = true;
     }
     if (esp_vision_storage_sdcard_is_mounted()) {
         esp_vision_storage_mount_volume(ESP_VISION_STORAGE_SDCARD_PATH,

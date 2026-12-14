@@ -19,7 +19,7 @@
 #define ESP_LOGW(...) ((void)0)
 
 static void *s_flash_mutex, *s_sdcard_mutex, *s_recovery_lock;
-static bool s_initialized, s_flash_mounted, s_sdcard_mounted, s_initial_vm_mount_done;
+static bool s_initialized, s_flash_mounted, s_sdcard_mounted;
 static int s_recovery_lock_buffer, s_status_mux;
 static esp_vision_storage_status_t s_flash_status;
 static const esp_partition_t *s_flash_partition;
@@ -117,7 +117,7 @@ static void esp_vision_storage_mount_volume(const char *base, const char *mount)
 static void reset(void)
 {
     allocation = fail_allocation = flash_calls = sd_calls = bridges = 0;
-    s_initialized = s_initial_vm_mount_done = s_flash_mounted = s_sdcard_mounted = false;
+    s_initialized = s_flash_mounted = s_sdcard_mounted = false;
     s_flash_mutex = s_sdcard_mutex = NULL;
     flash_present = sd_present = true;
     flash_result = sd_result = ESP_OK;
@@ -132,10 +132,11 @@ int main(void)
     reset();
     assert(esp_vision_storage_init() == ESP_OK);
     assert(flash_calls == ESP_VISION_STORAGE_AUTO_MOUNT_FLASH);
-    assert(sd_calls == ESP_VISION_STORAGE_AUTO_MOUNT_SD);
+    assert(sd_calls == 0); // Cold hardware setup must not probe the removable card.
     assert(flash_policy == (bool)(ESP_VISION_STORAGE_AUTO_MOUNT_FLASH && ESP_VISION_STORAGE_FLASH_FORMAT_IF_NO_FILESYSTEM));
-    assert(sd_policy == (bool)(ESP_VISION_STORAGE_AUTO_MOUNT_SD && ESP_VISION_STORAGE_SD_FORMAT_IF_NO_FILESYSTEM));
     esp_vision_storage_mount_micropython();
+    assert(sd_calls == ESP_VISION_STORAGE_AUTO_MOUNT_SD);
+    assert(sd_policy == (bool)(ESP_VISION_STORAGE_AUTO_MOUNT_SD && ESP_VISION_STORAGE_SD_FORMAT_IF_NO_FILESYSTEM));
     assert(bridges == 2 * ESP_VISION_STORAGE_AUTO_MOUNT_FLASH + ESP_VISION_STORAGE_AUTO_MOUNT_SD);
     if (ESP_VISION_STORAGE_AUTO_MOUNT_FLASH) {
         assert(strcmp(mount_paths[0], "/") == 0 && strcmp(mount_paths[1], "/flash") == 0);
@@ -172,9 +173,10 @@ int main(void)
     reset();
     flash_result = ESP_FAIL;
     esp_vision_storage_init();
-    assert(!s_flash_mounted && sd_calls == ESP_VISION_STORAGE_AUTO_MOUNT_SD);
+    assert(!s_flash_mounted && sd_calls == 0);
     bridges = 0;
     esp_vision_storage_mount_micropython();
+    assert(sd_calls == ESP_VISION_STORAGE_AUTO_MOUNT_SD);
     assert(bridges == ESP_VISION_STORAGE_AUTO_MOUNT_SD);
     if (bridges) {
         assert(strcmp(mount_paths[0], "/sdcard") == 0);
@@ -194,7 +196,9 @@ int main(void)
     reset();
     fail_allocation = 1;
     assert(esp_vision_storage_init() == ESP_ERR_NO_MEM);
-    assert(flash_calls == 0 && sd_calls == ESP_VISION_STORAGE_AUTO_MOUNT_SD);
+    assert(flash_calls == 0 && sd_calls == 0);
+    esp_vision_storage_mount_micropython();
+    assert(sd_calls == ESP_VISION_STORAGE_AUTO_MOUNT_SD);
     reset();
     fail_allocation = 2;
     assert(esp_vision_storage_init() == ESP_OK);

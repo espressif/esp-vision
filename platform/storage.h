@@ -73,11 +73,10 @@ esp_err_t esp_vision_storage_retry(esp_vision_storage_volume_t volume);
 esp_err_t esp_vision_storage_format_flash(bool confirmed);
 
 /*
- * Mount the SD card if it is not mounted yet. Called once from
- * esp_vision_storage_init() and again on every soft reset when the board's
- * ESP_VISION_STORAGE_AUTO_MOUNT_SD is enabled, so that a card
- * inserted after boot is picked up without a hard reset. Returns ESP_OK when
- * the card is mounted, otherwise the board-presence or IDF mount error.
+ * The automatic path runs during Python VFS setup after the control transports
+ * start, once per VM start when the board enables AUTO_MOUNT_SD. A later
+ * insertion can be picked up on soft reset. Return ESP_OK when mounted,
+ * otherwise the board-presence or IDF mount error.
  */
 esp_err_t esp_vision_storage_sdcard_try_mount(void);
 esp_err_t esp_vision_storage_sdcard_auto_mount(void);

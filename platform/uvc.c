@@ -41,6 +41,7 @@ static bool s_stream_started;
 static bool s_committed;
 static int64_t s_next_frame_us;
 static TaskHandle_t s_task;
+static esp_err_t s_init_error = ESP_ERR_INVALID_STATE;
 static esp_vision_uvc_mode_t s_mode;
 static esp_vision_uvc_mode_t s_default_mode;
 static size_t s_default_frame_limit;
@@ -56,7 +57,7 @@ static void esp_vision_uvc_invalidate_publications(void)
 
 static bool esp_vision_uvc_can_stream(void)
 {
-    return tud_mounted() && !tud_suspended() && tud_video_n_streaming(0, 0);
+    return s_init_error == ESP_OK && tud_mounted() && !tud_suspended() && tud_video_n_streaming(0, 0);
 }
 
 static void esp_vision_uvc_release_unused(void)
@@ -189,9 +190,12 @@ esp_err_t esp_vision_uvc_init(void)
     if (s_task != NULL) {
         return ESP_OK;
     }
+    mp_usbd_lock();
     mp_usbd_uvc_mode_t first;
     if (!mp_usbd_uvc_default_mode(&first) ||
             first.width == 0 || first.height == 0 || first.max_frame_size == 0) {
+        s_init_error = ESP_ERR_NOT_SUPPORTED;
+        mp_usbd_unlock();
         return ESP_ERR_NOT_SUPPORTED;
     }
     s_default_mode = (esp_vision_uvc_mode_t) {
@@ -202,18 +206,21 @@ esp_err_t esp_vision_uvc_init(void)
     s_mode = s_default_mode;
     s_default_frame_limit = first.max_frame_size;
     s_frame_limit = s_default_frame_limit;
+    esp_err_t ret = ESP_OK;
     if (xTaskCreate(esp_vision_uvc_task, "uvc", 3072, NULL, 4, &s_task) != pdPASS) {
         s_task = NULL;
-        return ESP_ERR_NO_MEM;
+        ret = ESP_ERR_NO_MEM;
     }
-    return ESP_OK;
+    s_init_error = ret;
+    mp_usbd_unlock();
+    return ret;
 }
 
 int tud_video_commit_cb(uint_fast8_t ctl, uint_fast8_t stm,
                         const video_probe_and_commit_control_t *commit)
 {
     mp_usbd_uvc_mode_t selected;
-    if (ctl != 0 || stm != 0 || commit->bFormatIndex != 1 ||
+    if (s_init_error != ESP_OK || ctl != 0 || stm != 0 || commit->bFormatIndex != 1 ||
             !mp_usbd_uvc_mode_get(commit->bFrameIndex, commit->dwFrameInterval, &selected)) {
         return VIDEO_ERROR_OUT_OF_RANGE;
     }
@@ -353,9 +360,13 @@ esp_err_t esp_vision_uvc_write(const esp_vision_image_source_t *source, bool det
 {
     *accepted = false;
     mp_usbd_lock();
+    const esp_err_t init_error = s_init_error;
     uint32_t epoch = esp_vision_uvc_can_stream() ? s_epoch : 0;
     bool application_frame_busy = s_inflight != NULL && s_inflight == s_frame;
     mp_usbd_unlock();
+    if (init_error != ESP_OK) {
+        return init_error;
+    }
     // A JPEG input is checked for size by the cheap passthrough path even
     // when busy. Avoid running the encoder for a raw frame we cannot accept.
     if (epoch == 0 || (application_frame_busy && source != NULL && !source->compressed)) {

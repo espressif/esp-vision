@@ -22,7 +22,8 @@ devices:
         dc_gpio_num: 43
         spi_mode: 0
         pclk_hz: 80000000
-        trans_queue_depth: 10
+        # Reclaim each internal DMA staging buffer before queuing the next.
+        trans_queue_depth: 1
         lcd_cmd_bits: 8
         lcd_param_bits: 8
       lcd_panel_config:

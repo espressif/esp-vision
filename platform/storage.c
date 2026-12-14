@@ -936,13 +936,7 @@ esp_err_t esp_vision_storage_init(void)
 
 #if MICROPY_HW_ENABLE_SDCARD && SOC_SDMMC_HOST_SUPPORTED
     s_sdcard_mutex = xSemaphoreCreateMutex();
-    if (s_sdcard_mutex == NULL) {
-        s_sdcard_error = ESP_ERR_NO_MEM;
-    } else if (ESP_VISION_STORAGE_AUTO_MOUNT_SD) {
-        esp_vision_storage_sdcard_auto_mount();
-    } else {
-        s_sdcard_error = ESP_OK;
-    }
+    s_sdcard_error = s_sdcard_mutex == NULL ? ESP_ERR_NO_MEM : ESP_OK;
 #endif
 
     return flash_ret;
