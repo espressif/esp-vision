@@ -25,19 +25,20 @@ ESP-VISION 启动顺序
      orientation = portrait;
 
      reset    [label = "硬复位或软复位"];
-     storage  [label = "通过 ESP-IDF storage 挂载\nFlash 和可用的 SD 卡"];
-     runtime  [label = "初始化 MicroPython 运行时\n和 machine 外设"];
-     bridge   [label = "在 /、/flash 和 /sdcard\n发布可用 VFS bridge"];
-     services [label = "初始化摄像头、显示、\n预览和帧缓冲服务"];
-     boot     [label = "执行冻结的 _boot.py\n运行清理工作"];
-     setup    [label = "执行冻结的 py_inisetup.py\n创建缺失的默认文件"];
-     bootpy   [label = "存在时执行 /boot.py"];
-     usb      [label = "初始化 USB 设备"];
+     storage  [label = "硬复位时尝试挂载 Flash"];
+     runtime  [label = "启动 MicroPython、USB 和控制通道"];
+     bridge   [label = "尝试挂载 SD 并发布 Python 挂载点"];
+     services [label = "初始化板级服务并执行冻结的 _boot.py"];
+     primary  [label = "主存储就绪？", shape = diamond];
+     bootpy   [label = "Flash 为主时创建默认文件\n执行主卷已有的 /boot.py"];
      replmode [label = "REPL 模式", shape = diamond];
-     mainpy   [label = "存在时执行 /main.py"];
+     mainpy   [label = "执行主卷已有的 /main.py"];
      repl     [label = "进入友好或原始 REPL"];
 
-     reset -> storage -> runtime -> bridge -> services -> boot -> setup -> bootpy -> usb -> replmode;
+     reset -> storage -> runtime -> bridge -> services -> primary;
+     primary -> bootpy [label = "就绪"];
+     primary -> repl [label = "不可用"];
+     bootpy -> replmode;
      replmode -> mainpy [label = "友好模式"];
      replmode -> repl [label = "原始模式"];
      mainpy -> repl [label = "退出、中断或跳过"];
@@ -48,7 +49,7 @@ ESP-VISION 启动顺序
 首次启动与 Flash 文件系统
 -------------------------
 
-ESP-IDF storage manager 独立于 MicroPython VM 持有开发板文件系统。默认尝试在内部将 ``ffat`` 分区挂载到 ``/flash``，并将可用的 SD 卡挂载到 ``/sdcard``。两个卷均为独立的可选卷。每次 VM 启动时，原生 MicroPython VFS bridge 会把 Flash 卷发布到 ``/`` 及别名 ``/flash``，把 SD 卷发布到 ``/sdcard``。软复位重新创建 bridge 对象，不会重新挂载已挂载的物理文件系统；开启自动 SD 挂载时，冷启动时不可用的卡会在后续 VM 启动重试。开发板可分别将 ``ESP_VISION_STORAGE_AUTO_MOUNT_FLASH`` 或 ``ESP_VISION_STORAGE_AUTO_MOUNT_SD`` 设为 ``0`` 来推迟对应挂载，两者默认均为 ``1``。显式挂载重试及固定 USB MSC 卷槽位见 :doc:`../storage/index`。
+ESP-IDF 存储管理器在 VM 复位期间继续持有两个文件系统。每次 VM 启动时，已挂载的卷通过 ``/flash`` 和 ``/sdcard`` 提供固定入口，选中的主存储就绪后提供根目录 ``/``。Flash 默认为主存储。主存储不可用时，REPL 和控制通道仍可使用。软复位会重建 Python 挂载，已开启 SD 自动挂载时会重试此前不可用的卡。主存储选择和板级挂载策略见 :doc:`../storage/index`。
 
 自动初始化使用两个独立的板级策略：``ESP_VISION_STORAGE_FLASH_FORMAT_IF_NO_FILESYSTEM`` 默认 ``1``，``ESP_VISION_STORAGE_SD_FORMAT_IF_NO_FILESYSTEM`` 默认 ``0``。精确返回 ``FR_NO_FILESYSTEM`` 时，内部 ``ffat`` 默认初始化，SD 只有在板级显式开启后才初始化；这可能擦除出厂、其他格式或损坏的数据。对应策略设为 ``0`` 后自动启动只尝试挂载。两个介质仍默认自动挂载，``storage.retry()`` 始终只挂载。有效 FAT 保持原样，其他挂载错误不触发自动格式化或重启。中断的 Flash 事务保持隔离；SD 没有同等持久日志。策略风险、所有权、备份和显式确认恢复见 :doc:`../storage/index`。无法打开文件时仍可查询状态；显式恢复后，由用户选择软复位以发布 Python 挂载。冻结的默认文件初始化仅写入可用文件系统，失败会报告错误，不导致 crash。
 
@@ -66,7 +67,7 @@ ESP-IDF storage manager 独立于 MicroPython VM 持有开发板文件系统。�
    wlan = network.WLAN(network.STA_IF)
    wlan.active(True)
 
-``boot.py`` 必须返回，不应包含应用的永久循环。ESP-VISION 仅在 ``boot.py`` 完成后初始化 MicroPython USB 设备，因此阻塞或长时间运行的 ``boot.py`` 可能导致 USB REPL 和主机工具无法使用。
+``boot.py`` 必须返回，不应包含应用的永久循环。USB 和控制通道先于用户启动脚本启动。按 ``Ctrl-C`` 可中断正在运行的脚本并返回 REPL。
 
 使用 main.py
 ------------

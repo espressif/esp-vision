@@ -6,6 +6,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Added
 
+- Select Flash or SD as the persistent primary storage with `storage.set_primary()`. The selected volume provides the default root, startup scripts and unprefixed native uploads. An unavailable primary leaves REPL and storage diagnostics available.
+
 - Expose the native Libs workspace bound for rectangle, circle and ellipse masks and use it in the Python image bindings.
 
 - Expose Libs workspace queries for in-place filter families, histograms and image decoding, and use them in the Python bindings. Document their return values in the native C API reference.

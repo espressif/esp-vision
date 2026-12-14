@@ -227,14 +227,14 @@ soft_reset:
                  esp_err_to_name(err), (unsigned int)err);
     }
     #endif
-    // Keep /sdcard available to boot scripts, but start control first.
-    esp_vision_storage_mount_micropython();
+    // Probe SD and publish Python storage after the control transports start.
+    bool primary_ready = esp_vision_storage_mount_micropython();
     esp_vision_camera_framebuffer_init0();
     esp_vision_camera_init0();
     esp_vision_lcd_touch_deinit();
     esp_vision_display_init0();
     esp_vision_preview_init0();
-    esp_vision_debug_printf("[esp-vision] storage status: flash=/ and /flash %s; sdcard=/sdcard %s\n",
+    esp_vision_debug_printf("[esp-vision] storage status: flash=/flash %s; sdcard=/sdcard %s\n",
                             esp_vision_storage_flash_is_mounted() ? "mounted" : "unavailable",
                             esp_vision_storage_sdcard_is_mounted() ? "mounted" : "unavailable");
     for (unsigned int volume = 0; volume < ESP_VISION_STORAGE_VOLUME_COUNT; ++volume) {
@@ -267,19 +267,26 @@ soft_reset:
     }
 
     pyexec_frozen_module("_boot.py", false);
-    pyexec_frozen_module("py_inisetup.py", false);
-    int ret = pyexec_file_if_exists("boot.py");
-
-    if (ret & PYEXEC_FORCED_EXIT) {
-        goto soft_reset_exit;
-    }
-    if (pyexec_mode_kind == PYEXEC_MODE_FRIENDLY_REPL && ret != 0) {
-        esp_vision_launcher_main_entry_begin();
-        int ret = pyexec_file_if_exists("main.py");
-        esp_vision_launcher_main_entry_end();
+    esp_vision_storage_volume_t primary = esp_vision_storage_root_volume();
+    if (primary_ready && esp_vision_storage_python_ready(primary)) {
+        if (primary == ESP_VISION_STORAGE_VOLUME_FLASH) {
+            pyexec_frozen_module("py_inisetup.py", false);
+        }
+        int ret = pyexec_file_if_exists("/boot.py");
         if (ret & PYEXEC_FORCED_EXIT) {
             goto soft_reset_exit;
         }
+        if (pyexec_mode_kind == PYEXEC_MODE_FRIENDLY_REPL && ret != 0 &&
+                esp_vision_storage_root_volume() == primary && esp_vision_storage_python_ready(primary)) {
+            esp_vision_launcher_main_entry_begin();
+            ret = pyexec_file_if_exists("/main.py");
+            esp_vision_launcher_main_entry_end();
+            if (ret & PYEXEC_FORCED_EXIT) {
+                goto soft_reset_exit;
+            }
+        }
+    } else {
+        esp_vision_debug_printf("[esp-vision] primary storage unavailable; startup scripts skipped\n");
     }
 
     for (;;) {

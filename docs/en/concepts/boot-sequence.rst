@@ -25,19 +25,20 @@ After a hard or soft reset, ESP-VISION executes the following startup flow:
      orientation = portrait;
 
      reset    [label = "Hard or soft reset"];
-     storage  [label = "Mount Flash and available SD\nthrough ESP-IDF storage"];
-     runtime  [label = "Initialize MicroPython runtime\nand machine peripherals"];
-     bridge   [label = "Publish available VFS bridges\nat /, /flash and /sdcard"];
-     services [label = "Initialize camera, display,\npreview, and framebuffer"];
-     boot     [label = "Run frozen _boot.py\nhousekeeping"];
-     setup    [label = "Run frozen py_inisetup.py\ncreate missing default files"];
-     bootpy   [label = "Run /boot.py\nwhen present"];
-     usb      [label = "Initialize USB device"];
+     storage  [label = "On hard reset, try mounting Flash"];
+     runtime  [label = "Start MicroPython, USB and control"];
+     bridge   [label = "Try mounting SD and\npublish Python mounts"];
+     services [label = "Initialize board services and\nrun frozen _boot.py"];
+     primary  [label = "Primary ready?", shape = diamond];
+     bootpy   [label = "Seed defaults if Flash is primary\nRun /boot.py on the primary if present"];
      replmode [label = "REPL mode", shape = diamond];
-     mainpy   [label = "Run /main.py\nwhen present"];
+     mainpy   [label = "Run the primary's /main.py if present"];
      repl     [label = "Enter friendly or raw REPL"];
 
-     reset -> storage -> runtime -> bridge -> services -> boot -> setup -> bootpy -> usb -> replmode;
+     reset -> storage -> runtime -> bridge -> services -> primary;
+     primary -> bootpy [label = "yes"];
+     primary -> repl [label = "unavailable"];
+     bootpy -> replmode;
      replmode -> mainpy [label = "friendly"];
      replmode -> repl [label = "raw"];
      mainpy -> repl [label = "exit, interrupt, or skip"];
@@ -48,7 +49,7 @@ The raw REPL used by host automation can skip ``main.py`` during a soft reset. T
 First Boot and Flash Filesystem
 -------------------------------
 
-The ESP-IDF storage manager owns the board filesystems independently of the MicroPython VM. By default it attempts to mount the ``ffat`` partition internally at ``/flash`` and an available SD card at ``/sdcard``. Both volumes are optional and independent. On each VM start, native MicroPython VFS bridges publish the Flash volume at ``/`` and alias ``/flash``, and the SD volume at ``/sdcard``. A soft reset recreates these bridge objects without remounting an already mounted physical filesystem; when automatic SD mounting is enabled, an SD card that was unavailable at cold boot is retried on subsequent VM starts. Boards may independently set ``ESP_VISION_STORAGE_AUTO_MOUNT_FLASH`` or ``ESP_VISION_STORAGE_AUTO_MOUNT_SD`` to ``0`` to defer that mount; both default to ``1``. See :doc:`../storage/index` for explicit mount retry and fixed USB MSC volume slots.
+The ESP-IDF storage manager owns both filesystems across VM resets. Every VM publishes the mounted volume aliases at ``/flash`` and ``/sdcard``. The selected primary, Flash by default, provides ``/`` when ready. The firmware retains the REPL and control transports when the primary is unavailable. A soft reset recreates the Python mounts and retries unavailable SD when automatic SD mounting is enabled. See :doc:`../storage/index` for primary selection and board mount policies.
 
 Automatic initialization uses independent board policies: ``ESP_VISION_STORAGE_FLASH_FORMAT_IF_NO_FILESYSTEM`` defaults to ``1`` and ``ESP_VISION_STORAGE_SD_FORMAT_IF_NO_FILESYSTEM`` defaults to ``0``. Exact ``FR_NO_FILESYSTEM`` initializes internal ``ffat`` by default and initializes SD only after explicit board opt-in; this can erase factory, foreign or damaged contents. Set the relevant policy to ``0`` for mount-only automatic startup. Both media still default to automatic mounting, and ``storage.retry()`` always remains mount-only. A valid FAT is preserved; other mount errors do not trigger automatic formatting or rebooting. Interrupted Flash transactions remain blocked; SD has no equivalent persistent format journal. See :doc:`../storage/index` for policy risks, ownership, backup and confirmed recovery. Status/inspection remain available when files cannot be opened. After explicit recovery, a user-selected soft reset publishes the Python mount. Frozen default-file setup only writes to a usable filesystem and reports errors without crashing.
 
@@ -66,7 +67,7 @@ Use ``boot.py`` for short, deterministic initialization that must complete befor
    wlan = network.WLAN(network.STA_IF)
    wlan.active(True)
 
-``boot.py`` must return and must not contain the application's permanent loop. ESP-VISION initializes the MicroPython USB device only after ``boot.py`` completes, so a blocked or long-running ``boot.py`` can prevent the USB REPL and host tools from becoming available.
+``boot.py`` must return and must not contain the application's permanent loop. USB and control transports start before the user startup scripts. Press ``Ctrl-C`` to interrupt a running script and return to the REPL.
 
 Using main.py
 -------------

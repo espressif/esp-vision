@@ -47,7 +47,7 @@ Device-side installation with ``mip.install()`` requires a customized firmware t
 Packages on the Filesystem
 --------------------------
 
-ESP-VISION mounts the internal Flash filesystem at ``/`` and adds ``/lib`` to ``sys.path``. Install reusable packages under ``/lib``; modules in the current directory, frozen modules, and packages under ``/lib`` can then be imported without changing the application code.
+ESP-VISION mounts the selected primary volume at ``/`` and adds its ``/lib`` to ``sys.path``. Flash is primary by default. Install reusable packages under ``/lib``; modules in the current directory, frozen modules, and packages under ``/lib`` can then be imported without changing the application code.
 
 An SD card is mounted at ``/sdcard`` when enabled, but its package directory is not added to ``sys.path`` automatically. Add it explicitly before importing packages stored there:
 
