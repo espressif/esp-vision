@@ -23,7 +23,7 @@ Physical interfaces and functions
      - Requires the native USB device connection, ``MICROPY_HW_ENABLE_USBDEV`` and ``MICROPY_HW_USB_CDC``. A working USJ connection does not establish an OTG connection.
    * - OTG MSC
      - One mass-storage interface with one or two LUNs.
-     - Requires ``MICROPY_HW_USB_MSC`` and usable storage; shares the existing TinyUSB device with CDC and enabled UVC. It does not mount a second filesystem.
+     - Enumerates with ``MICROPY_HW_USB_MSC`` enabled, regardless of media availability. Shares the existing TinyUSB device with CDC and enabled UVC and uses the same media as MicroPython VFS.
    * - OTG UVC
      - Camera/video function on supported builds.
      - Controlled by ``MICROPY_HW_USB_UVC`` and the existing descriptors/stream. Enumeration does not establish camera initialization or frame delivery.
@@ -81,6 +81,8 @@ USB manufacturer/product/interface strings identify the device or function. A SC
 Windows File Explorer normally names a volume using its filesystem label. The Function EV Flash volume previously had an empty label, so Explorer displayed the generic USB-drive name. ``ESP32-P4X-Function-EV-Board Flash`` is a USB MSC interface string describing the single interface containing both LUNs; it does not name each volume. SCSI inquiry products identify disk devices and do not set volume labels either. Assigning ``ESP_FLASH`` / ``ESP_SDCARD`` to mounted, unlabeled volumes distinguishes the media while retaining existing custom labels. An empty SD slot has no readable FAT label, so Windows may still display a generic USB-drive name; an interface string alone cannot assign an Explorer volume name to that slot. See Microsoft's `Naming a Volume <https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-volume>`_ and `USB interface descriptor <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/usbspec/ns-usbspec-_usb_interface_descriptor>`_.
 
 Unavailable media report not ready in their fixed slots. SD does not become LUN 0 if Flash fails, and ``/flash`` adds no disk. Boards without SD support expose only Flash. Empty-slot visibility and drive-letter allocation are host behavior.
+
+Once a volume mounts and the USB host has access, the same LUN reports capacity and accepts I/O. For a card inserted after startup, ``storage.retry("sd")`` can retry the mount. An unmounted slot rejects a host load or eject request as not ready and keeps its writer state. An eject repeated after a clean handoff leaves the board's access in place. A native USB handoff can still quarantine the volume if an active transfer of ownership fails. EV-MUX session loss applies to leases tied to that session.
 
 Mounting, ownership and validation
 ----------------------------------

@@ -23,7 +23,7 @@ USB 接口、配置与磁盘命名
      - 需要原生 USB device 连接、``MICROPY_HW_ENABLE_USBDEV`` 和 ``MICROPY_HW_USB_CDC``。USJ 可连接不代表 OTG 已连接。
    * - OTG MSC
      - 一个大容量存储接口，提供一个或两个 LUN。
-     - 需要 ``MICROPY_HW_USB_MSC`` 和可用介质；与 CDC 及启用的 UVC 共用现有 TinyUSB device，不另挂载一套文件系统。
+     - 启用 ``MICROPY_HW_USB_MSC`` 后即可枚举，枚举与介质是否就绪无关。与 CDC 及启用的 UVC 共用现有 TinyUSB device，和 MicroPython VFS 访问同一份介质。
    * - OTG UVC
      - 受支持构建中的摄像头／视频功能。
      - 由 ``MICROPY_HW_USB_UVC`` 及现有描述符／流实现控制。枚举成功不代表相机已初始化或正在产帧。
@@ -81,6 +81,8 @@ USB 厂商／产品／接口字符串标识设备或功能；SCSI inquiry produc
 Windows 资源管理器中的磁盘名称通常来自文件系统卷标。原先 Function EV 的 Flash 卷标为空，因此显示“U 盘”；``ESP32-P4X-Function-EV-Board Flash`` 是 USB MSC 接口字符串，描述同一个包含两个 LUN 的接口，不会成为每个卷的名称。SCSI inquiry product 可用于磁盘设备身份识别，同样不设置卷标。现在为无标签的已挂载卷设置 ``ESP_FLASH``／``ESP_SDCARD``，即可区分两种介质；已有自定义卷标仍保留。无卡的 SD 槽没有可读取的 FAT 卷标，Windows 仍可能显示通用“U 盘”，不能仅靠接口字符串为该空槽指定资源管理器名称。参见 Microsoft 的 `卷命名 <https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-volume>`_ 与 `USB 接口描述符 <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/usbspec/ns-usbspec-_usb_interface_descriptor>`_。
 
 不可用介质在其固定槽位报告未就绪；Flash 失败不会把 SD 改为 LUN 0，``/flash`` 不增加磁盘。不支持 SD 的板型只提供 Flash。空槽是否显示及盘符分配由主机决定。
+
+卷挂载且允许 USB 主机访问后，原 LUN 开始报告容量并接受 I/O。开机后插入的卡可以用 ``storage.retry("sd")`` 重试挂载。未挂载的槽收到加载或弹出请求时报告未就绪，并保留原有写入方状态。安全交接完成后重复弹出，板端仍可访问。已经开始的原生 USB 所有权交接若失败，仍可能隔离该卷。EV-MUX 会话失效只影响绑定到该会话的租约。
 
 挂载、所有权与验证
 --------------------
