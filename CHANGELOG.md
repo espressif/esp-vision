@@ -6,6 +6,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Added
 
+- Add `ESP32_S3_DEVKITC_UVC` for ESP32-S3-DevKitC-1 N16R8 with USB Host UVC camera, ST7789 SPI LCD and UART EV-MUX. Include it in the v5.5.6 firmware matrix and launchpad packaging job, and show the board image in docs and the website hardware matrix.
+
 - Extend the existing preview check with optional fixed-window SDK timing at a selected frame size. Report the board, route, pixel format and mean JPEG size. Record UVC packet checksums, empty buffers, timestamp gaps and strict decode failures, with optional direct and concurrent camera tests.
 
 - Add firmware, online flashing and a board gallery entry for EQUES-EQ5M (`EQUES_EQ5M`), the ESP32-P4X camera module for the ESP-Vision AI Camera at CES 2027.
@@ -17,8 +19,6 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Expose the native Libs workspace bound for rectangle, circle and ellipse masks and use it in the Python image bindings.
 
 - Expose Libs workspace queries for in-place filter families, histograms and image decoding, and use them in the Python bindings. Document their return values in the native C API reference.
-
-- Add `ESP32_S3_DEVKITC_UVC` for ESP32-S3-DevKitC-1 N16R8 with USB Host UVC camera, ST7789 SPI LCD and UART EV-MUX.
 
 - Explain native model inference, classification, detection, pose, OCR, and tracking in the Libs component guide, with references to the original algorithms.
 

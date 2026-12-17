@@ -152,6 +152,8 @@ pack_launchpad:
       artifacts: true
     - job: "firmware: [v5.5.6, ESP32_S3_EYE]"
       artifacts: true
+    - job: "firmware: [v5.5.6, ESP32_S3_DEVKITC_UVC]"
+      artifacts: true
     - job: "firmware: [v5.5.6, AtomS3R-M12]"
       artifacts: true
     - job: "firmware: [release-v6.1, ESP32_S31_CHATBOT]"

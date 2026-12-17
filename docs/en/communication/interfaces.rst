@@ -82,7 +82,7 @@ Backends depend on ``boards/<BOARD>/boardconfig.h``, ``boards/<BOARD>/port/mpcon
      - ``ESP32_S3_EYE``, ``ESP32_S31_KORVO``, ``ESP32_S31_MOSAICO``, ``AtomS3R-M12``; P4 boards may expose both CDC and USJ according to SoC support.
    * - ``uart``
      - ``MICROPY_HW_ENABLE_UART_REPL`` enabled, using board pins/baud rate.
-     - Enabled on P4, ``ESP32_S3_EYE``, ``AtomS3R-M12``, ``ESP32_S31_KORVO``; currently disabled on ``ESP32_S31_MOSAICO`` and ``ESP32_S31_CHATBOT``.
+     - Enabled on P4, ``ESP32_S3_EYE``, ``ESP32_S3_DEVKITC_UVC``, ``AtomS3R-M12``, ``ESP32_S31_KORVO``; currently disabled on ``ESP32_S31_MOSAICO`` and ``ESP32_S31_CHATBOT``. ``ESP32_S3_DEVKITC_UVC`` uses UART as the only host link because GPIO19/20 are USB Host for the camera.
    * - ``tcp``
      - ``ESP_VISION_ENABLE_TCP_TRANSPORT=1`` with an available WLAN driver.
      - Listener requires STA IPv4. Current ``ESP32_P4X_VISION`` port configuration disables WLAN; compiling TCP does not prove runtime network availability.
