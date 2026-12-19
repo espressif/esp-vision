@@ -11,7 +11,7 @@ ESP-VISION is a Low-Code Edge AI & Computer Vision Framework for Espressif SoCs.
 Quick Experience
 ----------------
 
-Visit the `ESP-VISION website <https://vision.espressif.com/>`_ for quick access to `Web IDE <https://ide.vision.espressif.com/>`_, MCP setup resources, examples, and related project resources.
+:ref:`Install ESP-VISION for Codex <esp-vision-codex-install>` from the ChatGPT plugin directory to explore camera examples before connecting a board. You can also open the `Web IDE <https://ide.vision.espressif.com/>`_ or visit the `ESP-VISION website <https://vision.espressif.com/>`_ for examples and other setup options.
 
 Key Features
 ------------
@@ -20,7 +20,7 @@ Key Features
 - Image processing capabilities covering drawing, filtering, color tracking, feature detection, QR codes, barcodes, and AprilTags.
 - ESP-DL-powered object detection, pose estimation, and image classification, plus TensorFlow Lite Micro support for ``.tflite`` model execution.
 - Efficient C/C++ foundation components work closely with on-chip multimedia peripherals and hardware acceleration modules to deliver high-performance, real-time application execution.
-- Development through a VSCode-based host tool or Web IDE, with firmware builds managed through ``idf.py``.
+- Develop with a VSCode-based host tool, the Web IDE or a :doc:`supported AI assistant <../how-to/esp-vision-plugin>`. Use ``idf.py`` to build firmware.
 
 Supported Boards
 ----------------

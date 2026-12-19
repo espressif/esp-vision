@@ -14,6 +14,14 @@
 
 [English](README.md) | [简体中文](README_ZH.md)
 
+**[为 Codex 安装 ESP-VISION 插件](https://chatgpt.com/plugins/plugin_asdk_app_6b0956d013048191a9794e3cd6b6f7f6?open_in_app)**。如果链接在浏览器中打开，请在 ChatGPT 插件页面点击 **Open in desktop app**，在桌面应用中完成安装。
+
+在 Codex 中新建会话，试试下面的提示词。查询示例无需连接开发板。
+
+> 请用 ESP-VISION 固件 2026.11.14 的官方示例，解释如何拍照并将照片保存到 SD 卡。
+
+要在开发板上运行代码，请使用 Codex 本地会话和 Node.js 22 或更高版本，按 [AI 开发指南](docs/zh_CN/how-to/esp-vision-plugin.rst)连接开发板。
+
 ## 概述
 
 ESP-VISION 是面向乐鑫 SoC 的低代码端侧 AI 与计算机视觉框架，深度整合了摄像头采集、图像处理、视频编解码、网络传输、模型部署和 AI 推理等核心能力，并提供统一标准化的 Python 接口，赋能开发者快速构建集视觉采集、智能识别、画面显示与流媒体传输于一体的边缘应用。
@@ -49,7 +57,7 @@ IDE 和自定义 SDK 应用直接使用 Device Core。AI 客户端与独立 Agen
 
 [许可证清单](docs/zh_CN/license/index.rst)记录了上游组件与适配文件，包括用于 EV-MUX 会话隔离、保留 MIT 许可证的 MicroPython 执行与线程 overlay。
 
-面向 AI 客户端，[本地插件](host/esp-vision-plugin/README.md)内置固定版本的 [Device CLI](host/device-cli/README.md)，并连接官方在线 Knowledge MCP。通过 [AI 开发指南](docs/zh_CN/how-to/esp-vision-plugin.rst)接入助手，用自然语言完成设备发现、固件与模型准备以及 Python 应用开发。WorkBuddy 和 QoderWork 用户可在应用市场搜索 `esp-vision`，指南中列出了对应条目。
+Claude Code、WorkBuddy、QoderWork 等客户端的接入步骤见 [AI 开发指南](docs/zh_CN/how-to/esp-vision-plugin.rst)。WorkBuddy 和 QoderWork 用户可在各自的应用市场搜索 `esp-vision`。
 
 ## 主机工具包
 

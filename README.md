@@ -14,6 +14,14 @@
 
 [English](README.md) | [简体中文](README_ZH.md)
 
+**[Install ESP-VISION for Codex](https://chatgpt.com/plugins/plugin_asdk_app_6b0956d013048191a9794e3cd6b6f7f6?open_in_app)** from the ChatGPT plugin directory. If the link opens in a browser, select **Open in desktop app** and complete the installation.
+
+Try this prompt in a new Codex chat. You can look up examples without connecting a board.
+
+> Show me how the ESP-VISION example for firmware 2026.11.14 takes a photo and saves it to an SD card.
+
+To run code on a board, use a local Codex session with Node.js 22 or later and follow the [AI development guide](docs/en/how-to/esp-vision-plugin.rst).
+
 ## Overview
 
 ESP-VISION is a Low-Code Edge AI & Computer Vision Framework for Espressif SoCs. It deeply integrates essential capabilities including camera capture, image processing, video encoding and decoding, network transmission, model deployment, and AI inference, while providing unified and standardized Python APIs that enable developers to rapidly build edge applications combining visual capture, intelligent recognition, display, and media streaming.
@@ -47,7 +55,7 @@ v4 still uses `EVMUX/1` framing. Hosts must implement explicit acquisition and k
 
 IDE and custom SDK applications use Device Core directly. AI clients and independent agents use the plugin Skill, invoke its bundled Device CLI for local device operations, and query the official online Knowledge MCP over HTTPS. Device CLI uses Device Core; EV-MUX connects the SDK to device firmware. See [License inventory](https://docs.espressif.com/projects/esp-vision/en/latest/esp32p4/license/index.html) for the role of each layer.
 
-For AI clients, the [local plugin](host/esp-vision-plugin/README.md) bundles a versioned [Device CLI](host/device-cli/README.md) and connects to the official online Knowledge MCP. Follow the [AI development guide](docs/en/how-to/esp-vision-plugin.rst) to connect your assistant, discover a board, prepare firmware and models, and develop Python applications through natural-language prompts. WorkBuddy and QoderWork users can search for `esp-vision` in their application marketplaces; the guide lists the matching entries.
+For Claude Code, WorkBuddy, QoderWork and other clients, see the [AI development guide](docs/en/how-to/esp-vision-plugin.rst). WorkBuddy and QoderWork users can search for `esp-vision` in their application marketplaces.
 
 The [license inventory](docs/en/license/index.rst) records upstream components and adaptations, including the MIT-licensed MicroPython execution and thread overlays used for EV-MUX session isolation. The optional native PNG decoder uses Component Registry builds of libpng and zlib; their licenses and firmware redistribution requirements are listed in the [license inventory](docs/en/license/index.rst) and [Libs notices](components/esp_vision_libs/THIRD_PARTY_NOTICES.md).
 

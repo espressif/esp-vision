@@ -11,7 +11,7 @@ ESP-VISION 是面向乐鑫 SoC 的低代码端侧 AI 与计算机视觉框架，
 快速体验
 --------
 
-访问 `ESP-VISION 官网 <https://vision.espressif.com/>`_ 可快速获取 `Web IDE <https://ide.vision.espressif.com/>`_、MCP 配置资源、示例和相关项目资源。
+从 ChatGPT 插件目录 :ref:`为 Codex 安装 ESP-VISION <esp-vision-codex-install>`，无需连接开发板即可查阅摄像头示例。也可以打开 `Web IDE <https://ide.vision.espressif.com/>`_，或访问 `ESP-VISION 官网 <https://vision.espressif.com/>`_ 查看示例和其他接入方式。
 
 主要特性
 --------
@@ -20,7 +20,7 @@ ESP-VISION 是面向乐鑫 SoC 的低代码端侧 AI 与计算机视觉框架，
 - 提供绘图、滤波、颜色追踪、特征检测、二维码、条码和 AprilTag 等图像处理能力。
 - 基于 ESP-DL 提供目标检测、姿态估计和图像分类能力，同时支持通过 TensorFlow Lite Micro 运行 ``.tflite`` 模型。
 - 底层高效的 C/C++ 基础组件深度协同芯片的多媒体外设与硬件加速模块，切实保障应用的高效与实时运行性能。
-- 可通过 VSCode 主机工具或 Web IDE 进行开发，并使用 ``idf.py`` 管理固件构建。
+- 可通过 VSCode 主机工具、Web IDE 或 :doc:`支持的 AI 助手 <../how-to/esp-vision-plugin>` 进行开发，并使用 ``idf.py`` 构建固件。
 
 支持的开发板
 ------------

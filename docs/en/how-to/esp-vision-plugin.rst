@@ -5,17 +5,27 @@ Build vision applications with AI
 
 Describe an idea to your AI assistant and develop it into a Python script running on an ESP-VISION board. The assistant can find examples, prepare firmware and models, deploy the application, inspect camera images and logs, and improve the result with you.
 
-Firmware-matched knowledge
---------------------------------------------------------------------------------
-
-The plugin reads the selected board's actual firmware version before querying APIs, capabilities or examples. The online Knowledge service retains historical snapshots and requires an exact firmware version for every content query. Updating the plugin does not require updating the firmware; an older board can continue using its matching snapshot.
-
-After flashing or switching boards, the assistant inspects the device again. If the firmware version is missing or no matching snapshot exists, it explains the limitation and offers an official firmware update. If you explicitly choose not to update, it uses the latest available official firmware Knowledge snapshot, tells you the selected version and warns that its APIs may differ from your device. The official catalog designates the latest firmware; the assistant preserves its exact TAG instead of guessing order from its spelling. It waits for your choice and never silently switches versions. A failed update or unavailable catalog does not trigger fallback. This choice is reset after switching devices, reconnecting or flashing. Development-version suffixes are preserved. For offline questions, state the target firmware version explicitly, for example: "Explain camera capture for firmware 2026.10.21." The assistant can list supported versions before proceeding.
-
 Connect your AI assistant
 --------------------------------------------------------------------------------
 
 The ESP-VISION plugin connects your assistant to official knowledge and local device tools. Choose the setup path for your client in the `official getting-started guide <https://vision.espressif.com/#workflow>`_.
+
+.. _esp-vision-codex-install:
+
+Codex
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+#. Open `ESP-VISION in the ChatGPT plugin directory <https://chatgpt.com/plugins/plugin_asdk_app_6b0956d013048191a9794e3cd6b6f7f6?open_in_app>`_. If the page opens in a browser, select **Open in desktop app**.
+#. Install the plugin in the desktop app. It includes the Device CLI and the connection settings for the official Knowledge MCP.
+#. Start a new Codex chat. You can try this prompt without connecting a board.
+
+.. note::
+
+   Show me how the ESP-VISION example for firmware 2026.11.14 takes a photo and saves it to an SD card.
+
+To work with a board, start a local Codex session on a computer with Node.js 22 or later on ``PATH`` and access to the board over USB serial or TCP. A cloud session cannot access your computer's USB ports.
+
+For command-line installation, see the `npm instructions <https://github.com/espressif/esp-vision/blob/master/host/esp-vision-plugin/README.md#install-from-npm>`_. Skip this step if you installed the plugin from ChatGPT.
 
 WorkBuddy and QoderWork
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -33,16 +43,10 @@ Install through the application marketplace: search for ``esp-vision`` and selec
    * - QoderWork
      - ESP-Vision 嵌入式 AI 视觉开发
 
-Codex and Claude Code
+Claude Code
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-For Codex, start with:
-
-.. note::
-
-   Help me use ESP-VISION in Codex. Official installation guide: https://www.npmjs.com/package/@esp-vision/plugin
-
-For Claude Code:
+Ask Claude Code to help you install the plugin.
 
 .. note::
 
@@ -183,6 +187,13 @@ For the detection application:
    The status text is too small. Make it larger and add the detection frame rate.
 
 Describe the next goal in terms of your experience: steadier tracking, faster response, clearer images or more readable text.
+
+Firmware-matched knowledge
+--------------------------------------------------------------------------------
+
+The plugin reads the selected board's actual firmware version before querying APIs, capabilities or examples. The online Knowledge service retains historical snapshots and requires an exact firmware version for every content query. Updating the plugin does not require updating the firmware; an older board can continue using its matching snapshot.
+
+After flashing or switching boards, the assistant inspects the device again. If the firmware version is missing or no matching snapshot exists, it explains the limitation and offers an official firmware update. If you explicitly choose not to update, it uses the latest available official firmware Knowledge snapshot, tells you the selected version and warns that its APIs may differ from your device. The official catalog designates the latest firmware; the assistant preserves its exact TAG instead of guessing order from its spelling. It waits for your choice and never silently switches versions. A failed update or unavailable catalog does not trigger fallback. This choice is reset after switching devices, reconnecting or flashing. Development-version suffixes are preserved. For offline questions, state the target firmware version explicitly, for example: "Explain camera capture for firmware 2026.10.21." The assistant can list supported versions before proceeding.
 
 Tools behind the conversation
 --------------------------------------------------------------------------------
