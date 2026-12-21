@@ -1,0 +1,12 @@
+{
+    "name": "PP-OCRv6 Text Recognition S8",
+    "architecture": "PP-OCRv6 CTC",
+    "api": "espdl.Model",
+    "task": "ocr",
+    "input": "320x48",
+    "inputFormat": "RGB565",
+    "dataset": "Not specified by upstream",
+    "labels": [],
+    "sizeBytes": 1252512,
+    "description": "Recognizes cropped text lines with CTC decoding over the 6906-entry pp_ocr_v6_charset.dat dictionary. Pair with the PP-OCRv6 detector."
+}
