@@ -26,7 +26,9 @@ finally:
 README_TXT = """\
 ESP-VISION EQUES_EQ5M
 
+EQUES-EQ5M is the ESP32-P4X camera module for the ESP-Vision AI Camera at CES 2027.
+
 Edit main.py to run your Python vision script.
-Use the ESP-VISION VSCode extension to run scripts and preview frames.
-The default main.py streams SC2337P camera frames to the host preview and the UVC camera.
+Use the ESP-VISION extension for VS Code to run scripts and preview frames.
+The default main.py captures 320x240 RGB565 frames from the SC2337P sensor for host preview and USB UVC streaming.
 """

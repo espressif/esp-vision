@@ -264,14 +264,14 @@ def collect_models(source_commit=None) -> list:
 
 
 def build_website(cfg: dict, images: dict, tag: str) -> dict:
-    """Assemble the [website] region for boards enabled for the hardware matrix.
+    """Assemble the [website] snapshot with boards visible in the gallery.
 
     Capability data comes from board_model.board_info (single source of derived
     truth). flashable/bin link each board to the standard launchpad region.
     """
     boards = []
     for board, meta in cfg["boards"].items():
-        if not meta.get("website", True):
+        if not meta.get("show_in_board_gallery", True):
             continue
         target = meta["target"]
         info = board_info(board, target)

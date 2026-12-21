@@ -10,5 +10,6 @@
     ],
     "mcu": "esp32p4x",
     "product": "EQUES-EQ5M",
+    "url": "https://github.com/espressif/esp-vision/blob/master/boards/EQUES_EQ5M/port/board.md",
     "vendor": "EQUES"
 }
