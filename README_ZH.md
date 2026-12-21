@@ -14,13 +14,23 @@
 
 [English](README.md) | [简体中文](README_ZH.md)
 
-**[为 Codex 安装 ESP-VISION 插件](https://chatgpt.com/plugins/plugin_asdk_app_6b0956d013048191a9794e3cd6b6f7f6?open_in_app)**。如果链接在浏览器中打开，请在 ChatGPT 插件页面点击 **Open in desktop app**，在桌面应用中完成安装。
+## 安装 ESP-VISION 插件
 
-在 Codex 中新建会话，试试下面的提示词。查询示例无需连接开发板。
+按下表选择你使用的 AI 助手。通过命令行安装时，请先安装 Node.js 22 或更高版本，再在终端运行对应的 `npx` 命令。
+
+| AI 助手 | 快速安装 |
+| --- | --- |
+| Codex | [从 ChatGPT 安装](https://chatgpt.com/plugins/plugin_asdk_app_6b0956d013048191a9794e3cd6b6f7f6?open_in_app)，如有提示，点击 **Open in desktop app**。使用 Codex CLI 时也可运行 `npx -y @esp-vision/plugin install codex`。 |
+| Claude Code | 安装 Claude Code CLI 后，运行 `npx -y @esp-vision/plugin install claude`。 |
+| WorkBuddy | 在应用市场搜索 `esp-vision`，安装 **嵌入式视觉开发专家 \| ESP-Vision AI视觉**。如需手动接入，运行 `npx -y @esp-vision/plugin install workbuddy`，再按生成的 `INSTALL.md` 完成配置。 |
+| QoderWork | 在应用市场搜索 `esp-vision`，安装 **ESP-Vision 嵌入式 AI 视觉开发**。 |
+| Cursor | [下载 Cursor 插件 ZIP](https://github.com/espressif/esp-vision/releases/download/2026.11.14/esp-vision-cursor-0.2.0.zip)，解压后将完整的 `esp-vision` 文件夹复制到 `~/.cursor/plugins/local/`，然后重新加载 Cursor。 |
+
+安装后新建会话，试试下面的提示词，无需连接开发板。
 
 > 请用 ESP-VISION 固件 2026.11.14 的官方示例，解释如何拍照并将照片保存到 SD 卡。
 
-要在开发板上运行代码，请使用 Codex 本地会话和 Node.js 22 或更高版本，按 [AI 开发指南](docs/zh_CN/how-to/esp-vision-plugin.rst)连接开发板。
+要在开发板上运行代码，请使用本地会话，确保电脑已安装 Node.js 22 或更高版本，并能通过 USB 串口或 TCP 访问开发板。接入步骤和示例见 [AI 开发指南](docs/zh_CN/how-to/esp-vision-plugin.rst)。
 
 ## 概述
 
@@ -56,8 +66,6 @@ v4 继续使用 `EVMUX/1` 帧格式。主机必须显式接管并保活，不支
 IDE 和自定义 SDK 应用直接使用 Device Core。AI 客户端与独立 Agent 使用插件的 Skill，通过内置 Device CLI 在本地操作设备，并通过 HTTPS 查询官方在线 Knowledge MCP。Device CLI 调用 Device Core，SDK 再通过 EV-MUX 与设备固件通信。各层职责见 [许可证清单](https://docs.espressif.com/projects/esp-vision/zh_CN/latest/esp32p4/license/index.html)。
 
 [许可证清单](docs/zh_CN/license/index.rst)记录了上游组件与适配文件，包括用于 EV-MUX 会话隔离、保留 MIT 许可证的 MicroPython 执行与线程 overlay。
-
-Claude Code、WorkBuddy、QoderWork 等客户端的接入步骤见 [AI 开发指南](docs/zh_CN/how-to/esp-vision-plugin.rst)。WorkBuddy 和 QoderWork 用户可在各自的应用市场搜索 `esp-vision`。
 
 ## 主机工具包
 

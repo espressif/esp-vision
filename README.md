@@ -14,13 +14,23 @@
 
 [English](README.md) | [简体中文](README_ZH.md)
 
-**[Install ESP-VISION for Codex](https://chatgpt.com/plugins/plugin_asdk_app_6b0956d013048191a9794e3cd6b6f7f6?open_in_app)** from the ChatGPT plugin directory. If the link opens in a browser, select **Open in desktop app** and complete the installation.
+## Install the ESP-VISION plugin
 
-Try this prompt in a new Codex chat. You can look up examples without connecting a board.
+Choose your AI assistant below. Run `npx` commands in a terminal with Node.js 22 or later.
+
+| AI assistant | Quick install |
+| --- | --- |
+| Codex | [Install from ChatGPT](https://chatgpt.com/plugins/plugin_asdk_app_6b0956d013048191a9794e3cd6b6f7f6?open_in_app). If prompted, select **Open in desktop app**. For the Codex CLI, run `npx -y @esp-vision/plugin install codex` instead. |
+| Claude Code | Run `npx -y @esp-vision/plugin install claude` with the Claude Code CLI installed. |
+| WorkBuddy | Search the marketplace for `esp-vision` and install **嵌入式视觉开发专家 \| ESP-Vision AI视觉**. For manual setup, run `npx -y @esp-vision/plugin install workbuddy` and follow the generated `INSTALL.md`. |
+| QoderWork | Search the marketplace for `esp-vision` and install **ESP-Vision 嵌入式 AI 视觉开发**. |
+| Cursor | [Download the Cursor ZIP](https://github.com/espressif/esp-vision/releases/download/2026.11.14/esp-vision-cursor-0.2.0.zip), extract it, copy the entire `esp-vision` folder into `~/.cursor/plugins/local/` and reload Cursor. |
+
+After installation, start a new chat and try this prompt without connecting a board.
 
 > Show me how the ESP-VISION example for firmware 2026.11.14 takes a photo and saves it to an SD card.
 
-To run code on a board, use a local Codex session with Node.js 22 or later and follow the [AI development guide](docs/en/how-to/esp-vision-plugin.rst).
+To run code on a board, use a local session with Node.js 22 or later and USB serial or TCP access to the board. See the [AI development guide](docs/en/how-to/esp-vision-plugin.rst) for setup and examples.
 
 ## Overview
 
@@ -54,8 +64,6 @@ v4 still uses `EVMUX/1` framing. Hosts must implement explicit acquisition and k
 </picture>
 
 IDE and custom SDK applications use Device Core directly. AI clients and independent agents use the plugin Skill, invoke its bundled Device CLI for local device operations, and query the official online Knowledge MCP over HTTPS. Device CLI uses Device Core; EV-MUX connects the SDK to device firmware. See [License inventory](https://docs.espressif.com/projects/esp-vision/en/latest/esp32p4/license/index.html) for the role of each layer.
-
-For Claude Code, WorkBuddy, QoderWork and other clients, see the [AI development guide](docs/en/how-to/esp-vision-plugin.rst). WorkBuddy and QoderWork users can search for `esp-vision` in their application marketplaces.
 
 The [license inventory](docs/en/license/index.rst) records upstream components and adaptations, including the MIT-licensed MicroPython execution and thread overlays used for EV-MUX session isolation. The optional native PNG decoder uses Component Registry builds of libpng and zlib; their licenses and firmware redistribution requirements are listed in the [license inventory](docs/en/license/index.rst) and [Libs notices](components/esp_vision_libs/THIRD_PARTY_NOTICES.md).
 
