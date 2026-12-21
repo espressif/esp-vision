@@ -82,6 +82,8 @@ idf.py --board ESP32_P4X_EYE -p /dev/ttyACM0 build flash monitor
 - `flash`：将生成的固件镜像烧录到所连接的设备。
 - `monitor`：烧录后打开串口终端；按 `Ctrl-]` 退出。
 
+使用支持自动下载的 ESP-VISION 固件时，将 `-p` 指向运行态 USB-OTG CDC 串口。先关闭串口客户端并弹出板上的 USB 磁盘。`flash` 和 `app-flash` 会自动进入 ROM 下载模式，无需按 BOOT 或安装 `esp-vision-device`。仅更新应用前，请确认分区布局和启动选择匹配。详见[USB-OTG 烧录与故障排查](docs/zh_CN/get-started/index.rst#idf-usb-otg-flash)。
+
 > 注意：在 Windows 平台编译时，需要安装 [Visual Studio Build Tools](https://learn.microsoft.com/zh-cn/cpp/build/building-on-the-command-line?view=msvc-170)，用于生成 MicroPython 主机侧工具 `mpy-cross.exe`。在 Visual Studio Build Tools 安装器中，请勾选 “Desktop development with C++”（使用 C++ 的桌面开发）工作负载，并确认已勾选 “MSVC v143 - VS 2022 C++ x64/x86 build tools” 组件。
 
 ## ESP-IDF 兼容性

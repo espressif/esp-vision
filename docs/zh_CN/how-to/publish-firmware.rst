@@ -149,7 +149,7 @@ ESP-VISION 配网操作写回相同的共享键，另用 ``ev_enabled``（u8）�
 根目录 ``app`` 和 ``app-flash`` 命令也支持所有受支持板型的普通固件，见 :ref:`idf-app-flash`。本节介绍已经采用 Iris 布局并启动 ``main_app`` 的设备所需的专用流程。先确认板型、运行应用和分区布局；分区定义以 ``boards/ESP32_S31_MOSAICO/port/partitions-16MiB-irisfw.csv`` 为准。仅烧应用不能把普通 factory 布局转换为 Iris 布局。
 
 #. 选择受支持的 ESP-IDF 环境，将 ``ESP_VISION_WORK_DIR`` 设为 checkout 之外的可写工作区。使用独立的 Iris 构建目录，并显式开启 ``ESP_VISION_ENABLE_IRISFW``。应用必须来自此 Iris 配置；普通 factory 构建或完整的 ``.irisfw`` 压缩包都不能作为直接写入的应用镜像。
-#. 释放其他客户端和串口监视器。对于正在运行的 ESP-VISION，已安装 CLI 的 ``control --action bootloader`` 可进入 ROM 下载模式，参见 :doc:`../device-core/cli`。等待 USB 重新枚举，核对同一块板子，将 ``PORT`` 设为其下载端口；不要假定应用端口名称保持不变。该操作不会进入 Vibe Mode。
+#. 关闭串口客户端并弹出已挂载的 USB 磁盘。将 ``PORT`` 设为 ESP-VISION Iris 运行态的 USB-OTG CDC 串口，``idf.py`` 会自动进入 ROM 并匹配重新枚举的下载端口。如果已经手动进入 ROM，直接指定下载端口。不要选择 Vibe Mode。端口识别和超时排查见 :ref:`idf-usb-otg-flash`。
 #. 在仓库根目录执行下方命令。IDF 会按需构建应用，并仅烧录该应用。
 #. 复位后通过应用端口重新连接，核对板型、版本和运行中的 ``main_app`` 地址；涉及相机的改动还应抓取一张新帧。写入完成本身不能证明预期应用已启动。
 
@@ -160,7 +160,7 @@ ESP-VISION 配网操作写回相同的共享键，另用 ``ev_enabled``（u8）�
 
 IDF 目标从当前构建的分区表取得应用地址，本布局的 ``main_app`` 为 ``0x210000``。它只写入 ``esp-vision.bin``，保留设备上的 bootloader、分区表、OTA 元数据、Vibe Mode、NVS 和 FAT。启用 Iris 选项时，``flash``（包括 ``build flash monitor``）也会选择同一个仅应用烧录目标，并输出提示。后续调用会识别该构建目录 CMake 缓存中的选项；显式 ``-D`` 值优先。普通固件与 Iris 固件应使用独立构建目录。普通构建的 ``flash`` 仍执行完整烧录。
 
-直接烧录使用芯片的 ROM 下载接口，与 Vibe Mode 不同。ESP-VISION 的 USB bootloader 控制可以进入 ROM 下载模式；烧录前应选择重新枚举的下载端口。仅烧应用不会为 factory 布局的板子安装此分区布局，也不会改变启动应用的选择。它适用于运行时开发测试，但不经过原生 Iris 更新事务、HEALTHY 验收或安装回执流程；这些项目仍需手动进入 Vibe Mode 并安装 ``.irisfw`` 单独验证。
+直接烧录使用芯片的 ROM 下载接口，与 Vibe Mode 不同。仅烧应用不会为 factory 布局的板子安装此分区布局，也不会改变启动应用的选择。它适用于运行时开发测试，但不经过原生 Iris 更新事务、HEALTHY 验收或安装回执流程；这些项目仍需手动进入 Vibe Mode 并安装 ``.irisfw`` 单独验证。
 
 原生 Iris 安装确认
 ~~~~~~~~~~~~~~~~~~

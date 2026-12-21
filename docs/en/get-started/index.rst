@@ -27,6 +27,8 @@ Clone the repository with submodules, then use the board-aware ``idf.py`` extens
    git clone --recursive https://github.com/espressif/esp-vision.git esp-vision
    cd esp-vision
 
+Replace ``/dev/ttyACM0`` in the command below with the actual port. For the native USB-OTG connector, first see :ref:`idf-usb-otg-flash`.
+
 .. only:: esp32p4
 
    .. code-block:: bash
@@ -75,6 +77,58 @@ Common idf.py Commands
    * - ``idf.py --board <BOARD> fullclean``
      - Remove the complete build directory for the selected board.
 
+.. _idf-usb-otg-flash:
+
+Automatic ROM entry over USB-OTG
+----------------------------------
+
+If the board runs ESP-VISION firmware with CDC automatic download support, pass the **runtime USB-OTG serial port** to ``flash`` or ``app-flash``. The repository's ``idf.py`` extension uses pySerial and esptool from ESP-IDF. You can leave BOOT released and skip installing Node.js or ``esp-vision-device``.
+
+Supported boards are ``ESP32_P4X_EYE``, ``ESP32_S3_EYE``, ``AtomS3R-M12``, ``ESP32_S31_KORVO`` and ``ESP32_S31_MOSAICO``. For a Mosaico with the Iris layout, follow :ref:`iris-app-flash` instead.
+
+Choose a port and what to flash
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+#. Connect the board's USB-OTG device connector. Close serial clients such as the IDE and monitor, eject any mounted USB disks exposed by the board and leave the cable connected.
+#. Run ``python -m serial.tools.list_ports -v`` in the activated ESP-IDF environment. Identify the board by its product name, such as ``ESP-VISION ESP32-P4X-EYE``, and serial number. The same board may expose a separate ``USB JTAG/serial debug unit`` interface. Use ``-p`` to select a port when multiple boards of the same model are connected.
+#. Run one of the following commands from the repository root. These examples use a P4X EYE with the ordinary partition layout. Replace ``/dev/ttyACM0`` with the current runtime port.
+
+**Full flashing** writes the bootloader, partition table and application from the current build manifest.
+
+.. code-block:: bash
+
+   idf.py --board ESP32_P4X_EYE -p /dev/ttyACM0 flash
+
+**Application-only flashing** requires a matching partition layout and boot selection.
+
+.. code-block:: bash
+
+   idf.py --board ESP32_P4X_EYE -p /dev/ttyACM0 app-flash
+
+Both commands build as needed. Before writing, the extension requests ROM entry using CDC DTR/RTS, finds the re-enumerated port and verifies the chip and factory MAC. After the default hard reset it waits for the same board to return. Append ``monitor`` to either command to open the new runtime port. Running ``monitor``, ``build`` or ``erase-flash`` alone does not trigger this automatic download sequence.
+
+Progress and troubleshooting
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. list-table::
+   :header-rows: 1
+   :widths: 36 64
+
+   * - Symptom
+     - What to do
+   * - ``Waiting for ROM download``
+     - If the original port disappears, the wait limit increases from 10 to 120 seconds. Keep the board connected to the same USB socket while it re-enumerates. On Linux, the extension also waits for read and write permissions on the serial port.
+   * - ``Timed out waiting for ROM download``
+     - List the ports again. If the board has entered ROM, retry with its current download port in ``-p``. If older firmware is still running, enter ROM manually as described below.
+   * - ``Reset disabled in sdkconfig``
+     - The build disables reset before flashing. Enter ROM manually and select the download port, or enable reset before flashing in ``menuconfig``.
+   * - Board, chip or MAC mismatch
+     - The extension stopped before writing. Check ``--board``, ``-p`` and the serial number. Keep the same board connected throughout the build.
+   * - Timeout waiting for runtime after successful write verification
+     - Check the boot log and current port. Confirm that the intended application started and exposes USB CDC. Press RESET if necessary, then check the firmware version.
+
+For blank devices, older firmware without automatic download support or hosts that cannot identify the USB descriptors, hold BOOT, press and release RESET, then release BOOT. List the ports again and select the ROM download port. Use ``flash`` for a first installation of ordinary firmware on a blank device. Explicit ROM, USB-Serial-JTAG and UART ports use the native IDF flashing procedure. For identification and reset details, see :ref:`usb-rom-handoff`.
+
 .. _idf-app-flash:
 
 Application-only Flashing
@@ -82,7 +136,7 @@ Application-only Flashing
 
 ``app`` and ``app-flash`` are supported for every supported board/ESP-IDF combination, including ordinary firmware with Iris disabled. ``app-flash`` uses the current build's partition table to select the application address; it does not write the bootloader, partition table, OTA metadata or data partitions. The board must already have the matching layout and boot selection. It does not provision a blank device or migrate partitions.
 
-Use the selected board's ROM download port and an explicit build directory for that firmware configuration. For example, with a matching ordinary P4X EYE installation:
+This example assumes a P4X EYE with matching ordinary firmware. Set ``PORT`` to the runtime USB-OTG CDC port or ROM download port and ``ESP_VISION_WORK_DIR`` to a writable directory outside the checkout. Keep a separate build directory for each firmware configuration.
 
 .. code-block:: console
 

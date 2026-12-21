@@ -49,7 +49,7 @@ class IdfAppFlashTests(unittest.TestCase):
     def invoke(self, name):
         self.invoked.append(name)
         # IDF builds dependencies only after running global action callbacks.
-        return SimpleNamespace(name=name, action_args={'default-option': True},
+        return SimpleNamespace(name=name, callback=lambda *args: None, action_args={'default-option': True},
                                dependencies=['app'], order_dependencies=['erase-flash'])
 
     def run_actions(self, *names):
@@ -88,6 +88,45 @@ class IdfAppFlashTests(unittest.TestCase):
         self.assertEqual(tasks[1].action_args, {'no_reset': True})
         self.assertIn('retaining Vibe Mode', notice)
         self.assertEqual(self.invoked, ['app-flash'])
+
+    def test_otg_handoff_wraps_iris_app_only_after_build(self):
+        self.args.dry_run = False
+        self.args.port = 'COM8'
+        self.args.define_cache_entry = ['ESP_VISION_ENABLE_IRISFW=ON']
+        runtime = SimpleNamespace(product='ESP-VISION ESP32-S31-MOSAICO ESP-Iris')
+        with patch.object(extension, 'select_otg_runtime', return_value=runtime), \
+                patch.object(extension, 'prepare_otg_rom') as prepare:
+            # Stop at the MicroPython prerequisite check. No USB control
+            # request may be made while configuring the action graph.
+            tasks = [SimpleNamespace(name='flash', action_args={})]
+            with self.assertRaisesRegex(RuntimeError, 'lib/micropython'):
+                self.callback(self.ctx, self.args, tasks)
+        self.assertEqual(tasks[0].name, 'app-flash')
+        self.assertIs(tasks[0].callback.func, extension.flash_otg)
+        self.assertIn(f'ESP_VISION_OTG_WRAPPER={self.root / "idf_ext.py"}', self.args.define_cache_entry)
+        prepare.assert_not_called()
+
+    def test_iris_runtime_blocks_ordinary_flash(self):
+        self.args.dry_run = False
+        self.args.port = 'COM8'
+        runtime = SimpleNamespace(product='ESP-VISION ESP32-S31-MOSAICO ESP-Iris')
+        with patch.object(extension, 'select_otg_runtime', return_value=runtime):
+            with self.assertRaisesRegex(RuntimeError, 'ESP_VISION_ENABLE_IRISFW=ON'):
+                self.run_actions('flash')
+
+    def test_idf55_flash_preserves_native_build_dependencies(self):
+        self.args.dry_run = False
+        self.args.board = 'ESP32_P4X_EYE'
+        self.args.port = 'COM8'
+        runtime = SimpleNamespace(product='ESP-VISION ESP32-P4X-EYE')
+        for name in ('flash', 'app-flash'):
+            with self.subTest(name=name), patch.object(extension, 'select_otg_runtime', return_value=runtime):
+                self.args.project_dir = str(self.root)
+                task = SimpleNamespace(name=name, callback=lambda *args: None, dependencies=[])
+                with self.assertRaisesRegex(RuntimeError, 'lib/micropython'):
+                    self.callback(self.ctx, self.args, [task])
+                self.assertEqual(task.dependencies, [])
+                self.assertIs(task.callback.func, extension.flash_otg)
 
     def test_cached_iris_option_without_repeated_define(self):
         self.cache('ON')

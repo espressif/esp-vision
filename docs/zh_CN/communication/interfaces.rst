@@ -96,7 +96,7 @@ P4-EYE 可以同时提供 USJ 和 OTG CDC，两路都可能呈现 ``ttyACM``，�
 
 USJ 与 TinyUSB CDC 使用不同外设/驱动路径。为其中一路发送 hello，响应只回到该路实际 link；不会因为另一接口是默认口就把响应复制过去。一个接口已持有会话时，另一个接口可发现设备，但其接管会返回忙。
 
-P4-EYE 的运行态 CDC PID 当前为 ``0x4003``。部分 S3 构建使用 PID ``0x1001`` 以选择 esptool 的 USB reset 序列；PID 看起来像 Serial/JTAG，并不让 TinyUSB OTG CDC 获得 JTAG 硬件能力。ROM 下载模式可能重新枚举为另一个节点，不能继续假定原句柄有效。
+根目录 ``idf.py`` 扩展识别 P4X EYE 运行态 CDC 的两种 PID（``0x4003`` 和 ``0x4023``）。部分 S3 固件使用与 USB-Serial-JTAG 相同的 PID ``0x1001``。扩展还会核对产品名，避免把这两个接口混淆。进入 ROM 后，系统可能复用串口号，也可能分配新的串口号。
 
 link = 后端 + 槽位 + generation
 -------------------------------
@@ -173,6 +173,8 @@ TCP 的三个时间预算
 
 三个槽位允许两个只读旁观者与一个控制者并存，详见 :doc:`preview-debug`。竞争接管失败的 TCP 连接在发送错误后关闭；正常释放后的同一 link 可以在规定窗口内重新接管。
 
+.. _usb-rom-handoff:
+
 DTR/RTS、RESET 与 ROM 下载
 --------------------------
 
@@ -180,7 +182,9 @@ DTR 变化不会取得或释放 EV-MUX 会话。已关闭主机串口句柄但 U
 
 CDC DTR/RTS 自动下载是另外一条 USB control 路径。它与 Python ``machine.bootloader()`` 共用 ``esp_vision_restart(download_mode)`` 底层函数；Python 请求可立即执行，USB control callback 只记录状态，延迟 timer 在回调外执行复位。P4 和 S31 设置/清除下载位时保留系统寄存器其他位；S3 还遵循其 ROM USB persistence/PHY 交接契约。S31 Korvo 和 Mosaico 启用这条 CDC 入口；Chatbot 保留实际连接的 USB Serial/JTAG，不启用未连接的 OTG 口。正式 2026.10.23 的 S31 固件尚无此支持，仍需要硬件方式进入 ROM。
 
-此固件修改提供 S31 从应用进入 ROM 的能力。烧录后正常返回应用还要求主机清除并验证 S31 的下载标志，例如 Device Core 0.7.0；旧版 Device Core 0.6.1 不包含此步骤。发布此固件前，应先发布匹配的 Core，并由 IDE 和官网采用。
+使用 :ref:`idf-usb-otg-flash` 时，``idf.py`` 在构建前记录运行态串口的 USB 位置和序列号，调用 esptool 时再次核对。若构建失败，扩展不会请求复位。进入 ROM 后，扩展按位置和序列号查找新端口，核对芯片型号和出厂 MAC，并在同一连接上执行 IDF 选定的烧录命令。
+
+采用默认硬复位配置时，写入校验成功后，扩展在 P4 和 S31 上清除下载标志位并读回确认，保留同一寄存器的其他位。复位后，扩展等待运行态 USB 设备重新枚举。若需确认实际运行的应用，请再检查固件版本。使用 Device Core 的客户端需要能清除并验证 S31 下载标志的版本，例如 0.7.0。0.6.1 缺少此步骤。
 
 .. seqdiag::
 
@@ -190,12 +194,13 @@ CDC DTR/RTS 自动下载是另外一条 USB control 路径。它与 Python ``mac
      Host -> Firmware [label = "EV-MUX: machine.bootloader()\nor USB DTR/RTS control"];
      Firmware -> Restart [label = "esp_vision_restart(true)"];
      Restart -> ROM [label = "masked boot flag + esp_restart"];
-     Host -> ROM [label = "reopen enumerated ROM interface"];
-     Host -> ROM [label = "ROM/stub flash protocol + readback"];
-     ROM -> Firmware [label = "clear download latch + reset"];
-     Host -> Firmware [label = "new hello/acquire + identity check"];
+     Host -> ROM [label = "match ROM port and verify chip + MAC"];
+     Host -> ROM [label = "write images and verify"];
+     Host -> ROM [label = "clear + verify P4/S31 download bit"];
+     ROM -> Firmware [label = "reset and boot"];
+     Firmware -> Host [label = "runtime USB enumerates"];
    }
 
 **图 8：进入下载模式、写镜像与恢复运行态是三个独立确认点。** EV-MUX 自身不传输 ROM 烧写命令；EV-MUX 端口消失也不能单独证明 ROM 已就绪或烧写已成功。
 
-P4-EYE OTG 从运行态进入 ROM 时，esptool v5 使用 ``--before usb-reset``；已经进入 ROM、或等待重新枚举后重试时使用 ``--before no-reset``。v4 工具对应拼写为 ``usb_reset`` / ``no_reset``。下载工具还要确认写入、完整读回校验、下载位清除回读与运行态设备身份，不能把一个 ``EIO`` 直接当作成功。
+直接调用 esptool 时，P4X EYE 从 OTG 运行态请求进入 ROM 可使用 v5 的 ``--before usb-reset``，连接已经枚举的 ROM 端口则使用 ``--before no-reset``。v4 对应拼写为 ``usb_reset`` 和 ``no_reset``。使用仓库根目录的 ``idf.py`` 自动下载时无需手动传入这些参数。USB 断开产生的 ``EIO`` 不能作为写入成功的依据。

@@ -12,14 +12,22 @@ generated MicroPython ESP32 port under build/micropython/.
 from __future__ import annotations
 
 import filecmp
+from functools import partial
+import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
+import time
 from typing import Any
 
 import click
+
+# CMake also invokes this file as ESPTOOL_WRAPPER, outside idf.py's sys.path.
+if __name__ == "__main__":
+    sys.path.insert(0, os.path.join(os.environ["IDF_PATH"], "tools"))
 
 from idf_py_actions.errors import FatalError
 
@@ -47,6 +55,190 @@ SUPPORTED_ACTIONS_HELP = (
     "build, app, flash, app-flash, monitor, menuconfig, clean, fullclean, reconfigure, size, "
     "erase-flash"
 )
+
+# Runtime product suffix, esptool chip name, possible ROM USB PIDs. S3 CDC
+# shares 0x1001 with hardware USB-Serial/JTAG, so PID alone is insufficient.
+OTG_BOARDS = {
+    "ESP32_P4X_EYE": ("ESP32-P4X-EYE", "ESP32-P4", (0x0012,)),
+    "ESP32_S31_KORVO": ("ESP32-S31-Korvo-1", "ESP32-S31", (0x0020,)),
+    "ESP32_S31_MOSAICO": ("ESP32-S31-MOSAICO", "ESP32-S31", (0x0020,)),
+    "ESP32_S3_EYE": ("ESP32-S3-EYE", "ESP32-S3", (0x0009, 0x1001)),
+    "AtomS3R-M12": ("AtomS3R-M12", "ESP32-S3", (0x0009, 0x1001)),
+}
+
+
+def usb_ports() -> list[Any]:
+    from serial.tools.list_ports import comports
+
+    return [port for port in comports() if port.vid == 0x303A]
+
+
+def usb_identity(port: Any) -> tuple[str, str]:
+    serial = re.sub("[:-]", "", port.serial_number or "").lower()
+    # Strip the configuration/interface suffix, which can change in ROM.
+    location = re.sub(r":(?:\d+|x)\.\d+$", "", port.location or "")
+    return serial, location
+
+
+def runtime_board(port: Any) -> str | None:
+    for board, (product, chip, _) in OTG_BOARDS.items():
+        pids = (0x1001,) if chip == "ESP32-S3" else (0x4003, 0x4023)
+        if port.pid in pids and (port.product or "").removesuffix(" ESP-Iris") == f"ESP-VISION {product}":
+            return board
+    return None
+
+
+def select_otg_runtime(board: str, path: str | None) -> Any:
+    # Only inspect descriptors. Never open ports during build or discovery.
+    matches = []
+    for port in usb_ports():
+        if path and os.path.realpath(path) != os.path.realpath(port.device):
+            continue
+        actual = runtime_board(port)
+        if actual == board:
+            matches.append(port)
+        elif path and actual:
+            raise FatalError(f"{path} is running {actual}, not the selected {board}")
+    if len(matches) > 1:
+        raise FatalError("Multiple ESP-VISION USB-OTG devices match. Select one with -p PORT.")
+    if not matches:
+        return None
+    serial, location = usb_identity(matches[0])
+    if not re.fullmatch("[0-9a-f]{12}", serial) or not location:
+        raise FatalError("Cannot identify the USB-OTG device. Enter ROM manually and specify its port with -p.")
+    return matches[0]
+
+
+def wait_otg_port(runtime: Any, board: str, *, rom: bool) -> Any:
+    state = "ROM download" if rom else "ESP-VISION runtime after flashing"
+    start = time.monotonic()
+    # Fail promptly when old firmware ignores DTR/RTS. Once the port
+    # disappears, a busy hub can take much longer to enumerate it again.
+    timeout = 10
+    announced = False
+    while (elapsed := time.monotonic() - start) < timeout:
+        matches = [port for port in usb_ports() if usb_identity(port) == usb_identity(runtime)]
+        if len(matches) > 1:
+            raise FatalError("Ambiguous USB-OTG re-enumeration for the selected board")
+        if matches:
+            port = matches[0]
+            if rom:
+                ready = port.pid in OTG_BOARDS[board][2] and not runtime_board(port)
+            else:
+                ready = runtime_board(port) == board
+            # Linux exposes the tty in sysfs before udev applies permissions.
+            # Opening it to probe readiness would also toggle DTR/RTS.
+            if ready and (os.name != "posix" or os.access(port.device, os.R_OK | os.W_OK)):
+                return port
+        if not matches or ready:
+            timeout = 120
+        if elapsed >= 10 and not announced:
+            print(f"[ESP-VISION] Waiting for {state} at USB location {usb_identity(runtime)[1]}", flush=True)
+            announced = True
+        time.sleep(0.1)
+    raise FatalError(f"Timed out waiting for {state} on the same USB device as {runtime.device}. "
+                     "Check BOOT/RESET and select the current port with -p.")
+
+
+def prepare_otg_rom(runtime: Any, board: str) -> Any:
+    from esptool.reset import USBJTAGSerialReset
+    import serial
+
+    print(f"[ESP-VISION] Requesting USB-OTG ROM download on {runtime.device}", flush=True)
+    try:
+        with serial.Serial(runtime.device, 115200, timeout=1, exclusive=True) as port:
+            # Send the official sequence once. Never reopen a detached tty by name.
+            USBJTAGSerialReset(port).reset()
+    except OSError as exc:
+        raise FatalError(f"USB-OTG reset failed on {runtime.device}: {exc}") from exc
+
+    return wait_otg_port(runtime, board, rom=True)
+
+
+OTG_PORT = "esp-vision-otg://selected"
+
+
+def flash_otg(callback: Any, runtime: Any, action: str, ctx: Any, args: Any, **options: Any) -> None:
+    # IDF 5.5 can build inside the flash target. Pass the selected identity
+    # through to esptool, leaving the device running until Ninja is done.
+    # A stale configuration without our wrapper cannot open a real serial port.
+    original_port = args.port
+    args.port = OTG_PORT
+    os.environ["ESP_VISION_OTG_RUNTIME"] = json.dumps([args.board, runtime.device, *usb_identity(runtime)])
+    try:
+        callback(action, ctx, args, **options)
+    finally:
+        os.environ.pop("ESP_VISION_OTG_RUNTIME", None)
+        args.port = original_port
+
+    with open(os.path.join(args.build_dir, "flasher_args.json"), encoding="utf-8") as file:
+        after = json.load(file)["extra_esptool_args"]["after"]
+    if after.replace("_", "-") == "hard-reset":
+        args.port = wait_otg_port(runtime, args.board, rom=False).device
+        print(f"[ESP-VISION] USB-OTG runtime returned on {args.port}")
+
+
+def program_otg(argv: list[str], board: str, device: str, mac: str, location: str) -> None:
+    import esptool
+
+    chip = OTG_BOARDS[board][1]
+    if argv[argv.index("--chip") + 1] != chip.lower().replace("-", ""):
+        raise FatalError("Build target does not match the selected USB-OTG board")
+    if any(arg.replace("_", "-") == "--before=no-reset" for arg in argv):
+        raise FatalError("Reset disabled in sdkconfig. Enter ROM manually and select its port with -p.")
+    runtime = select_otg_runtime(board, device)
+    if not runtime or usb_identity(runtime) != (mac, location):
+        raise FatalError("Selected USB-OTG device changed during the build")
+    rom = prepare_otg_rom(runtime, board)
+
+    legacy = esptool.__version__.startswith("4.")
+    mode = "no_reset" if legacy else "no-reset"
+    argv[argv.index(OTG_PORT)] = rom.device
+    argv = ["--before=" + mode if arg.startswith("--before=") else arg for arg in argv]
+    reset = "--after=hard_reset" if legacy else "--after=hard-reset"
+    reboot = reset in argv
+    if reboot:
+        argv[argv.index(reset)] = "--after=no_reset_stub" if legacy else "--after=no-reset-stub"
+
+    # Use one connection for identification, IDF's write and verification,
+    # and the final reset. Never reopen a detached tty by name.
+    with esptool.detect_chip(rom.device, connect_mode=mode, connect_attempts=3) as loader:
+        if loader.CHIP_NAME != chip or bytes(loader.read_mac()).hex() != mac:
+            raise FatalError("USB-OTG ROM chip or factory MAC does not match the selected device")
+        print(f"[ESP-VISION] Verified {chip} ROM on {rom.device}", flush=True)
+        esptool.main(argv, esp=loader)
+        if not reboot:
+            return
+        # LP_SYSTEM_REG_FORCE_DOWNLOAD_BOOT survives watchdog reset. Leave
+        # it set until the write is verified, then preserve all unrelated bits.
+        if chip in ("ESP32-P4", "ESP32-S31"):
+            address = 0x50110008 if chip == "ESP32-P4" else 0x20700008
+            before = loader.read_reg(address)
+            if before & 4:
+                loader.write_reg(address, 0, 4)
+            if loader.read_reg(address) != (before & ~4):
+                raise FatalError("USB-OTG normal boot latch verification failed")
+        try:
+            loader.hard_reset()
+        except OSError as exc:
+            # USB can detach during reset. The parent still requires the
+            # selected runtime to re-enumerate before reporting success.
+            print(f"[ESP-VISION] USB disconnected during reset ({exc}), waiting for runtime")
+
+
+def esptool_wrapper(tool: str, *args: str) -> None:
+    if OTG_PORT not in args:
+        # IDF 5 passes a script path, IDF 6 a module. Forward other calls
+        # unchanged, including elf2image and direct UART/USB-Serial-JTAG.
+        command = [tool] if tool.endswith(".py") else ["-m", tool]
+        os.execv(sys.executable, [sys.executable, *command, *args])
+
+    import esptool
+
+    try:
+        program_otg(list(args), *json.loads(os.environ["ESP_VISION_OTG_RUNTIME"]))
+    except (OSError, FatalError, esptool.FatalError) as exc:
+        raise SystemExit(f"USB-OTG programming failed: {exc}") from exc
 
 
 def action_extensions(base_actions: dict[str, Any], project_path: str = os.getcwd()) -> dict[str, Any]:
@@ -400,6 +592,22 @@ def action_extensions(base_actions: dict[str, Any], project_path: str = os.getcw
         configure_idf_args(args, board, overlay_name)
         select_flash_action(ctx, args, tasks)
 
+        wrapper = ""
+        if not args.dry_run and task_names & {"flash", "app-flash"}:
+            runtime = select_otg_runtime(board, args.port)
+            if runtime:
+                if (runtime.product or "").endswith(" ESP-Iris") and not irisfw_enabled(args):
+                    raise FatalError("Iris runtime requires a separate -B directory and -D ESP_VISION_ENABLE_IRISFW=ON")
+                wrapper = os.path.join(root, "idf_ext.py")
+                if os.environ.get("ESPTOOL_WRAPPER") not in (None, "", wrapper):
+                    raise FatalError("A custom ESPTOOL_WRAPPER is active. Select a ROM port manually with -p.")
+                for task in tasks:
+                    if task.name in {"flash", "app-flash"}:
+                        task.callback = partial(flash_otg, task.callback, runtime)
+        # IDF compiles ESPTOOL_WRAPPER into its flash targets at configure
+        # time. Switching from an existing UART build must invalidate that cache.
+        set_define(args, "ESP_VISION_OTG_WRAPPER", wrapper)
+
         if should_prepare(tasks, args.dry_run):
             selected = prepare_micropython_tree(board)
             print(
@@ -425,3 +633,7 @@ def action_extensions(base_actions: dict[str, Any], project_path: str = os.getcw
         "global_action_callbacks": [esp_vision_global_callback],
         "actions": {},
     }
+
+
+if __name__ == "__main__":
+    esptool_wrapper(*sys.argv[1:])

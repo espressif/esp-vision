@@ -28,7 +28,7 @@ Physical interfaces and functions
      - Camera/video function on supported builds.
      - Controlled by ``MICROPY_HW_USB_UVC`` and the existing descriptors/stream. Enumeration does not establish camera initialization or frame delivery.
 
-Select the physical connector using the board schematic. Enumerate descriptors, select an explicit port and confirm board/firmware identity. P4 boards may expose USJ and OTG simultaneously; COM/ttyACM numbers can change after reset or ROM entry. Download-mode handoff is described in :doc:`interfaces`.
+Select the physical connector using the board schematic. Enumerate descriptors, select an explicit port and confirm board/firmware identity. P4 boards may expose USJ and OTG simultaneously; COM/ttyACM numbers can change after reset or ROM entry. See :ref:`idf-usb-otg-flash` for ``idf.py`` commands and :ref:`usb-rom-handoff` for the transition to ROM.
 
 Configuration locations
 -----------------------

@@ -6,6 +6,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Added
 
+- Let root `idf.py flash` and `app-flash` enter ROM automatically from ESP-VISION USB-OTG CDC, verify the re-enumerated board and reconnect the following monitor without a separate Device CLI installation.
+
 - Select Flash or SD as the persistent primary storage with `storage.set_primary()`. The selected volume provides the default root, startup scripts and unprefixed native uploads. An unavailable primary leaves REPL and storage diagnostics available.
 
 - Expose the native Libs workspace bound for rectangle, circle and ellipse masks and use it in the Python image bindings.
