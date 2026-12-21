@@ -19,13 +19,14 @@ class FirmwareLibsConfigTests(unittest.TestCase):
         from targets import BOARD_ROOT, LIBS_DEFAULTS, enabled_libs_defaults
 
         barcode = 'CONFIG_ESP_VISION_LIBS_BARCODE'
-        expected = {'ESP32_P4X_EYE', 'ESP32_P4X_FUNCTION_EV_BOARD'}
+        expected = {'EQUES_EQ5M', 'ESP32_P4X_EYE', 'ESP32_P4X_FUNCTION_EV_BOARD'}
         supported = {
             path.parent.name for path in BOARD_ROOT.glob('*/boardconfig.h')
             if barcode in enabled_libs_defaults(path.parent.name)
         }
         self.assertEqual(supported, expected)
         presets = {
+            'EQUES_EQ5M': 'sdkconfig.eques_eq5m',
             'ESP32_P4X_EYE': 'sdkconfig.p4x_eye',
             'ESP32_P4X_FUNCTION_EV_BOARD': 'sdkconfig.p4x_function_ev_board',
         }

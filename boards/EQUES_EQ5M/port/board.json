@@ -1,0 +1,14 @@
+{
+    "deploy": [
+        "../deploy.md"
+    ],
+    "docs": "",
+    "features": [
+        "ISP",
+        "MIPI_CSI",
+        "SC2337P"
+    ],
+    "mcu": "esp32p4x",
+    "product": "EQUES-EQ5M",
+    "vendor": "EQUES"
+}

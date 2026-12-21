@@ -98,7 +98,7 @@ def _read_board_targets():
     boards = {target: [] for target in TARGETS}
     for path in sorted(MP_BOARD_ROOT.glob('*/port/mpconfigboard.cmake')):
         board_name = path.parent.parent.name
-        if board_name == 'TEMPLATE':
+        if board_name in ('TEMPLATE', 'EQUES_EQ5M'):  # Template and unpublished boards
             continue
         text = path.read_text(encoding='utf-8')
         match = re.search(r'set\(IDF_TARGET\s+([A-Za-z0-9_]+)\)', text)
