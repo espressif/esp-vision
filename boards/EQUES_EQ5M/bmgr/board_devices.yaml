@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+# SPDX-License-Identifier: Apache-2.0
+
+version: 1.0.0
+devices:
+  - name: camera
+    type: camera
+    sub_type: csi
+    version: default
+    init_skip: true
+    config:
+      csi_config:
+        reset_io: 19
+        pwdn_io: -1
+        dont_init_ldo: false
+        xclk_config:
+          xclk_pin: 21
+          xclk_freq_hz: 24000000
+    peripherals:
+      - name: i2c_camera
+        frequency: 100000

@@ -20,9 +20,9 @@
 
 上传器必须将 ``config.toml``、``releases/`` 和 ``firmware/`` 保留在 ``https://dl.espressif.com/AE/esp-vision/`` 根目录，两种二进制文件则放入 ``bin/``。Core 根据根配置 URL 查找元数据；即使生成成功，误放到 ``bin/firmware/`` 也会导致 HTTP 404。上传器仅接受清单声明的发布对象和可选 MCP 文件，拒绝无关产物。
 
-按八个发布板型计算，默认布局有 16 个 BIN、8 个逐板 JSON、1 个不可变清单和 1 个根配置，共 26 个对象；加上可选的版本化 MCP 包及 ``bin/mcp/latest.json`` 兼容 alias 为 28 个。单 BIN 模式去掉 8 个应用 BIN 和 8 个逐板 JSON，剩下 8 个 BIN 加清单/config，共 10 个对象（含 MCP 为 12 个）。源码配置仍只生成一份 TOML；服务端以根 config 内一个权威可变固件入口引用每版不可变清单。MCP latest alias 是独立的兼容便利入口。
+默认布局为每个发布板型提供完整 BIN、应用 BIN 和元数据 JSON，另有全版本共用的根配置和本版不可变清单。九个板型共 29 个对象，加上可选的版本化 MCP 包及兼容别名 ``bin/mcp/latest.json`` 后共 31 个。单 BIN 模式下，每个板型只保留一个完整 BIN，加上清单与根配置共 11 个对象（含 MCP 为 13 个）。
 
-生成后，``tools/ci/launchpad/validate_release.py <tag>`` 检查每个发布板型，包括未在官网展示的板型。缺少应用升级或完整安装元数据、板型/版本/构建身份不匹配、URL 错误、二进制损坏、引导程序/应用/分区表散列错误、芯片修订范围交集错误或分区越界都会被拒绝。仅要求本次发布具有元数据，发布列表中的历史版本无需补齐。检查失败时发布任务停止，不会将不完整的包交给上传器。
+生成后，``tools/ci/launchpad/validate_release.py <tag>`` 检查每个发布板型，包括未在官网硬件卡片中展示的板型。缺少应用升级或完整安装元数据、板型/版本/构建身份不匹配、URL 错误、二进制损坏、引导程序/应用/分区表散列错误、芯片修订范围交集错误或分区越界都会被拒绝。仅要求本次发布具有元数据，发布列表中的历史版本无需补齐。检查失败时发布任务停止，不会将不完整的包交给上传器。
 
 不可变清单与当前入口
 --------------------
@@ -41,7 +41,7 @@
 可选单 BIN 布局
 ---------------
 
-默认仍为 ``ESP_VISION_PUBLICATION_LAYOUT=legacy``。只有支持 manifest 和切片的 Core 版本及官网消费者已部署后，才显式启用 ``single-bin``。它只输出八个完整 BIN 和中央清单，不生成应用 BIN 或逐板 JSON。应用的 ``image.source`` 包含完整容器的 ``url``、``bytes``、``sha256`` 及应用在容器内的字节 ``offset``。``image.url`` 等于容器 URL，而 ``image.bytes`` 和 ``image.sha256`` 仍描述应用。source 必须与 ``install`` 的完整容器一致，切片偏移等于应用烧写地址。Core 先验证完整容器和应用切片，再仅烧写应用；完整安装继续执行独立的布局与安全校验。
+默认仍为 ``ESP_VISION_PUBLICATION_LAYOUT=legacy``。只有支持 manifest 和切片的 Core 版本及官网消费者已部署后，才显式启用 ``single-bin``。它为每个板型输出一个完整 BIN，另生成一份中央清单，不生成应用 BIN 或逐板 JSON。应用的 ``image.source`` 包含完整容器的 ``url``、``bytes``、``sha256`` 及应用在容器内的字节 ``offset``。``image.url`` 等于容器 URL，而 ``image.bytes`` 和 ``image.sha256`` 仍描述应用。source 必须与 ``install`` 的完整容器一致，切片偏移等于应用烧写地址。Core 先验证完整容器和应用切片，再仅烧写应用；完整安装继续执行独立的布局与安全校验。
 
 MCP 与发布资格
 --------------

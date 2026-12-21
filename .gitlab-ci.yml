@@ -247,6 +247,7 @@ firmware:
           - ESP32_P4X_EYE
           - ESP32_P4X_FUNCTION_EV_BOARD
           - ESP32_P4X_VISION
+          - EQUES_EQ5M
           - ESP32_S3_EYE
           - AtomS3R-M12
           - TEMPLATE

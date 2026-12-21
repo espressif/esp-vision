@@ -148,6 +148,8 @@ pack_launchpad:
       artifacts: true
     - job: "firmware: [v5.5.6, ESP32_P4X_VISION]"
       artifacts: true
+    - job: "firmware: [v5.5.6, EQUES_EQ5M]"
+      artifacts: true
     - job: "firmware: [v5.5.6, ESP32_S3_EYE]"
       artifacts: true
     - job: "firmware: [v5.5.6, AtomS3R-M12]"

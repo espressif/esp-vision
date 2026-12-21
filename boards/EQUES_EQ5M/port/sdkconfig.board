@@ -1,0 +1,7 @@
+# ESP-VISION EQUES-EQ5M board-local defaults.
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="boards/EQUES_EQ5M/partitions-16MiB-esp-vision.csv"
+
+# Leave room for camera/ISP/codec VFS drivers alongside storage and consoles.
+CONFIG_VFS_MAX_COUNT=16

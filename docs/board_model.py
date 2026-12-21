@@ -48,6 +48,7 @@ BOARD_IMAGES = {
         'docs/_static/get-started/ESP32-S3-EYE-isometric.png'
     ),
     'ESP32_P4X_VISION': '../../_static/boards/ESP32_P4X_VISION/ESP32-P4X-VISION.png',
+    'EQUES_EQ5M': '../../_static/boards/EQUES_EQ5M/EQUES-EQ5M.jpg',
     'AtomS3R-M12': '../../_static/boards/AtomS3R-M12/AtomS3R-M12.png',
     'ESP32_S31_CHATBOT': '../../_static/ESP-VISION_logo.svg',
     'ESP32_S31_MOSAICO': (
@@ -101,17 +102,13 @@ VISION_GROUPS = {
 }
 
 
-def _python_image_options(board_config):
-    pattern = (r'^[ \t]*#define[ \t]+(ESP_VISION_PY_(?:IMAGEIO|IMAGE_FILE_IO|LINE_SEGMENTS))'
+def _enabled_options(default_config, board_config):
+    """Apply explicit board 0/1 settings over the shared feature defaults."""
+    pattern = (r'^[ \t]*#define[ \t]+([A-Za-z0-9_]+)'
                r'[ \t]+\(?([01])\)?[ \t]*(?://|/\*|$)')
-    defaults = dict(re.findall(pattern, PY_IMAGE_CONFIG.read_text(encoding='utf-8'), re.MULTILINE))
+    defaults = dict(re.findall(pattern, default_config.read_text(encoding='utf-8'), re.MULTILINE))
     defaults.update(re.findall(pattern, board_config.read_text(encoding='utf-8'), re.MULTILINE))
     return {name for name, value in defaults.items() if value == '1'}
-
-
-def _defined_macros(path):
-    text = path.read_text(encoding='utf-8')
-    return set(re.findall(r'^\s*#define\s+([A-Za-z0-9_]+)\b', text, re.MULTILINE))
 
 
 def _website_image(image):
@@ -128,10 +125,9 @@ def board_info(board, target):
     metadata = json.loads(
         (MP_BOARD_ROOT / board / 'port' / 'board.json').read_text(encoding='utf-8')
     )
-    port_macros = _defined_macros(MP_CONFIG_PORT)
-    port_macros.update(_defined_macros(MP_BOARD_ROOT / board / 'port' / 'mpconfigboard.h'))
+    port_macros = _enabled_options(MP_CONFIG_PORT, MP_BOARD_ROOT / board / 'port' / 'mpconfigboard.h')
     libs_defaults = enabled_libs_defaults(board)
-    image_options = _python_image_options(BOARD_ROOT / board / 'boardconfig.h')
+    image_options = _enabled_options(PY_IMAGE_CONFIG, BOARD_ROOT / board / 'boardconfig.h')
     modules = TARGET_CAPABILITIES[target]['modules']
     if any(re.search(r'#define\s+' + name + r'\s+\(?0\)?\s*(?://.*)?$',
                      (MP_BOARD_ROOT / board / 'port' / 'mpconfigboard.h').read_text(),

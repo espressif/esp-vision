@@ -35,13 +35,19 @@ class KnowledgeFeedbackTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(symbols[name]['targets'], ['esp32p4'])
         self.assertIn('esp32s31', symbols['Image.find_qrcodes']['targets'])
-        expected_boards = {'ESP32_P4X_EYE', 'ESP32_P4X_FUNCTION_EV_BOARD'}
+        expected_boards = {'EQUES_EQ5M', 'ESP32_P4X_EYE', 'ESP32_P4X_FUNCTION_EV_BOARD'}
         p4 = next(cap for cap in gen_mcp.build_capabilities() if cap['target'] == 'esp32p4')
         self.assertEqual(set(p4['features']['barcodeBoards']), expected_boards)
         for _, name, info in board_model.iter_boards():
             with self.subTest(board=name):
                 self.assertNotIn('barcode', info['modules'])
                 self.assertEqual('barcode' in info['vision_features'], name in expected_boards)
+
+    def test_board_wlan_overrides_port_default(self):
+        for board, enabled in (('EQUES_EQ5M', False), ('ESP32_P4X_VISION', False), ('ESP32_P4X_EYE', True)):
+            with self.subTest(board=board):
+                info = board_model.board_info(board, 'esp32p4')
+                self.assertEqual('WLAN' in info['port_features'], enabled)
 
     def test_explicit_empty_target_scope_excludes_barcode_symbols(self):
         self.assertEqual(gen_api._wrap_only(['content'], ()), [])

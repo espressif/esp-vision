@@ -251,6 +251,20 @@ class LaunchpadSdkTagIsolationTests(unittest.TestCase):
 
 @unittest.skipIf(yaml is None, "PyYAML required")
 class FirmwarePublicationGateTests(unittest.TestCase):
+    def test_eques_eq5m_publishes_firmware_and_website_card(self):
+        board = "EQUES_EQ5M"
+        catalog = yaml.safe_load((ROOT / "tools/ci/launchpad/boards.yml").read_text())["boards"]
+        self.assertEqual(catalog[board]["target"], "esp32p4")
+        self.assertFalse(catalog[board].get("optional", False))
+        self.assertTrue(catalog[board].get("show_in_board_gallery", True))
+        _, pipeline = yaml.safe_load_all((ROOT / ".gitlab-ci.yml").read_text())
+        matrix = pipeline["firmware"]["parallel"]["matrix"]
+        images = [image for row in matrix if board in row["BOARD"] for image in row["IDF_IMAGE"]]
+        self.assertEqual(images, ["v5.5.6"])
+        deploy = yaml.safe_load((ROOT / ".gitlab/ci/deploy.yml").read_text())
+        self.assertIn({"job": f"firmware: [{images[0]}, {board}]", "artifacts": True},
+                      deploy["pack_launchpad"]["needs"])
+
     def test_hil_loads_native_serial_dependencies_before_flashing(self):
         hil = yaml.safe_load((ROOT / '.gitlab/ci/target_test.yml').read_text())
         setup = hil['.target_test_base']['before_script']

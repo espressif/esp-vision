@@ -6,6 +6,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Added
 
+- Add firmware, online flashing and a board gallery entry for EQUES-EQ5M (`EQUES_EQ5M`), the ESP32-P4X camera module for the ESP-Vision AI Camera at CES 2027.
+
 - Let root `idf.py flash` and `app-flash` enter ROM automatically from ESP-VISION USB-OTG CDC, verify the re-enumerated board and reconnect the following monitor without a separate Device CLI installation.
 
 - Select Flash or SD as the persistent primary storage with `storage.set_primary()`. The selected volume provides the default root, startup scripts and unprefixed native uploads. An unavailable primary leaves REPL and storage diagnostics available.

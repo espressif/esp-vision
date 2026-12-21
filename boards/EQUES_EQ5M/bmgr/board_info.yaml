@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+# SPDX-License-Identifier: Apache-2.0
+
+board: eques_eq5m
+chip: esp32p4
+version: 1.0.0
+description: "EQUES-EQ5M, the ESP32-P4X camera module for the ESP-Vision AI Camera at CES 2027"
+manufacturer: "EQUES"
