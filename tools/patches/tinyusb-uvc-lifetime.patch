@@ -561,7 +561,7 @@
  void usbd_driver_print_control_complete_name(usbd_control_xfer_cb_t callback);
 --- a/src/portable/synopsys/dwc2/dcd_dwc2.c
 +++ b/src/portable/synopsys/dwc2/dcd_dwc2.c
-@@ -58,6 +58,29 @@
+@@ -58,6 +58,32 @@
  static xfer_ctl_t xfer_status[DWC2_EP_MAX][2];
  #define XFER_CTL_BASE(_ep, _dir) (&xfer_status[_ep][_dir])
 
@@ -587,11 +587,14 @@
 +} ep_quiesce_t;
 +
 +static ep_quiesce_t ep_quiesce[DWC2_EP_MAX];
++#if CFG_TUD_VIDEO && CFG_TUD_DWC2_SLAVE_ENABLE && CONFIG_IDF_TARGET_ESP32P4
++#include "esp_vision_uvc_fifo.h"
++#endif
 +
  typedef struct {
    // EP0 transfers are limited to 1 packet - larger sizes has to be split
    uint16_t ep0_pending[2];  // Index determines direction as tusb_dir_t type
-@@ -278,9 +301,10 @@
+@@ -278,9 +304,10 @@
    dwc2_dep_t* dep = &dwc2->ep[dir == TUSB_DIR_IN ? 0 : 1][epnum];
    dep->ctl = depctl.value;
    dwc2->daintmsk |= TU_BIT(epnum + DAINT_SHIFT(dir));
@@ -605,7 +608,7 @@
    (void) rhport;
 
    dwc2_regs_t* dwc2 = DWC2_REG(rhport);
-@@ -303,8 +327,11 @@
+@@ -303,8 +330,11 @@
        dep->diepint = DIEPINT_EPDISD;
      }
 
@@ -618,7 +621,18 @@
    } else {
      // Only disable currently enabled non-control endpoint
      if ((epnum == 0) || !(dep->doepctl & DOEPCTL_EPENA)) {
-@@ -556,6 +583,13 @@
+@@ -386,6 +416,10 @@
+     // Enable tx fifo empty interrupt only if there is data. Note must after depctl enable
+     if (dir == TUSB_DIR_IN && total_bytes != 0) {
++#if CFG_TUD_VIDEO && CFG_TUD_DWC2_SLAVE_ENABLE && CONFIG_IDF_TARGET_ESP32P4
++      if (depctl.type == DEPCTL_EPTYPE_ISOCHRONOUS && (dwc2->dsts & DSTS_ENUMSPD_Msk) == DSTS_ENUMSPD_HS &&
++          esp_vision_uvc_prime_fifo(dwc2, epnum, xfer, total_bytes)) return;
++#endif
+       dwc2->diepempmsk |= (1 << epnum);
+     }
+   }
+ }
+@@ -556,6 +590,13 @@
    dwc2->daintmsk = (1 << DAINTMSK_OEPM_Pos) | (1 << DAINTMSK_IEPM_Pos);
 
    for (uint8_t n = 1; n < ep_count; n++) {
@@ -632,7 +646,7 @@
      for (uint8_t d = 0; d < 2; d++) {
        dwc2_dep_t* dep = &dwc2->ep[d][n];
        if (dep->ctl & EPCTL_EPENA) {
-@@ -577,9 +611,186 @@
+@@ -577,9 +618,186 @@
    return true;
  }
 
@@ -821,7 +835,7 @@
    edpt_activate(rhport, p_endpoint_desc);
    return true;
  }
-@@ -651,7 +862,7 @@
+@@ -651,7 +869,7 @@
 
  void dcd_edpt_stall(uint8_t rhport, uint8_t ep_addr) {
    dwc2_regs_t* dwc2 = DWC2_REG(rhport);
@@ -830,7 +844,7 @@
    if((tu_edpt_number(ep_addr) == 0) && dma_device_enabled(dwc2)) {
      dma_setup_prepare(rhport);
    }
-@@ -679,6 +890,16 @@
+@@ -679,6 +897,16 @@
    const uint8_t ep_count =  dwc2_ep_count(dwc2);
 
    tu_memclr(xfer_status, sizeof(xfer_status));
@@ -847,7 +861,7 @@
 
    _dcd_data.sof_en = false;
    _dcd_data.allocated_epin_count = 0;
-@@ -854,7 +1075,7 @@
+@@ -854,7 +1082,7 @@
      // Cleanup previous pending EP0 IN transfer if any
      dwc2_dep_t* epin0 = &DWC2_REG(rhport)->epin[0];
      if (epin0->diepctl & DIEPCTL_EPENA) {
@@ -856,7 +870,7 @@
      }
      dcd_event_setup_received(rhport, _dcd_usbbuf.setup_packet, true);
      return;
-@@ -886,7 +1107,9 @@
+@@ -886,7 +1114,9 @@
    if (diepint_bm.xfer_complete) {
      if ((epnum == 0) && _dcd_data.ep0_pending[TUSB_DIR_IN]) {
        // EP0 can only handle one packet. Schedule another packet to be transmitted.
@@ -866,7 +880,7 @@
      } else {
        dcd_event_xfer_complete(rhport, epnum | TUSB_DIR_IN_MASK, xfer->total_len, XFER_RESULT_SUCCESS, true);
      }
-@@ -895,7 +1118,17 @@
+@@ -895,7 +1125,17 @@
    // TX FIFO empty bit is read-only. It will only be cleared by hardware when written bytes is more than
    // - 64 bytes or
    // - Half/Empty of TX FIFO size (configured by GAHBCFG.TXFELVL)
@@ -885,7 +899,7 @@
      dwc2_ep_tsize_t tsiz = {.value = epin->tsiz};
      const uint16_t remain_packets = tsiz.packet_count;
 
-@@ -923,8 +1156,9 @@
+@@ -923,8 +1163,9 @@
      // Turn off TXFE if all bytes are written.
      tsiz.value = epin->tsiz;
      if (tsiz.xfer_size == 0) {
@@ -897,7 +911,7 @@
    }
  }
  #endif
-@@ -937,7 +1171,7 @@
+@@ -937,7 +1178,7 @@
      // Cleanup previous pending EP0 IN transfer if any
      dwc2_dep_t* epin0 = &DWC2_REG(rhport)->epin[0];
      if (epin0->diepctl & DIEPCTL_EPENA) {
@@ -906,7 +920,7 @@
      }
      dma_setup_prepare(rhport);
      dcd_dcache_invalidate(_dcd_usbbuf.setup_packet, 8);
-@@ -1002,17 +1236,25 @@
+@@ -1002,17 +1243,25 @@
    // DAINT for a given EP clears when DEPINTx is cleared.
    // EPINT will be cleared when DAINT bits are cleared.
    for (uint8_t epnum = 0; epnum < ep_count; epnum++) {
@@ -941,7 +955,7 @@
        if (is_dma) {
          #if CFG_TUD_DWC2_DMA_ENABLE
          if (dir == TUSB_DIR_IN) {
-@@ -1030,6 +1272,12 @@
+@@ -1030,6 +1279,12 @@
          }
          #endif
        }
@@ -954,7 +968,7 @@
      }
    }
  }
-@@ -1042,6 +1290,7 @@
+@@ -1042,6 +1297,7 @@
    // Loop over all IN endpoints
    const uint8_t ep_count = dwc2_ep_count(dwc2);
    for (uint8_t epnum = 0; epnum < ep_count; epnum++) {
@@ -962,7 +976,7 @@
      dwc2_dep_t   *epin   = &dwc2->epin[epnum];
      dwc2_depctl_t depctl = {.value = epin->diepctl};
      // Read DSTS and DIEPCTLn for all isochronous endpoints. If the current EP is enabled and the read value of
-@@ -1064,7 +1313,7 @@
+@@ -1064,7 +1320,7 @@
          epin->diepctl = depctl.value;
        } else {
          // too many retries, give up
@@ -971,7 +985,7 @@
          dcd_event_xfer_complete(rhport, epnum | TUSB_DIR_IN_MASK, 0, XFER_RESULT_FAILED, true);
        }
      }
-@@ -1172,7 +1421,9 @@
+@@ -1172,7 +1428,9 @@
    // Incomplete isochronous IN transfer interrupt handling.
    if (gintsts & GINTSTS_IISOIXFR) {
      dwc2->gintsts = GINTSTS_IISOIXFR;

@@ -14,6 +14,12 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class TinyUsbVideoTests(unittest.TestCase):
     def test_transfer_completion_and_error_boundaries(self):
+        self.compile_and_run('tinyusb_video_transfer_host_test.c')
+
+    def test_uvc_fifo_prime_and_fallback(self):
+        self.compile_and_run('uvc_fifo_host_test.c')
+
+    def compile_and_run(self, source):
         compiler = shutil.which('cc')
         if not compiler:
             self.skipTest('native C compiler unavailable')
@@ -22,7 +28,7 @@ class TinyUsbVideoTests(unittest.TestCase):
             subprocess.run(
                 [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror',
                  f'-I{ROOT / "overlay/micropython/shared/tinyusb"}',
-                 str(Path(__file__).with_name('tinyusb_video_transfer_host_test.c')),
+                 str(Path(__file__).with_name(source)),
                  '-o', str(executable)],
                 check=True)
             subprocess.run([str(executable)], check=True)

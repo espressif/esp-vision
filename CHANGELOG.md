@@ -88,6 +88,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Report unmounted USB MSC slots as not ready for load and eject while preserving writer state. Report disk capacity only for ready media, preserve active board-side storage leases during host requests, and scope EV-MUX session invalidation to leases.
 
+- Fill the ESP32-P4 high-speed UVC transmit FIFO during endpoint scheduling when a complete packet fits, avoiding a second interrupt before the next microframe.
+
 - Release the ESP32-S3 camera GDMA route on shutdown so the camera can reopen on a different DMA channel after LCD use.
 
 - Start control before probing SD or starting the optional UVC worker. Keep USB control running if the media worker fails.
