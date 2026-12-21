@@ -96,7 +96,7 @@ P4-EYE can expose USJ and OTG CDC simultaneously. Both may appear as ``ttyACM``,
 
 USJ and TinyUSB CDC use different peripherals/drivers. A hello response returns only to its actual ingress link, without duplication to the default interface. If one interface owns the session, the other can discover the device but acquisition returns busy.
 
-The current P4-EYE runtime CDC PID is ``0x4003``. Some S3 builds use ``0x1001`` to select the esptool USB reset sequence; that Serial/JTAG-like PID does not give TinyUSB OTG CDC JTAG hardware capabilities. ROM mode may enumerate a different node, invalidating the original handle.
+The repository's ``idf.py`` extension recognizes P4X EYE runtime CDC PIDs ``0x4003`` and ``0x4023``. Some S3 builds share PID ``0x1001`` with USB-Serial-JTAG. The extension also checks the product name to distinguish the interfaces. When ROM enumerates, the host may reuse the serial port number or assign a new one.
 
 Link = backend + slot + generation
 ----------------------------------
@@ -173,6 +173,8 @@ Three distinct TCP time budgets
 
 Three slots support two read-only preview observers alongside one controller; see :doc:`preview-debug`. A TCP contender closes after its acquisition error is sent. The same link can reacquire within the allowed window after normal release.
 
+.. _usb-rom-handoff:
+
 DTR/RTS, RESET and ROM download
 -------------------------------
 
@@ -180,7 +182,9 @@ DTR changes do not acquire or release EV-MUX sessions. Closing a host serial han
 
 CDC DTR/RTS automatic download is a separate USB control path. It shares ``esp_vision_restart(download_mode)`` with Python ``machine.bootloader()``. Python can request an immediate restart; USB control callbacks record state and a deferred timer restarts outside the callback. P4 and S31 preserve other system-register bits when setting/clearing download bits; S3 follows its ROM USB persistence/PHY handoff contract. S31 Korvo and Mosaico enable this CDC entry, while Chatbot retains its connected USB Serial/JTAG interface and does not enable its unconnected OTG port. Formal 2026.10.23 S31 firmware predates this support and requires hardware ROM entry.
 
-The firmware change provides S31 runtime-to-ROM entry. Returning to the application after programming also requires a host that clears and verifies the S31 download latch, such as Device Core 0.7.0; older Device Core 0.6.1 does not provide that step. Publish and adopt the matching Core in IDE/website clients before releasing this firmware.
+For :ref:`idf-usb-otg-flash`, ``idf.py`` records the USB location and serial number of the runtime port before the build and checks them again when invoking esptool. A failed build leaves the device running. After ROM entry, the extension matches the port by location and serial number, verifies the chip and factory MAC, and runs the IDF flash command on the same connection.
+
+With the default hard reset, the extension clears the P4 or S31 download bit after write verification and reads the register back to confirm that all other bits are unchanged. It then resets the board and waits for the runtime USB device to re-enumerate. Check the firmware version separately to confirm which application booted. Device Core clients need a version that clears and verifies the S31 download bit, such as 0.7.0. Version 0.6.1 lacks this step.
 
 .. seqdiag::
 
@@ -190,12 +194,13 @@ The firmware change provides S31 runtime-to-ROM entry. Returning to the applicat
      Host -> Firmware [label = "EV-MUX: machine.bootloader()\nor USB DTR/RTS control"];
      Firmware -> Restart [label = "esp_vision_restart(true)"];
      Restart -> ROM [label = "masked boot flag + esp_restart"];
-     Host -> ROM [label = "reopen enumerated ROM interface"];
-     Host -> ROM [label = "ROM/stub flash protocol + readback"];
-     ROM -> Firmware [label = "clear download latch + reset"];
-     Host -> Firmware [label = "new hello/acquire + identity check"];
+     Host -> ROM [label = "match ROM port and verify chip + MAC"];
+     Host -> ROM [label = "write images and verify"];
+     Host -> ROM [label = "clear + verify P4/S31 download bit"];
+     ROM -> Firmware [label = "reset and boot"];
+     Firmware -> Host [label = "runtime USB enumerates"];
    }
 
 **Figure 8: Entering download mode, writing images and restoring runtime require three separate confirmations.** EV-MUX does not carry ROM flashing commands. Loss of its port alone proves neither ROM readiness nor successful flashing.
 
-For P4-EYE OTG runtime-to-ROM transitions, esptool v5 uses ``--before usb-reset``. Once in ROM, or retrying after re-enumeration, use ``--before no-reset``. v4 spellings are ``usb_reset`` / ``no_reset``. Verify writes, full readback, cleared download bits and runtime identity; an ``EIO`` alone is not success.
+When calling esptool directly on P4X EYE, use ``--before usb-reset`` in v5 to request ROM entry from the OTG runtime and ``--before no-reset`` to connect to an enumerated ROM port. The v4 spellings are ``usb_reset`` and ``no_reset``. Automatic download through the repository’s ``idf.py`` handles these steps for you. A USB disconnect with ``EIO`` alone does not confirm a successful write.

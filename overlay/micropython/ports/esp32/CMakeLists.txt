@@ -6,6 +6,10 @@
 
 cmake_minimum_required(VERSION 3.16)
 
+if(ESP_VISION_OTG_WRAPPER)
+    set(ENV{ESPTOOL_WRAPPER} "${ESP_VISION_OTG_WRAPPER}")
+endif()
+
 # Set the board if it's not already set.
 if(NOT MICROPY_BOARD)
     set(MICROPY_BOARD ESP32_GENERIC)

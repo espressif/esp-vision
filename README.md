@@ -82,6 +82,8 @@ idf.py --board ESP32_P4X_EYE -p /dev/ttyACM0 build flash monitor
 - `flash`: Writes the generated firmware image to the connected device.
 - `monitor`: Opens the serial console after flashing; press `Ctrl-]` to exit.
 
+With ESP-VISION firmware that supports automatic download, set `-p` to the runtime USB-OTG CDC port. Close serial clients and eject the board’s USB disks first. Both `flash` and `app-flash` enter ROM automatically without pressing BOOT or installing `esp-vision-device`. Check that the partition layout and boot selection match before updating only the application. See [USB-OTG flashing and troubleshooting](docs/en/get-started/index.rst#idf-usb-otg-flash).
+
 > Note: When building on Windows, install [Visual Studio Build Tools](https://learn.microsoft.com/en-us/cpp/build/building-on-the-command-line?view=msvc-170) so the build can create MicroPython's host-side `mpy-cross.exe`. In the Visual Studio Build Tools installer, select the "Desktop development with C++" workload and make sure the "MSVC v143 - VS 2022 C++ x64/x86 build tools" component is selected.
 
 ## ESP-IDF Compatibility
