@@ -14,7 +14,22 @@
 
 [English](README.md) | [简体中文](README_ZH.md)
 
-## 安装 ESP-VISION 插件
+## 概述
+
+ESP-VISION 是面向乐鑫 SoC 的低代码端侧 AI 与计算机视觉框架，深度整合了摄像头采集、图像处理、视频编解码、网络传输、模型部署和 AI 推理等核心能力，并提供统一标准化的 Python 接口，赋能开发者快速构建集视觉采集、智能识别、画面显示与流媒体传输于一体的边缘应用。
+
+- 为受支持的芯片和开发板统一提供标准化的 Python 接口，覆盖摄像头采集、图像输入、显示、视频编码、预览与推流，支持低代码应用开发。
+- 提供绘图、滤波、颜色追踪、特征检测、二维码、条码和 AprilTag 等图像处理能力。
+- 基于 ESP-DL 提供目标检测、姿态估计和图像分类等 AI 推理能力，并简化端侧模型部署流程。
+- 底层高效的 C/C++ 基础组件深度协同芯片的多媒体外设与硬件加速模块，切实保障应用的高效与实时运行性能。
+- 可通过 VSCode 上位机工具、[Web IDE](https://ide.vision.espressif.com/)、独立 [Device CLI](host/device-cli/README.md)，或通过官方[插件](host/esp-vision-plugin/README.md)接入受支持的 AI 客户端，并使用 `idf.py` 管理固件构建。
+
+**文档中心**：
+
+- [中文](https://docs.espressif.com/projects/esp-vision/zh_CN/latest/)
+- [English](https://docs.espressif.com/projects/esp-vision/en/latest/)
+
+## [安装 ESP-VISION 插件](https://vision.espressif.com/#workflow)
 
 按下表选择你使用的 AI 助手。通过命令行安装时，请先安装 Node.js 22 或更高版本，再在终端运行对应的 `npx` 命令。
 
@@ -31,21 +46,6 @@
 > 请用 ESP-VISION 固件 2026.11.14 的官方示例，解释如何拍照并将照片保存到 SD 卡。
 
 要在开发板上运行代码，请使用本地会话，确保电脑已安装 Node.js 22 或更高版本，并能通过 USB 串口或 TCP 访问开发板。接入步骤和示例见 [AI 开发指南](docs/zh_CN/how-to/esp-vision-plugin.rst)。
-
-## 概述
-
-ESP-VISION 是面向乐鑫 SoC 的低代码端侧 AI 与计算机视觉框架，深度整合了摄像头采集、图像处理、视频编解码、网络传输、模型部署和 AI 推理等核心能力，并提供统一标准化的 Python 接口，赋能开发者快速构建集视觉采集、智能识别、画面显示与流媒体传输于一体的边缘应用。
-
-- 为受支持的芯片和开发板统一提供标准化的 Python 接口，覆盖摄像头采集、图像输入、显示、视频编码、预览与推流，支持低代码应用开发。
-- 提供绘图、滤波、颜色追踪、特征检测、二维码、条码和 AprilTag 等图像处理能力。
-- 基于 ESP-DL 提供目标检测、姿态估计和图像分类等 AI 推理能力，并简化端侧模型部署流程。
-- 底层高效的 C/C++ 基础组件深度协同芯片的多媒体外设与硬件加速模块，切实保障应用的高效与实时运行性能。
-- 可通过 VSCode 上位机工具、[Web IDE](https://ide.vision.espressif.com/)、独立 [Device CLI](host/device-cli/README.md)，或通过官方[插件](host/esp-vision-plugin/README.md)接入受支持的 AI 客户端，并使用 `idf.py` 管理固件构建。
-
-**文档中心**：
-
-- [中文](https://docs.espressif.com/projects/esp-vision/zh_CN/latest/)
-- [English](https://docs.espressif.com/projects/esp-vision/en/latest/)
 
 ## EV-MUX：主机通信
 

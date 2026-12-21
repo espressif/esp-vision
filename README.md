@@ -14,7 +14,22 @@
 
 [English](README.md) | [简体中文](README_ZH.md)
 
-## Install the ESP-VISION plugin
+## Overview
+
+ESP-VISION is a Low-Code Edge AI & Computer Vision Framework for Espressif SoCs. It deeply integrates essential capabilities including camera capture, image processing, video encoding and decoding, network transmission, model deployment, and AI inference, while providing unified and standardized Python APIs that enable developers to rapidly build edge applications combining visual capture, intelligent recognition, display, and media streaming.
+
+- Unified and standardized Python APIs for camera capture, image input, display, video encoding, preview, and streaming across supported chips and boards, enabling low-code application development.
+- Image processing capabilities covering drawing, filtering, color tracking, feature detection, QR codes, barcodes, and AprilTags.
+- ESP-DL-powered AI inference for object detection, pose estimation, and image classification, with a streamlined path for deploying models to edge devices.
+- Efficient C/C++ foundation components work closely with on-chip multimedia peripherals and hardware acceleration modules to deliver high-performance, real-time application execution.
+- Develop with a VSCode-based host tool, [Web IDE](https://ide.vision.espressif.com/), standalone [Device CLI](host/device-cli/README.md), or supported AI clients through the official [plugin](host/esp-vision-plugin/README.md); manage firmware builds through `idf.py`.
+
+**Document Center**:
+
+- [中文](https://docs.espressif.com/projects/esp-vision/zh_CN/latest/)
+- [English](https://docs.espressif.com/projects/esp-vision/en/latest/)
+
+## [Install the ESP-VISION plugin](https://vision.espressif.com/#workflow)
 
 Choose your AI assistant below. Run `npx` commands in a terminal with Node.js 22 or later.
 
@@ -31,21 +46,6 @@ After installation, start a new chat and try this prompt without connecting a bo
 > Show me how the ESP-VISION example for firmware 2026.11.14 takes a photo and saves it to an SD card.
 
 To run code on a board, use a local session with Node.js 22 or later and USB serial or TCP access to the board. See the [AI development guide](docs/en/how-to/esp-vision-plugin.rst) for setup and examples.
-
-## Overview
-
-ESP-VISION is a Low-Code Edge AI & Computer Vision Framework for Espressif SoCs. It deeply integrates essential capabilities including camera capture, image processing, video encoding and decoding, network transmission, model deployment, and AI inference, while providing unified and standardized Python APIs that enable developers to rapidly build edge applications combining visual capture, intelligent recognition, display, and media streaming.
-
-- Unified and standardized Python APIs for camera capture, image input, display, video encoding, preview, and streaming across supported chips and boards, enabling low-code application development.
-- Image processing capabilities covering drawing, filtering, color tracking, feature detection, QR codes, barcodes, and AprilTags.
-- ESP-DL-powered AI inference for object detection, pose estimation, and image classification, with a streamlined path for deploying models to edge devices.
-- Efficient C/C++ foundation components work closely with on-chip multimedia peripherals and hardware acceleration modules to deliver high-performance, real-time application execution.
-- Develop with a VSCode-based host tool, [Web IDE](https://ide.vision.espressif.com/), standalone [Device CLI](host/device-cli/README.md), or supported AI clients through the official [plugin](host/esp-vision-plugin/README.md); manage firmware builds through `idf.py`.
-
-**Document Center**:
-
-- [中文](https://docs.espressif.com/projects/esp-vision/zh_CN/latest/)
-- [English](https://docs.espressif.com/projects/esp-vision/en/latest/)
 
 ## EV-MUX: Host Communication
 
