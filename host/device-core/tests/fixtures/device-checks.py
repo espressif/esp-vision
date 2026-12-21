@@ -209,14 +209,32 @@ def snapshot_rate(opts):
 
 
 def preview(opts):
-    import sensor
+    import sensor, time
+    timed = opts.get('timed', False)
+    if timed or opts.get('requireIdleUvc'):
+        import uvc
+        assert not uvc.is_streaming(), 'Standalone preview requires an idle UVC interface'
     sensor.reset()
-    sensor.set_pixformat(getattr(sensor, opts['pixformat']))
-    sensor.set_framesize(getattr(sensor, opts['framesize']))
-    sensor.skip_frames(n=3)
-    for _ in range(opts['frames']):
-        sensor.snapshot().flush()
-    return dict(flushed=opts['frames'])
+    try:
+        sensor.set_pixformat(getattr(sensor, opts['pixformat']))
+        sensor.set_framesize(getattr(sensor, opts['framesize']))
+        if not timed:
+            sensor.skip_frames(n=3)
+            for _ in range(opts['frames']):
+                sensor.snapshot().flush()
+            return dict(flushed=opts['frames'])
+
+        sensor.skip_frames(time=700)
+        start = time.ticks_ms()
+        count = 0
+        while time.ticks_diff(time.ticks_ms(), start) < 10000:
+            sensor.snapshot().flush()
+            count += 1
+        return dict(flushed=count, elapsedMs=time.ticks_diff(time.ticks_ms(), start),
+                    width=sensor.width(), height=sensor.height())
+    finally:
+        if timed:
+            sensor.shutdown(True)
 
 
 def image_ops(opts):

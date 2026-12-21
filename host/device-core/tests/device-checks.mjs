@@ -9,6 +9,7 @@ import { RELEASE_CHECKS, runReleaseCheck } from './release-checks.mjs'
 import { validateJpegImage } from '../src/jpeg_validate.js'
 import { loadFixture } from './fixture-loader.mjs'
 import { H264_CHECKS, runH264Check } from './h264-checks.mjs'
+import { measurePreview } from './preview-rate.mjs'
 import { USJ_CHECKS, runUsjCheck } from './usj-checks.mjs'
 
 export const DEVICE_CHECKS = Object.freeze([...RELEASE_CHECKS, 'modules', 'ulab', 'identity', 'memory', 'camera', 'framesizes', 'pixformats', 'orientation', 'ipa_stats', 'snapshot_rate', 'preview', 'image_ops', 'ean13', 'display', 'display_stream', 'camera_display_lifecycle', 'image_copy_to_fb', 'image_transform_argument', 'sensor_snapshot_buffer', 'memory_policy', 'espdl_inference', 'isp_ccm_frames', 'isp_lsc_display'])
@@ -207,11 +208,16 @@ export async function runDeviceChecks(device, options, { signal, nonce, report =
           let count = 0
           const unsubscribe = device.on('preview', image => { if (image.data?.length) count++ })
           try {
-            data = requirePass(await invoke(name))
+            data = requirePass(await invoke(name, { requireIdleUvc: Boolean(options.previewRate) }))
             await pause(2000, signal)
             if (!count) throw failure('PREVIEW_EMPTY', 'No preview frame arrived')
             data.received = count
           } finally { unsubscribe() }
+          if (options.previewRate) {
+            const mode = options.previewRate
+            const run = async () => requirePass(await invoke(name, { timed: true, framesize: mode }))
+            data.rate = await measurePreview(device, options.role, run, signal, { mode, pixformat: options.pixformat })
+          }
         } else if (name === PIE_CHECK) {
           const { identity } = await device.inspect({ fields: ['identity'], signal })
           const boards = ['ESP32_P4X_EYE', 'ESP32_S31_MOSAICO', 'ESP32_S3_EYE']
@@ -279,6 +285,11 @@ export async function runDeviceChecks(device, options, { signal, nonce, report =
           }
         }
         result = { name, status: 'PASS', data }
+        if (name === 'preview' && data.rate && !['pass', 'unprofiled'].includes(data.rate.verdict)) {
+          const { verdict, fps, profile } = data.rate
+          result.status = 'FAIL'
+          result.error = { code: 'PREVIEW_RATE', message: `Preview ${verdict} (${fps} FPS on ${profile})` }
+        }
       } catch (error) {
         cancelled(signal)
         const skip = (unsupported(error) || error.code === 'MODEL_UNAVAILABLE') && !options.requireAll && !(name === 'display' && options.screenOutput)

@@ -10,10 +10,18 @@ explicitly. Install the host/device-core npm dependencies for recording
 the concurrent EV-MUX preview through the Node serial transport.
 The tests run a short camera program and restore the logo afterward.
 They do not modify device files or MSC data.
+
+Use a fresh output directory per run. --camera-load adds four 95-packet
+captures on an idle, exclusively reserved board with the CDC port selected.
+All use MJPEG 320x240@10. VGA and QVGA refer to camera and JPEG dimensions.
+The report keeps whole-capture failures separate from camera FPS in [2, 9) s.
+Replay a saved capture with its .framecrc and -video.log alongside it using
+python tools/uvc_report.py DIR/load-VGA-preview.mjpeg --size 640 480
+    --window 2 9 --logo DIR/logo.jpg
+
 """
 
 import argparse
-from fractions import Fraction
 import json
 import os
 from pathlib import Path
@@ -21,6 +29,7 @@ import subprocess
 
 from preview_tcp import FrameParser, HEADER
 from uvc_frames import decode_mjpeg_frames
+from uvc_report import audit_capture, read_packets
 
 from PIL import Image, ImageStat
 
@@ -34,7 +43,7 @@ _PREVIEW_METADATA_MIN = len(
     '"contentType":"image/jpeg","ts_ms":0,"width":1,"height":1}')
 
 
-def validate_evmux_preview(recording, *, allow_collector_tail=False, tail_report=None):
+def validate_evmux_preview(recording, *, size=(320, 240), allow_collector_tail=False, tail_report=None):
     """Strictly validate every complete preview; default to rejecting any tail."""
     parser = FrameParser()
     wire = recording.read_bytes()
@@ -66,9 +75,9 @@ def validate_evmux_preview(recording, *, allow_collector_tail=False, tail_report
     # require strict JPEG decoding regardless of the preview transport.
     for frame in previews:
         assert frame.metadata.get('contentType') == 'image/jpeg'
-        assert frame.metadata.get('width') == 320 and frame.metadata.get('height') == 240
+        assert (frame.metadata.get('width'), frame.metadata.get('height')) == size
     payloads = [frame.payload for frame in previews]
-    decoded = decode_mjpeg_frames(b''.join(payloads), len(payloads))
+    decoded = decode_mjpeg_frames(b''.join(payloads), len(payloads), size)
     assert decoded == payloads, 'Strict decoder changed original preview bytes'
     if tail_report is not None:
         tail_report.update(tail)
@@ -88,16 +97,31 @@ def parse_mode(value):
 
 
 def measured_fps(path, frames):
-    time_base = None
-    timestamps = []
-    for line in path.read_text().splitlines():
-        if line.startswith('#tb 0:'):
-            time_base = Fraction(line.split(':', 1)[1].strip())
-        elif line and not line.startswith('#'):
-            timestamps.append(int(line.split(',')[2]))
-    assert time_base and len(timestamps) == frames
-    assert all(a < b for a, b in zip(timestamps, timestamps[1:])), path
-    return round(float((frames - 1) / ((timestamps[-1] - timestamps[0]) * time_base)), 3)
+    packets = read_packets(path)
+    assert len(packets) == frames
+    return round(float((frames - 1) / (packets[-1][0] - packets[0][0])), 3)
+
+
+def camera_load_source(mode, source):
+    return f"""import sensor
+sensor.reset()
+try:
+    sensor.set_pixformat(sensor.RGB565)
+    sensor.set_framesize(sensor.{mode})
+    sensor.skip_frames(time=700)
+    assert uvc.is_streaming()
+    {'uvc.bind("preview")' if source == 'preview' else 'uvc.reset()'}
+    start = time.ticks_ms()
+    count = accepted = 0
+    while time.ticks_diff(time.ticks_ms(), start) < 10000:
+        img = sensor.snapshot()
+        {'img.flush()' if source == 'preview' else 'accepted += int(uvc.write(img))'}
+        count += 1
+    print("UVC_LOAD", count, accepted, time.ticks_diff(time.ticks_ms(), start))
+finally:
+    uvc.reset()
+    sensor.shutdown(True)
+"""
 
 
 def main():
@@ -106,6 +130,8 @@ def main():
     parser.add_argument('--video', required=True)
     parser.add_argument('--device-cli', type=Path, required=True)
     parser.add_argument('--output-dir', type=Path, required=True)
+    parser.add_argument('--camera-load', action='store_true',
+                        help='also compare direct and CDC-bound QVGA/VGA camera output on the default mode')
     parser.add_argument('--mode', type=parse_mode, action='append', default=[],
                         help='also test the specified advertised WIDTHxHEIGHT@FPS mode')
     args = parser.parse_args()
@@ -113,6 +139,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, TMPDIR=str(out), TMP=str(out), TEMP=str(out))
     results = []
+    captures = {}
 
     def run(label, command, timeout=35):
         result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, env=env)
@@ -121,10 +148,13 @@ def main():
             raise RuntimeError(f'{label} failed; see {out / (label + ".log")}')
         return result.stdout
 
-    def python(label, source):
-        if label == 'camera-preview':
+    def python(label, source, preview_mode=None):
+        if label == 'camera-preview' or label.startswith('load-'):
+            recording = 'evmux-rx.bin' if label == 'camera-preview' else label + '.bin'
             recorder = Path(__file__).with_name('record_uvc_preview.mjs')
-            command = ['node', str(recorder), args.port, str(out / 'evmux-rx.bin'), source]
+            command = ['node', str(recorder), args.port, str(out / recording), source]
+            if preview_mode:
+                command.append(preview_mode)
         else:
             command = ['node', str(args.device_cli), 'python', '--port', args.port,
                        '--source', source, '--timeout', '25000', '--json']
@@ -133,7 +163,7 @@ def main():
         assert payload['ok'], payload
         return payload
 
-    def capture(label, frames=3, mode=(320, 240, 10), measure=False):
+    def capture(label, frames=3, mode=(320, 240, 10)):
         width, height, fps = mode
         path = out / (label + '.mjpeg')
         log = (out / (label + '-video.log')).open('w')
@@ -142,14 +172,13 @@ def main():
             '-input_format', 'mjpeg', '-video_size', f'{width}x{height}', '-framerate', str(fps),
             '-i', args.video, '-frames:v', str(frames), '-c:v', 'copy', str(path),
         ]
-        if measure:
-            command.extend(['-map', '0:v:0', '-frames:v', str(frames), '-c:v', 'copy',
-                            '-f', 'framecrc', str(path.with_suffix('.framecrc'))])
+        command.extend(['-map', '0:v:0', '-frames:v', str(frames), '-c:v', 'copy',
+                        '-f', 'framecrc', str(path.with_suffix('.framecrc'))])
         process = subprocess.Popen(command, stdout=log, stderr=log, env=env)
-        return process, log, path, frames
+        return process, log, path, frames, fps
 
-    def finish(record, size=(320, 240), *, alternative_sizes=()):
-        process, log, path, expected_frames = record
+    def collect(record, size, alternative_sizes, **options):
+        process, log, path, expected_frames, fps = record
         try:
             assert process.wait(timeout=15) == 0, path
         except BaseException:
@@ -158,8 +187,18 @@ def main():
             raise
         finally:
             log.close()
+        # Keep per-slot evidence even if the original whole-stream check fails.
+        audit = audit_capture(path, size, fps, alternative_sizes=alternative_sizes, **options)
+        captures[path.stem] = dict(expected=expected_frames, **audit)
+        return audit
+
+    def finish(record, size=(320, 240), *, alternative_sizes=()):
+        _, _, path, expected_frames, _ = record
+        audit = collect(record, size, alternative_sizes)
         # Decode every frame, including frames sent while the source changes.
         frames = decode_mjpeg_frames(path.read_bytes(), expected_frames, size, alternative_sizes=alternative_sizes)
+        if audit['slots'] != expected_frames or audit['decoded'] != expected_frames:
+            raise ValueError(f'{path.stem}: expected {expected_frames} complete V4L2 packets, got {audit["decoded"]}')
         jpg = path.with_suffix('.jpg')
         jpg.write_bytes(frames[-1])
         with Image.open(jpg) as image:
@@ -194,6 +233,23 @@ print("UVC_CONTRACT_OK")''')
         rgb = finish(active)
         active = None
         passed('default_logo', rgb)
+        if args.camera_load:
+            for mode, size in [('QVGA', (320, 240)), ('VGA', (640, 480))]:
+                for source in ('direct', 'preview'):
+                    label = f'load-{mode}-{source}'
+                    active = capture(label, 95)
+                    payload = python(label, wait_for_stream + camera_load_source(mode, source),
+                                     mode if source == 'preview' else None)
+                    audit = collect(active, size, ((320, 240),), window=(2, 9), logo=(out / 'logo.jpg').read_bytes())
+                    active = None
+                    ok = audit['slots'] == audit['decoded'] == 95 and audit['window']['frames'] > 0
+                    if source == 'preview':
+                        previews = validate_evmux_preview(out / (label + '.bin'), size=size, allow_collector_tail=True)
+                        audit['preview_decoded'] = len(previews)
+                        audit['sdk'] = payload['rate']
+                        ok = ok and audit['sdk']['verdict'] in ('pass', 'unprofiled')
+                    results.append(dict(name=label, status='passed' if ok else 'failed', detail=audit))
+                    print(label, json.dumps(audit), flush=True)
         active = capture('fixed-red', 30)
         python('fixed-copy', wait_for_stream + '''import image, gc
 img = image.Image(320,240,image.RGB565)
@@ -361,7 +417,7 @@ print("UVC_APPLICATION_SIZE_OK")''')
         for width, height, fps in args.mode:
             label = f'mode-{width}x{height}-{fps}fps'
             frame_count = 4 * fps
-            active = capture(label, frame_count, (width, height, fps), measure=True)
+            active = capture(label, frame_count, (width, height, fps))
             python(label, wait_for_stream + f'''notifications = []
 uvc.set_mode_callback(notifications.append)
 try:
@@ -380,7 +436,9 @@ print("UVC_NEGOTIATED_MODE_OK")''')
             active = None
             assert rgb[0] > 180 and rgb[1] < 60 and rgb[2] < 60, rgb
             passed('advertised_mode_decodes', dict(mode=[width, height, fps],
-                   decoded_frames=frame_count, measured_fps=measured_fps(out / f'{label}.framecrc', frame_count)))
+                   decoded_frames=frame_count, measured_fps=measured_fps(out / f'{label}.mjpeg', frame_count)))
+        if any(case['status'] == 'failed' for case in results):
+            raise ValueError('Camera load failed; see per-case results')
     except BaseException as exc:
         results.append({'name': 'acceptance', 'status': 'failed', 'error': str(exc)})
         raise
@@ -392,7 +450,7 @@ print("UVC_NEGOTIATED_MODE_OK")''')
         try:
             python('cleanup', 'import uvc,sensor; uvc.reset(); sensor.shutdown(True); print("UVC_LOGO_RESTORED")')
         finally:
-            (out / 'report.json').write_text(json.dumps({'results': results}, indent=2) + '\n')
+            (out / 'report.json').write_text(json.dumps({'results': results, 'captures': captures}, indent=2) + '\n')
 
 
 if __name__ == '__main__':

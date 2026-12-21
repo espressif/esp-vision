@@ -75,6 +75,22 @@ Use Node.js 22. Serial mode uses npm native bindings; no host Python is required
 
 ``--checks`` accepts ``all`` or comma-separated check names. Camera/display checks include ``identity``, ``memory``, ``camera``, ``framesizes``, ``pixformats``, ``orientation``, ``ipa_stats``, ``snapshot_rate``, ``preview``, ``image_ops``, ``display``, ``display_stream``, ``camera_display_lifecycle``, ``image_copy_to_fb``, ``image_transform_argument``, ``sensor_snapshot_buffer``, ``memory_policy``, ``espdl_inference``, ``isp_ccm_frames`` and ``isp_lsc_display``. ``all`` selects the standard suite. Individual boards may lack some required hardware. Reports must distinguish passes, failures and unsupported-capability skips; a skip is not a pass. During experimentation test only the current hardware; run the full firmware matrix in CI for final submission.
 
+Preview rate and UVC
+~~~~~~~~~~~~~~~~~~~~~
+
+Add ``--preview-rate FRAMESIZE`` to the ``preview`` check on an idle, exclusively reserved board. The first pass still checks reception using ``--frames`` and ``--framesize`` (30 QVGA frames by default). The optional second pass uses the specified size and the same ``--pixformat``. It reports SDK timing under ``data.rate`` without changing other checks. Verify the port and device ID first. Run each command twice with the same firmware, lighting and scene. Keep UVC closed and retain the JSON lines with the board and firmware identity.
+
+.. code-block:: console
+
+   npm --prefix host/device-core run test:hardware -- --serial "$CDC" --role usb --expect-device-id "$DEVICE_ID" --checks preview --preview-rate VGA --require-all
+   npm --prefix host/device-core run test:hardware -- --serial "$USJ" --role usj --expect-device-id "$DEVICE_ID" --checks preview --preview-rate VGA --require-all
+
+In these examples the timed pass uses RGB565 VGA. It warms the sensor for 700 ms, flushes snapshots continuously for 10 seconds and then shuts down the sensor. It counts structurally validated SDK preview events in four consecutive two-second windows starting one second after the first callback. This measures SDK reception only. Browser rendering and JPEG entropy decoding need separate measurements. Empty windows, unexpected dimensions or routes and new invalid image frames fail the check.
+
+The profile key includes board, physical route, resolution and UVC binding (``0`` standalone, ``1`` concurrent). Initial P4X-EYE reference rates come from two RGB565 runs per profile on IDF 5.5.6. Other pixel formats are unprofiled. The provisional floor is 70% of the reference, scaled down by reference/observed mean JPEG bytes for larger payloads. Smaller payloads keep the same floor because USJ has a 100 ms limiter. Falling below the floor across the full eight seconds or in at least two windows fails the check. A result marked ``unprofiled`` checks continuity and validity only. Use repeated measurements from that board and route to calibrate a new profile.
+
+On Linux, add ``--camera-load`` to ``tools/test_uvc.py`` with a fresh output directory and the matching CDC and video nodes. This adds direct and preview-bound QVGA and VGA cases to strict acceptance. Each captures 95 packets at the advertised MJPEG 320×240@10 mode. VGA refers to input and actual JPEG size. Keep the MJPEG, framecrc and video log together for ``tools/uvc_report.py``. Compare empty packets, timestamp gaps and strict Pillow/FFmpeg failures separately. The camera rate counts valid frames of the requested size in [2, 9) seconds after excluding the captured logo. A successful subtest cannot clear a failed suite.
+
 ISP image and allocation checks
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

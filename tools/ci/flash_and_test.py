@@ -301,6 +301,8 @@ def hardware_check_command(args: argparse.Namespace, port: str, *, probe: bool =
         return command + ["--timeout", str(timeout_ms)]
     command += ["--checks", args.checks, "--frames", str(args.frames),
                 "--display-hold", str(args.display_hold)]
+    if args.preview_rate:
+        command += ["--preview-rate", args.preview_rate]
     if args.require_all:
         command += ["--require-all"]
     if args.output:
@@ -370,6 +372,7 @@ def main() -> int:
     parser.add_argument("--checks", default="all", help="all or comma-separated checks forwarded to the SDK hardware CLI")
     parser.add_argument("--require-all", action="store_true", help="fail if any selected check is unsupported instead of accepting a skip")
     parser.add_argument("--frames", type=int, default=30, help="frames used by the timing checks")
+    parser.add_argument("--preview-rate", metavar="FRAMESIZE", help="add a timed pass at this size to the preview check")
     parser.add_argument("--display-hold", type=int, default=0,
                         help="seconds to hold each LCD backlight state for visual inspection (default: 0)")
     parser.add_argument("--settle", type=float, default=3.0, help="seconds to wait for USB re-enumeration")
