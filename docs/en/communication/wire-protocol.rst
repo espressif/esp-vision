@@ -46,7 +46,7 @@ Byte layout of a frame
 
 H/P count UTF-8 or binary **bytes**. A character such as U+4F60 typically occupies three UTF-8 bytes; JavaScript string length is not payload_bytes.
 
-CRC32 covers only payload, not metadata/header. Use standard CRC32, e.g. host Python ``zlib.crc32(payload) & 0xffffffff``, encoded as eight hexadecimal digits. Device frames include payload CRC; incoming ``c=00000000`` skips verification. CRC detects corruption, not identity or final operation completion.
+CRC32 covers only payload, not metadata/header. Use standard CRC32, e.g. host Python ``zlib.crc32(payload) & 0xffffffff``, encoded as eight hexadecimal digits. The value ``c=00000000`` skips verification in both directions. By default, firmware uses it for ``preview.frame`` on all transports, including TCP observers. Setting ``ESP_VISION_PREVIEW_CRC32_ENABLE`` to ``1`` enables CRC32 for all previews. Capture responses and other nonempty device payloads retain CRC32. CRC detects corruption, not identity or final operation completion.
 
 For JPEG responses and previews, a valid EV-MUX frame alone does not establish a valid image. Firmware validates encoder output before queueing it; Core additionally checks the JPEG structure and dimensions before delivery. Invalid capture responses return ``INVALID_IMAGE`` locally and invalid previews are dropped; see :doc:`preview-debug` for the supported image checks and their limits.
 
@@ -70,7 +70,7 @@ Hosts must handle arbitrary fragmentation and coalescing
      header [label = "read bounded header"];
      meta [label = "read exactly H bytes"];
      payload [label = "read exactly P bytes"];
-     eof [label = "check EOF + payload CRC"];
+     eof [label = "check EOF + optional CRC"];
      dispatch [label = "validate metadata / scope\ndispatch complete frame"];
      sof -> header -> meta -> payload -> eof -> dispatch;
      dispatch -> sof;

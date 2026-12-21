@@ -6,9 +6,10 @@
 """Explicit Linux hardware acceptance for native UVC, using the device CLI.
 
 Requires ffmpeg, v4l2-ctl and Pillow. Select both serial and video devices
-explicitly. Use a device CLI with the Python serial adapter (`--python`)
-for recording the raw EV-MUX preview. The tests run a short camera program
-and restore the logo afterward. They do not modify device files or MSC data.
+explicitly. Install the host/device-core npm dependencies for recording
+the concurrent EV-MUX preview through the Node serial transport.
+The tests run a short camera program and restore the logo afterward.
+They do not modify device files or MSC data.
 """
 
 import argparse
@@ -17,9 +18,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
-import time
-import zlib
 
 from preview_tcp import FrameParser, HEADER
 from uvc_frames import decode_mjpeg_frames
@@ -64,20 +62,8 @@ def validate_evmux_preview(recording, *, allow_collector_tail=False, tail_report
                 'reason': 'Explicit recorder close after release ACK; header-only fragment is shorter than production preview metadata; no JPEG bytes discarded'}
     previews = [frame for frame in frames if frame.metadata.get('channel') == 'preview.frame']
     assert len(previews) >= 3, len(previews)
-    # FrameParser rejects mismatched nonzero CRCs; additionally disallow its
-    # legacy CRC=0 exemption for every complete preview in this diagnostic.
-    position = 0
-    while match := HEADER.search(wire, position):
-        h, p = int(match[1]), int(match[2])
-        body = match.end()
-        end = body + h + p + 1
-        if end > len(wire):
-            break
-        metadata = json.loads(wire[body:body + h])
-        if metadata.get('channel') == 'preview.frame':
-            crc = int(match[3], 16)
-            assert crc != 0 and crc == zlib.crc32(wire[body + h:end - 1]), 'Preview CRC must be nonzero and exact'
-        position = end
+    # FrameParser rejects mismatched nonzero CRCs. Both firmware settings
+    # require strict JPEG decoding regardless of the preview transport.
     for frame in previews:
         assert frame.metadata.get('contentType') == 'image/jpeg'
         assert frame.metadata.get('width') == 320 and frame.metadata.get('height') == 240
@@ -128,50 +114,21 @@ def main():
     env = dict(os.environ, TMPDIR=str(out), TMP=str(out), TEMP=str(out))
     results = []
 
-    # Keep the installed CLI as the device owner, recording its serial adapter's
-    # incoming bytes to independently validate EV-MUX preview frames afterward.
-    recorder = out / 'recording-python'
-    recorder.write_text(f'#!{sys.executable}\n' + '''import os, signal, subprocess, sys
-child = subprocess.Popen([sys.executable, *sys.argv[1:]],
-                         stdin=sys.stdin, stdout=subprocess.PIPE, stderr=sys.stderr)
-def stop(signum, frame):
-    if child.poll() is None:
-        child.terminate()
-signal.signal(signal.SIGTERM, stop)
-try:
-    with open(os.environ["ESP_VISION_UVC_RX_RECORD"], "wb") as recording:
-        while True:
-            chunk = os.read(child.stdout.fileno(), 16384)
-            if not chunk:
-                break
-            recording.write(chunk)
-            offset = 0
-            while offset < len(chunk):
-                offset += os.write(sys.stdout.fileno(), chunk[offset:])
-finally:
-    if child.poll() is None:
-        child.terminate()
-    child.wait()
-sys.exit(child.returncode)
-''')
-    recorder.chmod(0o700)
-
-    def run(label, command, timeout=35, extra_env=None):
-        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout,
-                                env=dict(env, **(extra_env or {})))
+    def run(label, command, timeout=35):
+        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, env=env)
         (out / (label + '.log')).write_text(result.stdout + result.stderr)
         if result.returncode or any(marker in result.stderr for marker in ('Traceback (most recent call last)', 'SyntaxError:')):
             raise RuntimeError(f'{label} failed; see {out / (label + ".log")}')
         return result.stdout
 
     def python(label, source):
-        command = ['node', str(args.device_cli), 'python', '--port', args.port,
-                   '--source', source, '--timeout', '25000', '--json']
-        extra_env = None
         if label == 'camera-preview':
-            command.extend(['--python', str(recorder)])
-            extra_env = {'ESP_VISION_UVC_RX_RECORD': str(out / 'evmux-rx.bin')}
-        response = run(label, command, extra_env=extra_env)
+            recorder = Path(__file__).with_name('record_uvc_preview.mjs')
+            command = ['node', str(recorder), args.port, str(out / 'evmux-rx.bin'), source]
+        else:
+            command = ['node', str(args.device_cli), 'python', '--port', args.port,
+                       '--source', source, '--timeout', '25000', '--json']
+        response = run(label, command)
         payload = json.loads(response)
         assert payload['ok'], payload
         return payload

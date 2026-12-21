@@ -15,6 +15,11 @@ from preview_tcp import PreviewObserver
 
 class PreviewTcpHostTest(unittest.TestCase):
     def test_observer_subscribes_without_acquiring_and_accepts_fragmented_preview(self):
+        for crc in (False, True):
+            with self.subTest(crc=crc):
+                self.check_fragmented_preview(crc)
+
+    def check_fragmented_preview(self, crc):
         client, server = socket.socketpair()
         errors = []
 
@@ -31,7 +36,7 @@ class PreviewTcpHostTest(unittest.TestCase):
                 self.assertEqual(request.json(), {})
                 response = encode_frame(dict(request.metadata, type='rsp'), b'{"ok":true}')
                 preview = encode_frame({'channel': 'preview.frame', 'type': 'data',
-                                        'contentType': 'image/jpeg', 'seq': 7}, b'jpeg-data')
+                                        'contentType': 'image/jpeg', 'seq': 7}, b'jpeg-data', crc=crc)
                 for byte in response + preview:
                     server.sendall(bytes([byte]))
             except BaseException as exc:

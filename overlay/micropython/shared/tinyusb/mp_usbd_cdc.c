@@ -36,6 +36,7 @@
 #include "freertos/task.h"
 
 #include "ev_stdio.h"
+#include "ev_mux.h"
 #include "ev_cdc_rx.h"
 #include "usb_auto_download.h"
 
@@ -420,6 +421,12 @@ mp_uint_t mp_usbd_cdc_tx_strn_anytask(const char *str, mp_uint_t len) {
         }
     }
     return i;
+}
+
+void tud_cdc_tx_complete_cb(uint8_t itf) {
+    if (itf == 0) {
+        ev_mux_usb_tx_ready();
+    }
 }
 
 // Single nonblocking CDC FIFO write for the EV-MUX endpoint scheduler. This

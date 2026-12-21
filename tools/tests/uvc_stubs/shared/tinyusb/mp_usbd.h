@@ -31,6 +31,7 @@ enum {
 void mp_usbd_lock(void);
 void mp_usbd_unlock(void);
 void mp_usbd_task(void);
+void mp_usbd_wait_for_transfer(uint32_t timeout_ms);
 bool mp_usbd_uvc_default_mode(mp_usbd_uvc_mode_t *mode_out);
 bool mp_usbd_uvc_mode_get(uint8_t frame_index, uint32_t interval_100ns,
                           mp_usbd_uvc_mode_t *mode_out);

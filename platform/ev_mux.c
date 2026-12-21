@@ -12,6 +12,7 @@
 
 #include "boardconfig.h"
 #include "esp_heap_caps.h"
+#include "esp_rom_crc.h"
 #include "sdkconfig.h"
 #ifndef CONFIG_SPIRAM
 #define CONFIG_SPIRAM (0)
@@ -50,7 +51,7 @@
 #define EV_MUX_REPL_COALESCE_MS (5)
 #define EV_MUX_UART_FRAME_TIMEOUT_MAX_MS (10000)
 #define EV_MUX_CONGESTION_COOLDOWN_MS (500)
-#define EV_MUX_CRC_CHUNK_BYTES (512)
+#define EV_MUX_USB_BURST_WRITES (4)
 #define EV_MUX_WRITE_CHUNK_BYTES (4096)
 #define EV_MUX_TICKET_COUNT (8)
 #define EV_MUX_TX_TASK_STACK_SIZE (4096)
@@ -92,11 +93,8 @@ typedef struct {
     char header[EV_MUX_HEADER_MAX];
     uint16_t header_len;
     uint32_t payload_len;
-    uint32_t payload_crc_state;
-    uint32_t payload_crc_pos;
     size_t total_len;
     size_t tx_offset;
-    bool header_ready;
     ev_mux_ticket_t ticket;
     ev_mux_completion_cb_t completion;
     uint8_t completion_context_len;
@@ -401,24 +399,18 @@ static uint32_t ev_mux_now_ms(void)
     return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
-static uint32_t ev_mux_crc32_update(uint32_t crc, uint8_t value)
-{
-    crc ^= value;
-    for (int bit = 0; bit < 8; ++bit) {
-        uint32_t mask = 0u - (crc & 1u);
-        crc = (crc >> 1) ^ (0xedb88320u & mask);
-    }
-    return crc;
-}
-
 uint32_t ev_mux_crc32(const void *data, size_t len)
 {
-    const uint8_t *bytes = (const uint8_t *)data;
-    uint32_t crc = 0xffffffffu;
-    for (size_t i = 0; i < len; ++i) {
-        crc = ev_mux_crc32_update(crc, bytes[i]);
-    }
-    return ~crc;
+    return len == 0 ? 0 : esp_rom_crc32_le(0, data, len);
+}
+
+static uint32_t ev_mux_preview_crc32(const void *data, size_t len)
+{
+#if ESP_VISION_PREVIEW_CRC32_ENABLE
+    return ev_mux_crc32(data, len);
+#else
+    return 0;
+#endif
 }
 
 static int ev_mux_target_index(const ev_link_ref_t *link)
@@ -691,13 +683,13 @@ esp_err_t ev_mux_init0(void)
                                               s_tx_task_stack,
                                               &s_tx_task_tcb);
         if (task != NULL) {
-            s_tx_task = task;
+            __atomic_store_n(&s_tx_task, task, __ATOMIC_RELEASE);
             result = ESP_OK;
         }
     }
 
     if (result != ESP_OK) {
-        s_tx_task = NULL;
+        __atomic_store_n(&s_tx_task, NULL, __ATOMIC_RELEASE);
         s_arena_slab = NULL;
         ev_mux_target_queues_reset();
         if (arena != NULL) {
@@ -874,6 +866,7 @@ static bool ev_mux_prepare_frame(ev_mux_frame_t *frame,
                                  size_t metadata_len,
                                  size_t payload_len,
                                  size_t encoded_len,
+                                 uint32_t crc,
                                  ev_mux_ticket_t ticket)
 {
     if (!ev_mux_copy_options(frame, options)) {
@@ -894,7 +887,6 @@ static bool ev_mux_prepare_frame(ev_mux_frame_t *frame,
     if (frame->frame_timeout_ms == 0) {
         return false;
     }
-    frame->payload_crc_state = 0xffffffffu;
 #if defined(ESP_VISION_ENABLE_IRISFW) && ESP_VISION_ENABLE_IRISFW
     if (options->installer_record) {
         if (options->link->transport_id != EV_TRANSPORT_USB || metadata_len != 0 ||
@@ -903,15 +895,10 @@ static bool ev_mux_prepare_frame(ev_mux_frame_t *frame,
             return false;
         }
         frame->header_len = 0;
-        frame->header_ready = true;
         return true;
     }
 #endif
-    frame->header_ready = payload_len == 0;
-    if (payload_len == 0) {
-        return ev_mux_build_header(frame, 0);
-    }
-    return ev_mux_build_header(frame, 0);
+    return ev_mux_build_header(frame, crc);
 }
 
 static void ev_mux_frame_finish_normal_locked(ev_mux_target_queue_t *queue,
@@ -988,6 +975,9 @@ static esp_err_t ev_mux_enqueue_normal(const ev_mux_submit_options_t *options,
         return ESP_ERR_TIMEOUT;
     }
 
+    // The producer still owns contiguous bytes. Finish the header before
+    // taking the queue lock, including for payloads spanning arena blocks.
+    uint32_t crc = ev_mux_crc32(payload, payload_len);
     ev_mux_target_queue_t *queue = &s_targets[target_index];
     if (xSemaphoreTake(queue->mutex, queue_lock_wait) != pdTRUE) {
         if (record_rejection) {
@@ -1034,6 +1024,7 @@ static esp_err_t ev_mux_enqueue_normal(const ev_mux_submit_options_t *options,
                               metadata_len,
                               payload_len,
                               encoded_len,
+                              crc,
                               ticket)) {
         memset(frame, 0, sizeof(*frame));
         xSemaphoreGive(queue->mutex);
@@ -1121,6 +1112,7 @@ static bool ev_mux_special_prepare(ev_mux_frame_t *frame,
                                    const char *metadata,
                                    size_t metadata_len,
                                    size_t payload_len,
+                                   uint32_t crc,
                                    ev_mux_ticket_t ticket)
 {
 #if defined(ESP_VISION_ENABLE_IRISFW) && ESP_VISION_ENABLE_IRISFW
@@ -1147,6 +1139,7 @@ static bool ev_mux_special_prepare(ev_mux_frame_t *frame,
                               metadata_len,
                               payload_len,
                               encoded_len,
+                              crc,
                               ticket)) {
         return false;
     }
@@ -1224,7 +1217,11 @@ static esp_err_t ev_mux_submit_special(const ev_mux_submit_options_t *options,
         return ESP_ERR_TIMEOUT;
     }
     ev_mux_frame_t fresh_frame;
-    if (!ev_mux_special_prepare(&fresh_frame, options, metadata, metadata_len, payload_len, ticket)) {
+    // Finish checksums before publication so replacing a pending preview
+    // cannot restart CRC work on every TX tick.
+    uint32_t crc = kind == EV_MUX_SPECIAL_PREVIEW ? ev_mux_preview_crc32(payload, payload_len) :
+                   ev_mux_crc32(payload, payload_len);
+    if (!ev_mux_special_prepare(&fresh_frame, options, metadata, metadata_len, payload_len, crc, ticket)) {
         return ESP_ERR_INVALID_ARG;
     }
     fresh_frame.frame_timeout_ms = frame_timeout;
@@ -2029,6 +2026,8 @@ esp_err_t ev_mux_preview_publish_observers(const char *metadata, const void *pay
             (strlen(metadata) > EV_MUX_METADATA_MAX)) {
         return ESP_ERR_INVALID_SIZE;
     }
+    // When enabled, compute once for all observers outside the shared lock.
+    uint32_t crc = ev_mux_preview_crc32(payload, payload_len);
     if ((ev_mux_init0() != ESP_OK) ||
             (xSemaphoreTake(s_special_mutex, pdMS_TO_TICKS(20)) != pdTRUE)) {
         return ESP_ERR_TIMEOUT;
@@ -2089,11 +2088,10 @@ esp_err_t ev_mux_preview_publish_observers(const char *metadata, const void *pay
     }
     ev_mux_special_buffer_commit(&s_observer_buffers[pool], &s_observer_capacities[pool],
                                  prepared, capacity);
-    // One copy and one CRC for all observers; no per-observer JPEG encode.
+    // One copy and optional CRC for all observers; no per-observer JPEG encode.
     if (payload_len != 0) {
         memcpy(s_observer_buffers[pool], payload, payload_len);
     }
-    uint32_t crc = ev_mux_crc32(payload, payload_len);
     for (uint8_t slot = 0; slot < EV_TRANSPORT_TCP_LINKS; ++slot) {
         ev_link_ref_t link;
         if (!ev_transport_link_ref(EV_TRANSPORT_TCP, slot, &link) || !ev_mux_preview_subscribed(&link)) {
@@ -2110,7 +2108,7 @@ esp_err_t ev_mux_preview_publish_observers(const char *metadata, const void *pay
             continue;
         }
         ev_mux_submit_options_t options = {.link = &link, .tx_class = EV_MUX_TX_PREVIEW};
-        if (!ev_mux_special_prepare(&special->frame, &options, metadata, strlen(metadata), payload_len, 0)) {
+        if (!ev_mux_special_prepare(&special->frame, &options, metadata, strlen(metadata), payload_len, crc, 0)) {
             continue;
         }
         special->kind = EV_MUX_SPECIAL_OBSERVER;
@@ -2122,7 +2120,6 @@ esp_err_t ev_mux_preview_publish_observers(const char *metadata, const void *pay
             special->frame.last_progress_ms = waiting_progress[slot];
         }
         special->frame.frame_timeout_ms = EV_MUX_OBSERVER_FRAME_TIMEOUT_MS;
-        special->frame.header_ready = ev_mux_build_header(&special->frame, crc);
         special->used = true;
     }
     xSemaphoreGive(s_special_mutex);
@@ -2349,39 +2346,6 @@ static const uint8_t *ev_mux_payload_pointer(const ev_mux_target_queue_t *queue,
     return queue->arena + ((size_t)block * EV_MUX_BLOCK_SIZE) + block_offset;
 }
 
-static bool ev_mux_frame_crc_step(ev_mux_target_queue_t *queue,
-                                  ev_mux_special_frame_t *special,
-                                  ev_mux_frame_t *frame)
-{
-    if (frame->header_ready) {
-        return true;
-    }
-    size_t stop = frame->payload_crc_pos + EV_MUX_CRC_CHUNK_BYTES;
-    if (stop > frame->payload_len) {
-        stop = frame->payload_len;
-    }
-    while (frame->payload_crc_pos < stop) {
-        size_t available = 0;
-        const uint8_t *data = ev_mux_payload_pointer(queue,
-                                                     special,
-                                                     frame,
-                                                     frame->payload_crc_pos,
-                                                     &available);
-        size_t chunk = stop - frame->payload_crc_pos;
-        if (chunk > available) {
-            chunk = available;
-        }
-        for (size_t i = 0; i < chunk; ++i) {
-            frame->payload_crc_state = ev_mux_crc32_update(frame->payload_crc_state, data[i]);
-        }
-        frame->payload_crc_pos += (uint32_t)chunk;
-    }
-    if (frame->payload_crc_pos == frame->payload_len) {
-        frame->header_ready = ev_mux_build_header(frame, ~frame->payload_crc_state);
-    }
-    return frame->header_ready;
-}
-
 static const uint8_t *ev_mux_frame_segment(ev_mux_target_queue_t *queue,
                                            ev_mux_special_frame_t *special,
                                            ev_mux_frame_t *frame,
@@ -2555,7 +2519,7 @@ void ev_mux_tx_timeout_snapshot(ev_mux_timeout_info_t *out)
     }
 }
 
-static void ev_mux_process_target(size_t target_index)
+static bool ev_mux_process_target(size_t target_index)
 {
     ev_mux_target_queue_t *queue = &s_targets[target_index];
     bool special_locked = xSemaphoreTake(s_special_mutex, 0) == pdTRUE;
@@ -2563,7 +2527,7 @@ static void ev_mux_process_target(size_t target_index)
         if (special_locked) {
             xSemaphoreGive(s_special_mutex);
         }
-        return;
+        return false;
     }
 
     ev_mux_frame_t *frame = NULL;
@@ -2584,7 +2548,7 @@ static void ev_mux_process_target(size_t target_index)
                     xSemaphoreGive(s_special_mutex);
                 }
                 ev_mux_completion_run(&completion);
-                return;
+                return false;
             }
         }
         if (special_locked) {
@@ -2598,7 +2562,7 @@ static void ev_mux_process_target(size_t target_index)
                     xSemaphoreGive(queue->mutex);
                     xSemaphoreGive(s_special_mutex);
                     ev_mux_completion_run(&completion);
-                    return;
+                    return false;
                 }
             }
             if (s_large_frame.used &&
@@ -2610,19 +2574,20 @@ static void ev_mux_process_target(size_t target_index)
                 xSemaphoreGive(queue->mutex);
                 xSemaphoreGive(s_special_mutex);
                 ev_mux_completion_run(&completion);
-                return;
+                return false;
             }
         }
         xSemaphoreGive(queue->mutex);
         if (special_locked) {
             xSemaphoreGive(s_special_mutex);
         }
-        return;
+        return false;
     }
 
     uint32_t now_ms = ev_mux_now_ms();
     ev_mux_completion_t completion;
     memset(&completion, 0, sizeof(completion));
+    bool progressed = false;
     bool did_finish = false;
     bool failed_partial = false;
     bool close_tcp = false;
@@ -2652,8 +2617,6 @@ static void ev_mux_process_target(size_t target_index)
         } else if (auth == EV_MUX_FRAME_WAIT) {
             // The acquired session's ordinary output stays queued until its
             // hello response completion flips the manager's handshake gate.
-        } else if (!ev_mux_frame_crc_step(queue, special, frame)) {
-            // CRC work is chunked so a large debug frame yields to other links.
         } else if (!frame->attempted && (frame->link.transport_id == EV_TRANSPORT_UART) &&
                    ((frame->frame_timeout_ms = ev_mux_frame_timeout(&frame->link, frame->total_len)) == 0)) {
             // A queued UART frame may outlive a speed change. Recheck only its
@@ -2735,6 +2698,7 @@ static void ev_mux_process_target(size_t target_index)
                 }
                 frame->last_progress_ms = ev_mux_now_ms();
                 frame->tx_offset += io.transferred;
+                progressed = true;
                 if ((special != NULL) && (frame->tx_offset < frame->total_len)) {
                     int special_target = ev_mux_target_index(&frame->link);
                     if (special_target >= 0) {
@@ -2780,13 +2744,38 @@ static void ev_mux_process_target(size_t target_index)
             ev_transport_link_close(&failed_link);
         }
     }
+    return progressed && !did_finish;
 }
 
 static void ev_mux_tx_worker_step(void)
 {
     ev_mux_repl_worker_flush();
     for (size_t i = 0; i < EV_MUX_TARGET_COUNT; ++i) {
-        ev_mux_process_target(i);
+        // Fill the CDC endpoint and FIFO without sleeping between header,
+        // metadata and JPEG. Yield to other links on a short burst or stall.
+        unsigned budget = i == EV_TRANSPORT_USB ? EV_MUX_USB_BURST_WRITES : 1;
+        while (ev_mux_process_target(i) && --budget != 0) {
+        }
+    }
+}
+
+void ev_mux_usb_tx_ready(void)
+{
+    TaskHandle_t task = __atomic_load_n(&s_tx_task, __ATOMIC_ACQUIRE);
+    if (task != NULL) {
+        xTaskNotifyGive(task);
+    }
+}
+
+void ev_mux_usj_tx_ready_from_isr(void)
+{
+    TaskHandle_t task = __atomic_load_n(&s_tx_task, __ATOMIC_ACQUIRE);
+    if (task != NULL) {
+        BaseType_t wake = pdFALSE;
+        vTaskNotifyGiveFromISR(task, &wake);
+        if (wake) {
+            portYIELD_FROM_ISR();
+        }
     }
 }
 
@@ -2795,7 +2784,9 @@ static void ev_mux_tx_task(void *argument)
     (void)argument;
     for (;;) {
         ev_mux_tx_worker_step();
-        vTaskDelay(1);
+        // USB completions can arrive faster than the RTOS tick. Keep the
+        // one-tick fallback for new work, stalled hosts and other transports.
+        ulTaskNotifyTake(pdTRUE, 1);
     }
 }
 

@@ -84,6 +84,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Fixed
 
+- Prevent large EV-MUX previews from being replaced repeatedly during CRC calculation. Use ROM CRC32 and resume USB output on transfer completion. EV-MUX previews omit payload CRC32 by default on all transports, including TCP observers. Set `ESP_VISION_PREVIEW_CRC32_ENABLE` to `1` in `boards/<BOARD>/boardconfig.h` to restore checksums for all previews on that board.
+
 - Report unmounted USB MSC slots as not ready for load and eject while preserving writer state. Report disk capacity only for ready media, preserve active board-side storage leases during host requests, and scope EV-MUX session invalidation to leases.
 
 - Release the ESP32-S3 camera GDMA route on shutdown so the camera can reopen on a different DMA channel after LCD use.

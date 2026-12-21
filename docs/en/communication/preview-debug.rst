@@ -39,7 +39,7 @@ The host explicitly interrupts the infinite loop; ``finally`` supplies resource 
      gate [label = "owner / handshake / vmReady\npreview queue availability"];
      jpg [label = "JPEG encode"];
      newest [label = "latest pending preview\nreplace stale pending frame"];
-     mux [label = "preview.frame\nbinary payload + CRC"];
+     mux [label = "preview.frame\nbinary JPEG"];
      host [label = "verify scope + decode JPEG\nrender latest frame"];
      image -> flush -> gate -> jpg -> newest -> mux -> host;
    }
@@ -64,6 +64,12 @@ Conceptual metadata follows; actual seq, route, timestamp, sessionId and vmEpoch
 Payload begins directly with JPEG binary bytes. p is encoded JPEG size, not width times height or source RGB565 buffer size. Do not send JPEG payload to JSON/UTF-8 parsers.
 
 ``seq`` helps observe frame order, not request retransmission of missing preview frames. Render the latest complete image; discard other-session/old-epoch images to prevent showing the previous program after soft reset.
+
+By default, EV-MUX sends ``preview.frame`` with ``c=00000000`` on USB-OTG CDC, USB-Serial-JTAG, UART and TCP, including read-only TCP observers. Each board, including ``TEMPLATE``, sets ``ESP_VISION_PREVIEW_CRC32_ENABLE`` to ``0`` in the EV-MUX section of ``boards/<BOARD>/boardconfig.h``. To enable payload CRC32 for all previews on a board, change this setting to ``1`` and rebuild its firmware.
+
+Device Core still checks framing, applicable session and epoch fields, JPEG structure and dimensions. These checks cannot detect every change to compressed pixels. Enable CRC32 when diagnosing corruption, especially on UART. Capture responses retain CRC32. UVC sends MJPEG independently of EV-MUX.
+
+On firmware with built-in UVC, CDC and UVC share the TinyUSB worker. Transfer completions wake the worker between periodic polls. The two outputs can still contend for USB bandwidth and processing time. Measure complete, decodable JPEGs on each output separately.
 
 Preview, camera capture and LCD screenshots
 -------------------------------------------
@@ -111,7 +117,7 @@ Preview, camera capture and LCD screenshots
 
 **Figure 19: One-shot capture is delivered by its original RPC response, without waiting for another image channel.** Core exposes ``capture({ source: 'camera' | 'screen', format: 'jpeg' })`` and never substitutes one source for the other. Successful results contain ``{ data, mimeType, metadata }`` with dimensions in metadata. Failures may be JSON errors; check encoding/contentType before decoding.
 
-Before transmission, the shared JPEG encoder checks that its reported output length is positive and fits the allocated buffer, and validates the complete image structure against the source dimensions. This applies to camera capture, LCD capture and preview. Invalid encoder output is never queued as an image; capture returns ``JPEG_FAILED``. Core validates JPEG structure and metadata dimensions after EV-MUX length, EOF and CRC checks and session/epoch filtering. An invalid response rejects only its matching capture with ``INVALID_IMAGE``; an invalid preview is discarded with a diagnostic and never reaches image callbacks.
+Before transmission, the shared JPEG encoder checks that its reported output length is positive and fits the allocated buffer, and validates the complete image structure against the source dimensions. This applies to camera capture, LCD capture and preview. Invalid encoder output is never queued as an image; capture returns ``JPEG_FAILED``. Core validates JPEG structure and metadata dimensions after EV-MUX length, EOF and applicable CRC checks and session/epoch filtering. An invalid response rejects only its matching capture with ``INVALID_IMAGE``; an invalid preview is discarded with a diagnostic and never reaches image callbacks.
 
 The image checks cover self-contained 8-bit Huffman JPEG headers, bounded marker segments and table references, scan boundaries and final EOI without trailing bytes. They do not decode entropy-coded pixels. Full decoder verification remains part of hardware acceptance. A disconnected link can still leave partial bytes on the wire; the receiver must wait for a complete validated EV-MUX frame and discard incomplete input, rather than display it.
 
@@ -184,13 +190,13 @@ A preview client may connect to the same TCP port (3232 by default) and send ``u
 
 Up to two observers can watch alongside the exclusive USB, USJ, UART or TCP controller. A third observer receives ``OBSERVER_LIMIT``; one of the three TCP slots remains available for control. An observer's ``hello`` returns ``READ_ONLY``; Python, files, REPL and device control remain subject to owner authorization. To become a controller, use a separate connection. Observers receive only the explicitly published image channel and replies to their own requests; preview metadata does not expose the controller's session ID or execution identity. Its ``route`` field retains the current user-stream route; the observer socket is independent. This role separation does not add network authentication.
 
-Applications publish processed images with ``img.flush()``. Connecting does not start sensor capture. The existing JPEG preparation is shared with the control preview and bound UVC output; no HTTP server or additional JPEG encoding is introduced. Observers share one immutable JPEG copy and one CRC calculation per publication, with independent TX cursors. TCP coalesces the frame header, metadata, JPEG and trailer with scatter/gather ``sendmsg`` rather than issuing a separate send for every segment. It still sends a separate byte stream to each observer, so bandwidth grows with the number of viewers. The existing owner preview pool remains separate.
+Applications publish processed images with ``img.flush()``. Connecting does not start sensor capture. The existing JPEG preparation is shared with the control preview and bound UVC output; no HTTP server or additional JPEG encoding is introduced. Observers share one immutable JPEG copy and have independent TX cursors. When enabled, CRC32 is calculated once per publication for all observers. TCP coalesces the frame header, metadata, JPEG and trailer with scatter/gather ``sendmsg`` rather than issuing a separate send for every segment. It still sends a separate byte stream to each observer, so bandwidth grows with the number of viewers. The existing owner preview pool remains separate.
 
 RX parsers are allocated statically for real endpoint slots rather than a rectangular transport/slot table, avoiding unused serial parsers as TCP capacity grows. Temporary TCP send memory exhaustion is treated as backpressure within the same bounded deadline. Socket close runs outside the shared I/O lock, with a short send timeout bounding lwIP FIN-allocation retries. ``debug.info`` with ``scope:transport.stats`` includes ``lastTxTimeout`` (transport, slot, byte offset, total bytes, elapsed milliseconds and idle milliseconds) for diagnosis.
 
 At most three lazily allocated, reusable 256 KiB PSRAM slots serve observers (768 KiB maximum), with two small frame descriptors per observer. Frames that have not started may be replaced by the latest publication. Read-only frames have an 8000 ms absolute deadline and a 4000 ms no-progress deadline, advertised as ``tcp.observerFrameTimeoutMs`` and ``tcp.observerIdleTimeoutMs``. Progress refreshes the idle timer; replacing a frame before its first byte does not refresh either timer. Started frames finish within those budgets or their socket is closed; a slow observer does not hold the controller or another observer's queue. Generation checks prevent old frames or subscriptions from reaching a reconnected socket. Subscribed sockets need no control lease or keepalive and remain subscribed while idle; ``preview.unsubscribe`` returns the socket to normal idle reclamation.
 
-The host helper uses Python's standard library and its bounded EV-MUX parser. ``--view`` additionally requires ``ffplay`` on PATH; its bounded display queue keeps only the latest pending image. The wire parser retains frame boundaries and validates JPEG CRCs.
+The host helper uses Python's standard library and its bounded EV-MUX parser. ``--view`` additionally requires ``ffplay`` on PATH; its bounded display queue keeps only the latest pending image. The wire parser retains frame boundaries and verifies every nonzero payload CRC.
 
 .. code-block:: console
 

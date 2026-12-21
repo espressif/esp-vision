@@ -127,6 +127,12 @@ void vTaskDelay(TickType_t ticks)
     longjmp(s_task_yield, 1);
 }
 
+void mp_usbd_wait_for_transfer(uint32_t timeout_ms)
+{
+    assert(timeout_ms == 2 && !s_usb_locked);
+    vTaskDelay(pdMS_TO_TICKS(timeout_ms));
+}
+
 void mp_usbd_lock(void)
 {
     assert(!s_usb_locked);

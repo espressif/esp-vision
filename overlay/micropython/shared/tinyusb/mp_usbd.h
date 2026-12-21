@@ -163,6 +163,11 @@ void mp_usbd_cdc_transport_clear_rx_if_unmounted(void);
 // Run the TinyUSB device task
 void mp_usbd_task(void);
 
+#if CFG_TUD_VIDEO
+// Only the persistent built-in video worker may wait here, outside the USB lock.
+void mp_usbd_wait_for_transfer(uint32_t timeout_ms);
+#endif
+
 // Schedule a call to mp_usbd_task(), even if no USB interrupt has occurred
 void mp_usbd_schedule_task(void);
 

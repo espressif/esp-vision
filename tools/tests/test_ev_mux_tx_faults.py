@@ -21,8 +21,8 @@ class EvMuxTxFaultInjectionTest(unittest.TestCase):
 
         source = ROOT / "tools/tests/test_ev_mux_tx_faults.c"
         stubs = ROOT / "tools/tests/ev_mux_tx_stubs"
-        for spiram_enabled, iris_enabled in itertools.product((False, True), repeat=2):
-            with self.subTest(config_spiram=spiram_enabled, iris=iris_enabled):
+        for spiram_enabled, iris_enabled, preview_crc in itertools.product((False, True), repeat=3):
+            with self.subTest(config_spiram=spiram_enabled, iris=iris_enabled, preview_crc=preview_crc):
                 with tempfile.TemporaryDirectory(prefix="ev-mux-tx-") as temp_dir:
                     binary = pathlib.Path(temp_dir) / "test_ev_mux_tx_faults"
                     subprocess.run(
@@ -35,6 +35,7 @@ class EvMuxTxFaultInjectionTest(unittest.TestCase):
                             "-Wno-unused-variable",
                             f"-DCONFIG_SPIRAM={int(spiram_enabled)}",
                             f"-DESP_VISION_ENABLE_IRISFW={int(iris_enabled)}",
+                            f"-DESP_VISION_PREVIEW_CRC32_ENABLE={int(preview_crc)}",
                             f"-I{stubs}",
                             f"-I{ROOT / 'platform'}",
                             str(source),
