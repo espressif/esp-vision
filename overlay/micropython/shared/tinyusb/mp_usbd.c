@@ -24,7 +24,8 @@
  * THE SOFTWARE.
  */
 
-// ESP-VISION overlay: identical to the upstream v1.28.0 file except that
+// ESP-VISION overlay: on the upstream v1.28.0 baseline, wake the USB worker on
+// transfer completion and serialize calls to the shared USB stack.
 // mp_usbd_task() is serialized with a recursive mutex. The EV transport task
 // pumps the TinyUSB device stack concurrently with the main task (scheduler
 // callback, CDC poll/TX paths), and tud_task is not reentrant.
@@ -37,6 +38,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 
 // Guards every tud_task execution. Recursive because mp_usbd_task() is also
 // called while the lock is already held (e.g. from mp_usbd_cdc poll/pump).
@@ -77,10 +79,39 @@ void mp_usbd_task_callback(mp_sched_node_t *node) {
 
 #endif // !MICROPY_HW_ENABLE_USB_RUNTIME_DEVICE
 
+#if CFG_TUD_VIDEO
+// The built-in video worker already pumps the composite device when the VM
+// is busy. Its lifetime spans soft resets. Coalesce completions and retain a
+// timed poll for stream deadlines and hosts that stop reading.
+static TaskHandle_t usb_worker;
+
+void mp_usbd_wait_for_transfer(uint32_t timeout_ms) {
+    __atomic_store_n(&usb_worker, xTaskGetCurrentTaskHandle(), __ATOMIC_RELEASE);
+    TickType_t ticks = pdMS_TO_TICKS(timeout_ms);
+    ulTaskNotifyTake(pdTRUE, ticks ? ticks : 1);
+}
+#endif
+
 // Schedule the TinyUSB task on demand, when there is a new USB device event
 TU_ATTR_FAST_FUNC void MICROPY_WRAP_TUD_EVENT_HOOK_CB(tud_event_hook_cb)(uint8_t rhport, uint32_t eventid, bool in_isr) {
     mp_usbd_schedule_task();
     mp_hal_wake_main_task_from_isr();
+    #if CFG_TUD_VIDEO
+    if (eventid == DCD_EVENT_XFER_COMPLETE) {
+        TaskHandle_t worker = __atomic_load_n(&usb_worker, __ATOMIC_ACQUIRE);
+        if (worker != NULL) {
+            if (in_isr) {
+                BaseType_t wake = pdFALSE;
+                vTaskNotifyGiveFromISR(worker, &wake);
+                if (wake) {
+                    portYIELD_FROM_ISR();
+                }
+            } else {
+                xTaskNotifyGive(worker);
+            }
+        }
+    }
+    #endif
 }
 
 TU_ATTR_FAST_FUNC void mp_usbd_schedule_task(void) {

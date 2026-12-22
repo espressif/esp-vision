@@ -12,8 +12,6 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from preview_tcp import encode_frame
-import json
-import zlib
 from test_uvc import validate_evmux_preview
 
 
@@ -79,11 +77,15 @@ class RetainedEvmuxPreview(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'requires ffmpeg'):
                 self.validate(wire(payload) * 3)
 
-    def test_preview_without_wire_crc_is_rejected(self):
+    def test_all_preview_routes_accept_omitted_crc_and_require_valid_jpeg(self):
         payload = jpeg()
         meta = {'channel': 'preview.frame', 'contentType': 'image/jpeg', 'width': 320, 'height': 240}
-        with self.assertRaisesRegex(AssertionError, 'nonzero and exact'):
-            self.validate(wire(payload) * 2 + encode_frame(meta, payload, crc=False))
+        for route in ('usb', 'usj', 'uart', 'tcp'):
+            with self.subTest(route=route):
+                frames = self.validate(encode_frame(dict(meta, route=route), payload, crc=False) * 3)
+                self.assertEqual([frame.payload for frame in frames], [payload] * 3)
+                with self.assertRaises(ValueError):
+                    self.validate(encode_frame(dict(meta, route=route), payload[:-2], crc=False) * 3)
 
     def test_explicit_recorder_close_allows_only_provably_nonpreview_header(self):
         payload = jpeg()

@@ -330,6 +330,7 @@ class FirmwarePublicationGateTests(unittest.TestCase):
         function_checks = function_args[function_args.index("--checks") + 1].split(",")
         self.assertIn("--screen-output", function_args)
         self.assertEqual(len(function_checks), 25)
+        self.assertEqual(function_args[function_args.index("--preview-rate") + 1], "VGA")
         self.assertIn("python_image_contract", function_checks)
         self.assertIn("ean13", function_checks)
         self.assertTrue({"discovery", "communication", "reconnect", "modules", "ulab"} <= set(function_checks))
@@ -348,6 +349,9 @@ class FirmwarePublicationGateTests(unittest.TestCase):
                 self.assertEqual(checks, [check for check in function_checks if check not in omitted] + list(extra))
                 if extra:
                     self.assertEqual(arguments[arguments.index("--role") + 1], "usj")
+                    self.assertEqual(arguments[arguments.index("--preview-rate") + 1], "VGA")
+                else:
+                    self.assertNotIn("--preview-rate", arguments)
                 self.assertEqual(len(checks), count)
                 self.assertIn("--require-all", arguments)
                 self.assertIn("--output", arguments)

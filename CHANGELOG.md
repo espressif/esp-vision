@@ -6,6 +6,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Added
 
+- Extend the existing preview check with optional fixed-window SDK timing at a selected frame size. Report the board, route, pixel format and mean JPEG size. Record UVC packet checksums, empty buffers, timestamp gaps and strict decode failures, with optional direct and concurrent camera tests.
+
 - Add firmware, online flashing and a board gallery entry for EQUES-EQ5M (`EQUES_EQ5M`), the ESP32-P4X camera module for the ESP-Vision AI Camera at CES 2027.
 
 - Let root `idf.py flash` and `app-flash` enter ROM automatically from ESP-VISION USB-OTG CDC, verify the re-enumerated board and reconnect the following monitor without a separate Device CLI installation.
@@ -84,7 +86,11 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Fixed
 
+- Prevent large EV-MUX previews from being replaced repeatedly during CRC calculation. Use ROM CRC32 and resume USB output on transfer completion. EV-MUX previews omit payload CRC32 by default on all transports, including TCP observers. Set `ESP_VISION_PREVIEW_CRC32_ENABLE` to `1` in `boards/<BOARD>/boardconfig.h` to restore checksums for all previews on that board.
+
 - Report unmounted USB MSC slots as not ready for load and eject while preserving writer state. Report disk capacity only for ready media, preserve active board-side storage leases during host requests, and scope EV-MUX session invalidation to leases.
+
+- Fill the ESP32-P4 high-speed UVC transmit FIFO during endpoint scheduling when a complete packet fits, avoiding a second interrupt before the next microframe.
 
 - Release the ESP32-S3 camera GDMA route on shutdown so the camera can reopen on a different DMA channel after LCD use.
 

@@ -75,6 +75,22 @@
 
 ``--checks`` 接受 ``all`` 或逗号分隔的检查名。摄像头/显示检查包括 ``identity``、``memory``、``camera``、``framesizes``、``pixformats``、``orientation``、``ipa_stats``、``snapshot_rate``、``preview``、``image_ops``、``display``、``display_stream``、``camera_display_lifecycle``、``image_copy_to_fb``、``image_transform_argument``、``sensor_snapshot_buffer``、``memory_policy``、``espdl_inference``、``isp_ccm_frames`` 和 ``isp_lsc_display``。``all`` 选择标准检查集。部分板卡可能缺少相关硬件，报告须分别记录通过、失败和因缺少能力而跳过的项目。初次实验只测试当前硬件，最终提交才由 CI 运行完整固件矩阵。
 
+预览帧率与 UVC
+~~~~~~~~~~~~~~~~~~~~~
+
+在 ``preview`` 检查中加入 ``--preview-rate FRAMESIZE`` 可选参数。第一阶段仍按 ``--frames`` 和 ``--framesize`` 验证收帧，默认刷新 30 帧 QVGA。第二阶段使用指定的分辨率和相同的 ``--pixformat`` 测速，结果写入 ``data.rate``，不改变其他检查的设置。保持同一块板、光照和画面，每项运行两轮。先核对物理设备身份，确认设备空闲并独占接口。单独测预览时关闭 UVC。该检查会运行摄像头程序，结束后关闭传感器。
+
+.. code-block:: console
+
+   npm --prefix host/device-core run test:hardware -- --serial "$CDC" --role usb --expect-device-id "$DEVICE_ID" --checks preview --preview-rate VGA --require-all
+   npm --prefix host/device-core run test:hardware -- --serial "$USJ" --role usj --expect-device-id "$DEVICE_ID" --checks preview --preview-rate VGA --require-all
+
+上例的测速阶段使用 RGB565 VGA，预热 700 ms 后持续采集并刷新 10 秒。从 SDK 首次收到预览回调后 1 秒开始，连续统计四个 2 秒窗口内通过结构校验的 JPEG。该指标仅衡量 SDK 接收速率，浏览器渲染需另测。任一窗口无帧、接口或尺寸不符、新增无效图像都会导致检查失败。
+
+按板型、接口、分辨率和 UVC 绑定状态（``0`` 单独预览，``1`` 并发）选择基准。P4X-EYE 的初始基准各取自 IDF 5.5.6 下的两轮 RGB565 测量，其他像素格式暂未标定。下限暂取基准帧率的 70%，平均 JPEG 较大时再乘以基准与实测平均字节数之比。USJ 有 100 ms 间隔限制，因此小图不提高下限。8 秒总体或至少两个窗口低于下限即失败。``unprofiled`` 仅检查连续性和有效性，新增板型应在对应接口上多轮测量后标定。
+
+在 Linux 上为 ``tools/test_uvc.py`` 指定新的输出目录、同一设备的 CDC 和视频节点，并加上 ``--camera-load``。该选项在严格验收基础上增加 QVGA、VGA 的直写和预览绑定测试。各采集 95 个包，协商档位均为 MJPEG 320×240@10，VGA 指输入和实际 JPEG 尺寸。将 MJPEG、framecrc 和视频日志放在一起，用 ``tools/uvc_report.py`` 分别统计空包、时间戳间隔异常和 Pillow 与 FFmpeg 严格解码失败。相机帧率只计入第 2 秒至第 9 秒前尺寸正确且可解码的帧，并排除启动画面。分项复测通过不能抵消整套验收失败。
+
 ISP 图像与内存检查
 ~~~~~~~~~~~~~~~~~~
 

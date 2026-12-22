@@ -8,7 +8,7 @@ import { createDevice } from '../src/index.js'
 import { DEVICE_CHECKS, TARGET_CHECKS, runDeviceChecks, saveJpeg } from './device-checks.mjs'
 import { USJ_CHECKS } from './usj-checks.mjs'
 
-export const usage = 'Usage: npm run test:hardware -- (--tcp HOST[:PORT] | --serial PATH) [--role usj|usb|uart] [--expect-board BOARD] [--expect-firmware-version VERSION] [--write] [--capture] [--checks all|CSV] [--require-all] [--frames N] [--framesize QVGA] [--pixformat RGB565] [--quality 60] [--frame-timeout SECONDS] [--display-hold SECONDS] [--output CAMERA.jpg] [--screen-output LCD.jpg] [--model MODEL.espdl | --model-device-path /ABSOLUTE/PATH.espdl] [--model-sha256 HEX] [--timeout MILLISECONDS]'
+export const usage = 'Usage: npm run test:hardware -- (--tcp HOST[:PORT] | --serial PATH) [--role usj|usb|uart] [--expect-board BOARD] [--expect-device-id ID] [--expect-firmware-version VERSION] [--write] [--capture] [--checks all|CSV] [--require-all] [--frames N] [--framesize QVGA] [--preview-rate FRAMESIZE] [--pixformat RGB565] [--quality 60] [--frame-timeout SECONDS] [--display-hold SECONDS] [--output CAMERA.jpg] [--screen-output LCD.jpg] [--model MODEL.espdl | --model-device-path /ABSOLUTE/PATH.espdl] [--model-sha256 HEX] [--timeout MILLISECONDS]'
 const fail = (code, message) => Object.assign(new Error(message), { code })
 
 export function parseArgs(args) {
@@ -18,7 +18,7 @@ export function parseArgs(args) {
     const option = args[index]
     if (option === '--help') return { help: true }
     if (['--write', '--capture', '--require-all'].includes(option)) { options[option === '--require-all' ? 'requireAll' : option.slice(2)] = true; continue }
-    if (!['--tcp', '--serial', '--role', '--python', '--timeout', '--checks', '--screen-output', '--output', '--frames', '--display-hold', '--framesize', '--pixformat', '--quality', '--frame-timeout', '--expect-board', '--expect-firmware-version', '--model', '--model-device-path', '--model-sha256'].includes(option)) throw fail('ARGUMENT', 'Unknown argument')
+    if (!['--tcp', '--serial', '--role', '--python', '--timeout', '--checks', '--screen-output', '--output', '--frames', '--display-hold', '--framesize', '--preview-rate', '--pixformat', '--quality', '--frame-timeout', '--expect-board', '--expect-device-id', '--expect-firmware-version', '--model', '--model-device-path', '--model-sha256'].includes(option)) throw fail('ARGUMENT', 'Unknown argument')
     const value = args[++index]
     if (!value || value.startsWith('--')) throw fail('ARGUMENT', 'Missing argument value')
     const key = option.slice(2).replace(/-([a-z])/g, (_match, letter) => letter.toUpperCase())
@@ -40,7 +40,9 @@ export function parseArgs(args) {
   if (!Number.isInteger(options.quality) || options.quality < 1 || options.quality > 100) throw fail('ARGUMENT', 'Quality must be 1 to 100')
   if (!Number.isFinite(options.frameTimeout) || options.frameTimeout <= 0 || options.frameTimeout > 120) throw fail('ARGUMENT', 'Frame timeout must be positive and at most 120 seconds')
   if (!Number.isFinite(options.displayHold) || options.displayHold < 0 || options.displayHold > 60) throw fail('ARGUMENT', 'Display hold must be 0 to 60 seconds')
-  if (![options.framesize, options.pixformat].every(value => /^[A-Z][A-Z0-9_]{0,30}$/.test(value))) throw fail('ARGUMENT', 'Sensor settings must be uppercase constant names')
+  const sensorSettings = [options.framesize, options.pixformat]
+  if (options.previewRate) sensorSettings.push(options.previewRate)
+  if (!sensorSettings.every(value => /^[A-Z][A-Z0-9_]{0,30}$/.test(value))) throw fail('ARGUMENT', 'Sensor settings must be uppercase constant names')
   if (options.modelSha256 && !/^[a-f0-9]{64}$/.test(options.modelSha256)) throw fail('ARGUMENT', 'Model SHA-256 must be 64 lowercase hexadecimal characters')
   if (options.modelDevicePath && (options.model || !options.modelSha256 || !options.checks.includes('python_owner_reload')
       || !/^\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.espdl$/.test(options.modelDevicePath)
@@ -62,6 +64,10 @@ export function parseArgs(args) {
   } else {
     options.role ??= 'usj'
     if (!['usj', 'usb', 'uart'].includes(options.role)) throw fail('ARGUMENT', 'Serial role must be usj, usb or uart')
+  }
+  if (options.previewRate) {
+    if (!options.checks.includes('preview')) throw fail('ARGUMENT', '--preview-rate requires the preview check')
+    if (!['usj', 'usb'].includes(options.role)) throw fail('ARGUMENT', 'Preview timing requires USB CDC or USB Serial/JTAG')
   }
   if (USJ_CHECKS.some(name => options.checks.includes(name)) && options.role !== 'usj') {
     throw fail('ARGUMENT', 'USJ checks require --serial PATH --role usj')
@@ -86,9 +92,10 @@ export async function checkHardware(options, { device = createDevice({ transport
   const path = `/evhc_${nonce}.bin`
   const cancelled = () => { if (controller.signal.aborted) throw controller.signal.reason }
   try {
-    await device.connect({ role: options.role, timeout: Math.min(options.timeout, 30000), signal: controller.signal })
+    await device.connect({ role: options.role, probeRepl: !options.expectDeviceId, timeout: Math.min(options.timeout, 30000), signal: controller.signal })
     cancelled()
     const status = await device.inspect({ fields: ['identity', 'capabilities', 'runtime'], signal: controller.signal })
+    if (options.expectDeviceId && status.identity?.deviceId !== options.expectDeviceId) throw fail('DEVICE_MISMATCH', 'Connected device does not match the requested ID')
     if (options.expectBoard && status.identity?.board !== options.expectBoard) throw fail('BOARD_MISMATCH', 'Connected board does not match the requested board')
     if (options.expectFirmwareVersion && status.identity?.firmwareVersion !== options.expectFirmwareVersion) throw fail('FIRMWARE_MISMATCH', 'Running firmware does not match the selected build artifact')
     // Only selected public identity fields are logged; never network credentials or Python output.

@@ -39,7 +39,7 @@ UVC 使用 USB 等时传输。任何失败或短包都会终止当前帧，固�
      gate [label = "owner / handshake / vmReady\npreview queue availability"];
      jpg [label = "JPEG encode"];
      newest [label = "latest pending preview\nreplace stale pending frame"];
-     mux [label = "preview.frame\nbinary payload + CRC"];
+     mux [label = "preview.frame\nbinary JPEG"];
      host [label = "verify scope + decode JPEG\nrender latest frame"];
      image -> flush -> gate -> jpg -> newest -> mux -> host;
    }
@@ -64,6 +64,12 @@ UVC 使用 USB 等时传输。任何失败或短包都会终止当前帧，固�
 payload 直接从 JPEG 的二进制字节开始，p 是编码后 JPEG 字节数，不是 width × height，也不是 source RGB565 帧缓冲大小。主机不应把 JPEG payload 交给 JSON/UTF-8 parser。
 
 ``seq`` 可帮助观察帧序列，但丢帧不应按“缺哪一帧就补传哪一帧”理解。主机可保留最新完整图像用于渲染，旧 session/epoch 的图像必须丢弃，不能在软复位后闪回上一程序的画面。
+
+EV-MUX 默认在 USB-OTG CDC、USB-Serial-JTAG、UART 和 TCP 上发送 ``c=00000000`` 的 ``preview.frame``，包括发给只读 TCP 旁观者的预览帧。各板及 ``TEMPLATE`` 的 ``boards/<BOARD>/boardconfig.h`` 在 EV-MUX 配置区将 ``ESP_VISION_PREVIEW_CRC32_ENABLE`` 默认设为 ``0``。将目标板的该宏改为 ``1`` 并重新编译固件，即可为该板的所有预览启用载荷 CRC32。
+
+Device Core 仍检查帧边界、适用的会话和 VM 代次字段、JPEG 结构与尺寸。这些检查无法发现压缩图像内容的所有变化。排查图像损坏时，尤其是使用 UART 时，建议开启 CRC32。抓图响应保留 CRC32。UVC 独立发送 MJPEG，不经过 EV-MUX。
+
+启用内置 UVC 时，CDC 和 UVC 共用 TinyUSB 工作任务。除了定时轮询，传输完成事件也会唤醒该任务。两路输出仍会争用 USB 带宽和处理时间，测量时应分别统计两路完整、可解码的 JPEG 帧。
 
 Preview、摄像头与 LCD 三条图像路径
 ----------------------------------
@@ -111,7 +117,7 @@ Preview、摄像头与 LCD 三条图像路径
 
 **图 19：单次抓图由原 RPC 响应交付，不等待另一个图像 channel。** Core 对外统一为 ``capture({ source: 'camera' | 'screen', format: 'jpeg' })``；两种来源不会相互回退。成功结果是 ``{ data, mimeType, metadata }``，metadata 包含尺寸；失败仍可为 JSON error，客户端须先检查 encoding/contentType。
 
-发送前，共享 JPEG 编码器先确认返回长度为正且不超过已分配缓冲区，并验证图像结构及其与源图像的尺寸一致性。摄像头抓图、LCD 抓屏和预览均经过这一入口。异常输出不会作为图像进入队列；抓图返回 ``JPEG_FAILED``。Core 在 EV-MUX 长度、EOF、CRC 和 session/epoch 检查之后验证 JPEG 结构及元数据尺寸。坏响应仅使对应抓图立即返回 ``INVALID_IMAGE``；坏预览记录诊断后整帧丢弃，不进入图像回调。
+发送前，共享 JPEG 编码器先确认返回长度为正且不超过已分配缓冲区，并验证图像结构及其与源图像的尺寸一致性。摄像头抓图、LCD 抓屏和预览均经过这一入口。异常输出不会作为图像进入队列；抓图返回 ``JPEG_FAILED``。Core 在 EV-MUX 长度、EOF、适用的 CRC 和 session/epoch 检查之后验证 JPEG 结构及元数据尺寸。坏响应仅使对应抓图立即返回 ``INVALID_IMAGE``；坏预览记录诊断后整帧丢弃，不进入图像回调。
 
 图像检查覆盖自包含的 8 位 Huffman JPEG 头、有界标记段与编码表引用、扫描边界及无尾随数据的最终 EOI，不对熵编码像素执行完整解码。完整解码验证仍属于真机验收。链路中途断开仍可能留下部分字节；接收端必须等待完整、校验通过的 EV-MUX 帧，丢弃不完整输入，不能直接显示。
 
@@ -184,13 +190,13 @@ TCP 只读预览
 
 最多两个旁观者可与独占的 USB、USJ、UART 或 TCP 控制者并存。第三个旁观者收到 ``OBSERVER_LIMIT``，三个 TCP 槽中保留一个给控制连接。旁观者连接的 ``hello`` 返回 ``READ_ONLY``；Python、文件、REPL 和设备控制仍须通过 owner 授权。需要控制时使用另一条连接。旁观者只收到主动发布的图像和自身请求的响应，预览 metadata 不含控制者的会话 ID 或执行身份；其中 ``route`` 保留当前 user stream 的路由值，旁观者 socket 独立传输。这种角色隔离不增加网络身份认证。
 
-应用通过 ``img.flush()`` 发布处理后的图像，连接本身不会启动 sensor。复用控制预览和已绑定 UVC 的 JPEG 准备过程，不增加 HTTP 服务或重复 JPEG 编码。每次发布只为所有旁观者复制一份不可变 JPEG、计算一次 CRC，每个连接独立维护发送位置。TCP 通过 scatter/gather ``sendmsg`` 聚合帧头、metadata、JPEG 和帧尾，避免每个片段单独 send。TCP 仍须向每个旁观者发送数据，因此网络带宽随人数增加；既有 owner 预览池保持独立。
+应用通过 ``img.flush()`` 发布处理后的图像，连接本身不会启动 sensor。复用控制预览和已绑定 UVC 的 JPEG 准备过程，不增加 HTTP 服务或重复 JPEG 编码。每次发布只为所有旁观者复制一份不可变 JPEG，每个连接独立维护发送位置。启用 CRC32 后，每次发布只为所有旁观者计算一次校验值。TCP 通过 scatter/gather ``sendmsg`` 聚合帧头、metadata、JPEG 和帧尾，避免每个片段单独 send。TCP 仍须向每个旁观者发送数据，因此网络带宽随人数增加；既有 owner 预览池保持独立。
 
 RX 解析器按实际端点槽位静态分配，避免扩大 TCP 容量时重复为串口分配闲置解析器。TCP 发送时临时内存不足按背压处理，仍受同一有界期限约束。socket 关闭操作在共享 I/O 锁外进行，并使用短发送超时限制 lwIP 分配 FIN 时的重试等待。``debug.info`` 的 ``scope:transport.stats`` 提供 ``lastTxTimeout``，记录最近一次超时的端点、槽位、发送位置、总字节数、经过时间和无进展时间。
 
 旁观者共用最多三个延迟分配、持续复用的 256 KiB PSRAM 槽（上限 768 KiB），每个旁观者有两个小型帧描述符。尚未开始发送的帧可替换为最新帧；只读帧总期限为 8000 ms，无进展期限为 4000 ms，分别通过 ``tcp.observerFrameTimeoutMs`` 和 ``tcp.observerIdleTimeoutMs`` 上报。每次发送进展刷新空闲计时，替换首字节尚未发出的帧不会刷新任一期限。已开始的帧必须在这些预算内完成，否则关闭该 socket。慢旁观者不会占住控制者或另一旁观者的队列。link generation 校验防止旧帧及旧订阅串入重连后的 socket。订阅期间无需控制租约或 keepalive，空闲时可保持连接；取消订阅后恢复普通空闲回收。
 
-主机脚本仅使用 Python 标准库和内置有界 EV-MUX 解析器；``--view`` 还需要 PATH 上存在 ``ffplay``，其显示队列仅保留最新待显示图像。传输解析始终保留帧边界并校验 JPEG CRC。
+主机脚本仅使用 Python 标准库和内置有界 EV-MUX 解析器；``--view`` 还需要 PATH 上存在 ``ffplay``，其显示队列仅保留最新待显示图像。传输解析始终保留帧边界并验证所有非零载荷 CRC。
 
 .. code-block:: console
 

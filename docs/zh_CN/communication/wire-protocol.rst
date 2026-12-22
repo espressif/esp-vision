@@ -46,7 +46,7 @@
 
 H/P 使用 UTF-8 或实际二进制的**字节数**。例如字符“你”通常占三个 UTF-8 字节，不能把 JavaScript 字符串 length 直接当成 payload_bytes。
 
-CRC32 只覆盖 payload，不覆盖 metadata/header；使用标准 CRC32（主机 Python 可用 ``zlib.crc32(payload) & 0xffffffff``），以八位十六进制表示。设备生成的帧带 payload CRC；入站命令 ``c=00000000`` 被解释为跳过校验。CRC 提供损坏检测，不提供身份认证，也不证明操作最终完成。
+CRC32 只覆盖 payload，不覆盖 metadata/header；使用标准 CRC32（主机 Python 可用 ``zlib.crc32(payload) & 0xffffffff``），以八位十六进制表示。双向传输中，``c=00000000`` 表示跳过校验。固件在所有通道发送 ``preview.frame`` 时默认使用该值，包括发给 TCP 旁观者的预览帧。将 ``ESP_VISION_PREVIEW_CRC32_ENABLE`` 设为 ``1`` 可为所有预览启用 CRC32。抓图响应及其他非空设备载荷仍计算 CRC32。CRC 提供损坏检测，不提供身份认证，也不证明操作最终完成。
 
 JPEG 响应和预览还需独立验证图像有效性。固件在入队前校验编码输出，Core 在交付前再次检查 JPEG 结构与尺寸；不能只凭 EV-MUX 帧完整或 CRC 正确就交付图像。坏抓图响应在本地返回 ``INVALID_IMAGE``，坏预览整帧丢弃；校验范围及限制见 :doc:`preview-debug`。
 
@@ -70,7 +70,7 @@ JPEG 响应和预览还需独立验证图像有效性。固件在入队前校验
      header [label = "read bounded header"];
      meta [label = "read exactly H bytes"];
      payload [label = "read exactly P bytes"];
-     eof [label = "check EOF + payload CRC"];
+     eof [label = "check EOF + optional CRC"];
      dispatch [label = "validate metadata / scope\ndispatch complete frame"];
      sof -> header -> meta -> payload -> eof -> dispatch;
      dispatch -> sof;

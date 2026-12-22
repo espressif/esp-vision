@@ -33,7 +33,10 @@ test('CI keeps its qualified hardware suite explicit while manual ISP checks rem
       assert.equal(role, 'uart')
       assert.match(command, /--port "\$ESPPORT"/)
     }
+    const rateSize = command.match(/(?:^|\s)--preview-rate\s+(\S+)/)?.[1]
+    assert.equal(rateSize, index < 2 ? 'VGA' : undefined)
     const selected = parseArgs(['--serial', 'policy-test', '--role', role, '--checks', selections[0][1], '--require-all',
+      ...(rateSize ? ['--preview-rate', rateSize] : []),
       ...(screenOutput ? ['--screen-output', 'screen.jpg'] : [])])
     assert.deepEqual(selected.checks, expectedByJob[index])
     assert.equal(selected.requireAll, true)

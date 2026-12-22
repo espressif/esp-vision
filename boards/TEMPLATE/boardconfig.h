@@ -37,6 +37,7 @@
 #define ESP_VISION_WIFI_DEFAULT_PASSWORD            ""
 #define ESP_VISION_TRANSPORT_DEFAULT_SINK          "usj"
 #define ESP_VISION_TRANSPORT_FALLBACK_SINK         "usj"
+#define ESP_VISION_PREVIEW_CRC32_ENABLE            (0)
 #define ESP_VISION_ENABLE_TCP_TRANSPORT            (0)
 #define ESP_VISION_TCP_PORT                        (3232)
 

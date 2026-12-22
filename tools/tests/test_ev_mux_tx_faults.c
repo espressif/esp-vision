@@ -329,6 +329,7 @@ static ev_link_ref_t mock_tcp_link(uint8_t slot)
 bool ev_transport_link_is_current(const ev_link_ref_t *link)
 {
     if ((link == NULL) || ((link->transport_id != EV_TRANSPORT_TCP) &&
+                           (link->transport_id != EV_TRANSPORT_USJ) &&
                            (link->transport_id != EV_TRANSPORT_UART) &&
                            (link->transport_id != EV_TRANSPORT_USB)) ||
             (link->slot >= EV_TRANSPORT_TCP_LINKS)) {
@@ -463,6 +464,7 @@ typedef struct {
     const uint8_t *payload;
     size_t payload_len;
     size_t total_len;
+    uint32_t crc;
 } mock_parsed_frame_t;
 
 static bool mock_parse_frame(const uint8_t *wire,
@@ -511,7 +513,7 @@ static bool mock_parse_frame(const uint8_t *wire,
     out->payload = wire + offset + header_len + metadata_len;
     out->payload_len = payload_len;
     out->total_len = total_len;
-    (void)crc;
+    out->crc = crc;
     return true;
 }
 
@@ -534,14 +536,15 @@ static size_t mock_drain_worker(void)
     return s_mock_links[0].output_len;
 }
 
-static size_t mock_make_frame(const char *metadata,
-                              const uint8_t *payload,
-                              size_t payload_len,
-                              uint8_t *out,
-                              size_t out_capacity)
+static size_t mock_make_frame_with_crc(const char *metadata,
+                                       const uint8_t *payload,
+                                       size_t payload_len,
+                                       uint8_t *out,
+                                       size_t out_capacity,
+                                       bool checksum)
 {
     char header[EV_MUX_HEADER_MAX];
-    uint32_t crc = ev_mux_crc32(payload, payload_len);
+    uint32_t crc = checksum ? ev_mux_crc32(payload, payload_len) : 0;
     int header_len = snprintf(header,
                               sizeof(header),
                               "\x1e"
@@ -558,6 +561,18 @@ static size_t mock_make_frame(const char *metadata,
     memcpy(out + header_len + metadata_len, payload, payload_len);
     out[total - 1] = 0x1f;
     return total;
+}
+
+static size_t mock_make_frame(const char *metadata, const uint8_t *payload, size_t payload_len,
+                              uint8_t *out, size_t out_capacity)
+{
+    return mock_make_frame_with_crc(metadata, payload, payload_len, out, out_capacity, true);
+}
+
+static size_t mock_make_preview(const char *metadata, const uint8_t *payload, size_t payload_len,
+                                uint8_t *out, size_t out_capacity)
+{
+    return mock_make_frame_with_crc(metadata, payload, payload_len, out, out_capacity, ESP_VISION_PREVIEW_CRC32_ENABLE);
 }
 
 static void mock_completion(esp_err_t result,
@@ -910,11 +925,11 @@ static void test_partial_preview_finishes_before_release_ack(void)
     assert(s_mock_session.state == EV_SESSION_FREE);
 
     uint8_t expected[1024];
-    size_t expected_len = mock_make_frame(bound_preview_metadata,
-                                          preview_payload,
-                                          sizeof(preview_payload),
-                                          expected,
-                                          sizeof(expected));
+    size_t expected_len = mock_make_preview(bound_preview_metadata,
+                                            preview_payload,
+                                            sizeof(preview_payload),
+                                            expected,
+                                            sizeof(expected));
     expected_len += mock_make_frame(ack_metadata,
                                     (const uint8_t *)ack_payload,
                                     sizeof(ack_payload) - 1,
@@ -1060,6 +1075,61 @@ static void test_partial_old_generation_is_not_sent_to_new_owner(void)
     assert(s_targets[EV_MUX_SERIAL_TARGETS].frames_used == 0);
 }
 
+static void test_preview_crc_policy_and_usb_progress(void)
+{
+    static const char session[] = "0123456789abcdef0123456789abcdef";
+    static const char metadata[] = "{\"channel\":\"preview.frame\",\"type\":\"data\",\"seq\":1}";
+    static uint8_t payload[20 * 1024];
+    memset(payload, 0x5a, sizeof(payload));
+    assert(ev_mux_crc32("123456789", 9) == 0xcbf43926);
+    assert(ev_mux_crc32(NULL, 0) == 0);
+    const ev_transport_id_t routes[] = {
+        EV_TRANSPORT_USB, EV_TRANSPORT_USJ, EV_TRANSPORT_UART, EV_TRANSPORT_TCP,
+    };
+    for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); ++i) {
+        mock_reset_mux();
+        ev_link_ref_t link = { .transport_id = routes[i], .generation = 1 };
+        mock_set_owner(&link, session);
+        ev_mux_submit_options_t options = {
+            .link = &link, .session_id = session, .vm_epoch = 23, .tx_class = EV_MUX_TX_PREVIEW,
+        };
+        s_max_write = 512;
+        assert(ev_mux_submit_preview_link(&options, metadata, payload, sizeof(payload)) == ESP_OK);
+        s_would_block_calls = 1;
+        ev_mux_tx_worker_step();
+        assert(s_write_calls == 1 && s_mock_links[0].output_len == 0);
+        ev_mux_tx_worker_step();
+        assert(s_preview_active >= 0);
+        if (routes[i] == EV_TRANSPORT_USB) {
+            assert(s_write_calls == 1 + EV_MUX_USB_BURST_WRITES);
+        }
+        // A new publication cannot replace a large frame already in flight.
+        assert(ev_mux_submit_preview_link(&options, metadata, "next", 4) == ESP_OK);
+        mock_drain_worker();
+        mock_link_t *sink = &s_mock_links[0];
+        mock_parsed_frame_t first, next;
+        assert(mock_parse_frame(sink->output, sink->output_len, 0, &first));
+        assert(first.payload_len == sizeof(payload) && memcmp(payload, first.payload, sizeof(payload)) == 0);
+        assert(mock_parse_frame(sink->output, sink->output_len, first.total_len, &next));
+        assert(next.payload_len == 4 && memcmp(next.payload, "next", 4) == 0);
+        assert(first.crc == (ESP_VISION_PREVIEW_CRC32_ENABLE ? ev_mux_crc32(payload, sizeof(payload)) : 0));
+        assert(next.crc == (ESP_VISION_PREVIEW_CRC32_ENABLE ? ev_mux_crc32("next", 4) : 0));
+
+        // A large capture response on every route must still be protected.
+        sink->output_len = 0;
+        options.tx_class = EV_MUX_TX_CONTROL;
+        const char capture_meta[] = "{\"channel\":\"debug.rpc\",\"type\":\"rsp\",\"seq\":2,\"method\":\"debug.capture_frame\"}";
+        assert(ev_mux_submit_large_link(&options, capture_meta, payload, sizeof(payload), NULL) == ESP_OK);
+        mock_drain_worker();
+        mock_parsed_frame_t capture;
+        assert(mock_parse_frame(sink->output, sink->output_len, 0, &capture));
+        assert(capture.crc == ev_mux_crc32(payload, sizeof(payload)));
+    }
+    ev_mux_usb_tx_ready();
+    ev_mux_usj_tx_ready_from_isr();
+    assert(ulTaskNotifyTake(pdTRUE, 1) == 2);
+}
+
 static void test_lazy_pools_latest_preview_and_large_copy(void)
 {
     mock_reset_mux();
@@ -1089,11 +1159,11 @@ static void test_lazy_pools_latest_preview_and_large_copy(void)
         ev_mux_process_target(3);
     }
     uint8_t expected_preview[128];
-    size_t expected_preview_len = mock_make_frame("{\"p\":2}",
-                                                  (const uint8_t *)"latest",
-                                                  6,
-                                                  expected_preview,
-                                                  sizeof(expected_preview));
+    size_t expected_preview_len = mock_make_preview("{\"p\":2}",
+                                                    (const uint8_t *)"latest",
+                                                    6,
+                                                    expected_preview,
+                                                    sizeof(expected_preview));
     assert(s_mock_links[0].output_len == expected_preview_len);
     assert(memcmp(s_mock_links[0].output, expected_preview, expected_preview_len) == 0);
 
@@ -1213,11 +1283,11 @@ static void test_partial_preview_lock_miss_preserves_frame_boundary(void)
                            __ATOMIC_ACQUIRE) == 0);
 
     uint8_t expected[1024];
-    size_t expected_len = mock_make_frame(preview_metadata,
-                                          preview_payload,
-                                          sizeof(preview_payload),
-                                          expected,
-                                          sizeof(expected));
+    size_t expected_len = mock_make_preview(preview_metadata,
+                                            preview_payload,
+                                            sizeof(preview_payload),
+                                            expected,
+                                            sizeof(expected));
     expected_len += mock_make_frame(control_metadata,
                                     (const uint8_t *)"c",
                                     1,
@@ -1979,6 +2049,7 @@ static void test_observers_share_payload_and_reserve_control_slot(void)
         assert(frame.payload_len == sizeof(bytes));
         assert(frame.payload[0] == 'A' && frame.payload[sizeof(bytes) - 1] == 'A');
         assert(!frame.metadata.has_session_id && !frame.metadata.has_vm_epoch);
+        assert(frame.crc == (ESP_VISION_PREVIEW_CRC32_ENABLE ? ev_mux_crc32(frame.payload, frame.payload_len) : 0));
         assert(frame.total_len == s_mock_links[i].output_len);
     }
     assert(s_mock_links[2].output_len == 0 && s_mock_owner);
@@ -2102,8 +2173,8 @@ static void test_tcp_vectors_coalesce_complete_frame_and_preserve_short_cursor(v
         assert(ev_mux_preview_publish_observers(observer_metadata, "jpeg", 4) == ESP_OK);
         mock_drain_worker();
         uint8_t expected[512];
-        size_t length = mock_make_frame(observer_metadata, (const uint8_t *)"jpeg", 4,
-                                        expected, sizeof(expected));
+        size_t length = mock_make_preview(observer_metadata, (const uint8_t *)"jpeg", 4,
+                                          expected, sizeof(expected));
         assert(s_mock_links[0].output_len == length);
         assert(memcmp(s_mock_links[0].output, expected, length) == 0);
         assert(short_write || s_write_calls == 1);
@@ -2538,6 +2609,7 @@ int main(void)
     test_partial_repl_finishes_before_release_ack();
     test_partial_repl_deadline_cancels_release_ack();
     test_partial_old_generation_is_not_sent_to_new_owner();
+    test_preview_crc_policy_and_usb_progress();
     test_lazy_pools_latest_preview_and_large_copy();
     test_partial_preview_lock_miss_preserves_frame_boundary();
     test_partial_large_frame_lock_miss_preserves_frame_boundary();

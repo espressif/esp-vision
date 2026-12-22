@@ -38,3 +38,30 @@ static inline void vTaskDelay(TickType_t ticks)
 {
     ev_mux_test_delay_hook(ticks);
 }
+
+static unsigned ev_mux_test_notifications;
+
+static inline void xTaskNotifyGive(TaskHandle_t task)
+{
+    (void)task;
+    ++ev_mux_test_notifications;
+}
+
+static inline void vTaskNotifyGiveFromISR(TaskHandle_t task, BaseType_t *wake)
+{
+    xTaskNotifyGive(task);
+    *wake = pdTRUE;
+}
+
+#define portYIELD_FROM_ISR() ((void)0)
+
+static inline uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t ticks)
+{
+    unsigned pending = ev_mux_test_notifications;
+    if (pending == 0) {
+        ev_mux_test_delay_hook(ticks);
+    } else {
+        ev_mux_test_notifications = clear ? 0 : pending - 1;
+    }
+    return pending;
+}

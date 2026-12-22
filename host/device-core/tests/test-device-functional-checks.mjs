@@ -69,7 +69,7 @@ function devicePeer({ results = {}, board = 'TEST', screenFails = false } = {}) 
       const name = /\['run_check'\]\("([a-z_]+)"/.exec(source)?.[1]
       if (!name) return { ok: true, output: '' }
       const result = results[name] ?? { name, status: 'PASS', data: { width: 240, height: 320 } }
-      if (name === 'preview' && result.status === 'PASS' && !results.noPreview) listeners.get('preview')?.({ data: new Uint8Array([1]) })
+      if (name === 'preview' && result.status === 'PASS' && !results.noPreview) listeners.get('preview')?.({ data: new Uint8Array([1]), mimeType: 'image/jpeg', metadata: { route: 'usb', width: 640, height: 480 } })
       return { ok: true, output: `unrelated output\n__EVDEVICECHECK__${JSON.stringify(result)}\n` }
     } },
     on(event, listener) { listeners.set(event, listener); return () => listeners.delete(event) },
@@ -157,6 +157,33 @@ test('functional checks load fixtures in RAM despite unmounted storage and consu
   assert.equal(device.listeners.size, 0)
   assert.equal(reports.find(result => result.check === 'preview').data.received, 1)
   assert.deepEqual(reports.at(-1), { check: 'summary', passed: 3, failed: 0, skipped: 0, blocked: 0 })
+})
+
+test('preview keeps its frame count check and reports a stalled timed pass in the same result', async () => {
+  const name = 'preview', reports = []
+  const device = devicePeer({ board: 'ESP32_P4X_EYE', results: {
+    [name]: { name, status: 'PASS', data: { flushed: 200, elapsedMs: 10002 } },
+  } })
+  const inspect = device.inspect
+  device.inspect = async request => {
+    const info = await inspect(request)
+    info.runtime.parser = { invalidImageFrames: 0 }
+    return info
+  }
+  const options = parseArgs(['--serial', 'test', '--role', 'usb', '--checks', name, '--preview-rate', 'VGA', '--require-all'])
+  await assert.rejects(runDeviceChecks(device, options, { nonce: 'abc123', report: value => reports.push(value) }),
+    { code: 'DEVICE_CHECKS_FAILED' })
+  const result = reports.find(item => item.check === name)
+  assert.equal(result.status, 'FAIL')
+  const calls = device.calls.filter(([op, source]) => op === 'execute' && source.includes("['run_check']"))
+    .map(([, source]) => JSON.parse(JSON.parse(source.slice(source.indexOf(',') + 1, -1))))
+  assert.deepEqual(calls.map(opts => [opts.framesize, opts.frames, Boolean(opts.timed)]), [['QVGA', 30, false], ['VGA', 30, true]])
+  assert.equal(result.data.received, 1)
+  assert.equal(result.data.rate.profile, 'ESP32_P4X_EYE/usb/VGA/0')
+  assert.equal(result.data.rate.verdict, 'stalled')
+  assert.deepEqual(result.data.rate.windowFps, [0, 0, 0, 0])
+  assert.equal(device.listeners.size, 0)
+  assert.equal(reports.at(-1).failed, 1)
 })
 
 test('required IPA never silently skips; a failed check does not suppress later checks', async () => {

@@ -121,10 +121,10 @@ class FlashAndTestTests(unittest.TestCase):
             self.assertIn('"blockedBy": "fixture-bootstrap"',
                           suite.findall("testcase")[1].find("system-out").text)
 
-    def args(self, **changes):
+    def args(self, preview_rate=None, **changes):
         return argparse.Namespace(node="node22", role="usj", port="/dev/fake", baudrate=115200,
                                   board="TEST", expected_version="build-version", require_all=True,
-                                  checks="all", frames=30, display_hold=0, output="logs/frame.jpg", screen_output="logs/screen.jpg",
+                                  checks="all", frames=30, preview_rate=preview_rate, display_hold=0, output="logs/frame.jpg", screen_output="logs/screen.jpg",
                                   boot_timeout=5, **changes)
 
     def test_port_descriptors_select_usb_or_usj_without_protocol_probes(self):
@@ -138,7 +138,7 @@ class FlashAndTestTests(unittest.TestCase):
             self.assertEqual(flash_and_test.serial_role("/dev/a", "uart"), "uart")
 
     def test_probe_and_full_check_share_sdk_cli_and_python_environment(self):
-        args = self.args()
+        args = self.args(preview_rate="VGA")
         full = flash_and_test.hardware_check_command(args, "/dev/fake")
         probe = flash_and_test.hardware_check_command(args, "/dev/fake", probe=True, timeout_ms=2000)
         for command in (full, probe):
@@ -150,6 +150,9 @@ class FlashAndTestTests(unittest.TestCase):
             self.assertEqual(command[command.index("--expect-board") + 1], "TEST")
             self.assertEqual(command[command.index("--expect-firmware-version") + 1], "build-version")
         self.assertNotIn("--checks", probe)
+        self.assertNotIn("--preview-rate", probe)
+        self.assertNotIn("--preview-rate", flash_and_test.hardware_check_command(self.args(), "/dev/fake"))
+        self.assertEqual(full[full.index("--preview-rate") + 1], "VGA")
         self.assertNotIn("--require-all", probe)
         self.assertNotIn("--screen-output", probe)
         self.assertIn("--require-all", full)

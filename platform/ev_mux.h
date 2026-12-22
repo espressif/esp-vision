@@ -20,6 +20,10 @@ extern "C" {
 
 esp_err_t ev_mux_init0(void);
 
+// Notify only. The TX task remains the sole writer for every EV-MUX link.
+void ev_mux_usb_tx_ready(void);
+void ev_mux_usj_tx_ready_from_isr(void);
+
 #define EV_MUX_TX_CONTEXT_MAX (40)
 #define EV_MUX_LARGE_PAYLOAD_MAX (256 * 1024)
 #define EV_MUX_OBSERVER_FRAME_TIMEOUT_MS (8000)

@@ -181,7 +181,7 @@ static void esp_vision_uvc_task(void *argument)
             mp_usbd_unlock();
             free(logo);
         }
-        vTaskDelay(pdMS_TO_TICKS(2) ? pdMS_TO_TICKS(2) : 1);
+        mp_usbd_wait_for_transfer(2);
     }
 }
 

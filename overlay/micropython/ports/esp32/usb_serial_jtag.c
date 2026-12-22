@@ -41,6 +41,7 @@
 #include "freertos/portmacro.h"
 
 #include "ev_stdio.h"
+#include "ev_mux.h"
 
 // EV-MUX congestion counters (debug.info "transport.stats"), indexed by
 // ev_control_ingress_t: 0=USJ, 1=CDC, 2=UART.
@@ -125,6 +126,7 @@ static void usb_serial_jtag_isr_handler(void *arg) {
 
         // Disable this interrupt until next time we write into the FIFO
         usb_serial_jtag_ll_disable_intr_mask(USB_SERIAL_JTAG_INTR_SERIAL_IN_EMPTY);
+        ev_mux_usj_tx_ready_from_isr();
     }
 }
 
