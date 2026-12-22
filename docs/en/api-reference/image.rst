@@ -91,7 +91,11 @@ Allocate a destination once for repeated GRAYSCALE or RGB565 transforms. The ``o
 
 The source and destination must have separate pixel spans. The destination must be writable and match the result's dimensions and format. This path supports nearest-neighbor cropping, scaling, and conversion between packed GRAYSCALE and RGB565 with default channel, alpha, and palettes. The same destination receives updated pixels on every call. To supply your own bytes, construct the destination with ``Image(width, height, pixel_format, buffer=pixels)`` and keep the backing buffer at a fixed size while the image uses it.
 
+For ``image.YUV422`` input, ``to_grayscale(out=gray)`` and ``to_rgb565(out=rgb)`` accept an unscaled nearest-neighbor ROI with default channel and alpha, no palettes and no rotation or reflection. Use a separate destination image of the ROI size.
+
 Packed YUYV stores Y0, Cb, Y1, Cr. YVYU stores Y0, Cr, Y1, Cb. Older builds interpreted the two chroma channels in reverse. Remove any manual Cb/Cr swap made to compensate, or rebuild with ``CONFIG_ESP_VISION_LIBS_LEGACY_YUV422_CHROMA=y`` to keep the old colors. The option applies to packed image reads, RGB conversion, rendering and JPEG encoding. Raw copies, crop phase, grayscale and single-color conversion are unchanged.
+
+On ESP32-P4, an unscaled nearest-neighbor copy into a separate image of the same packed format also accepts combinations of ``HMIRROR``, ``VFLIP`` and ``TRANSPOSE``. For example, ``img.copy(hint=image.TRANSPOSE, out=dst)`` requires a destination with width and height exchanged. PPA SRM is optional. The software implementation handles unavailable hardware and incompatible alignment.
 
 For unscaled GRAYSCALE or BINARY input, ``to_rgb565(color_palette=palette, out=destination)`` writes directly into the supplied RGB565 image. Pass a 256-pixel RGB565 palette image and use the default channel and alpha. The destination dimensions must match the selected ROI.
 
@@ -110,6 +114,18 @@ Encode and Save an Image
    jpg = img.to_jpeg(quality=85, subsampling=image.JPEG_SUBSAMPLING_420)
    jpg.save("/sdcard/snapshot.jpg")
    print("encoded bytes:", jpg.size())
+
+To reuse JPEG storage across frames, allocate a bytearray once outside the capture loop. Pass it or a writable byte memoryview to ``to_jpeg()`` or its alias ``compress()`` on a full GRAYSCALE or RGB565 frame. The method returns the encoded length, preserves the source and leaves the unused tail untouched. The output must be nonempty and separate from the source. A short buffer raises ``ValueError`` without changing its contents. Size the buffer for your workload and handle overflow. Consume the result before reusing the buffer. Omitting ``out`` retains the existing in-place and ``copy=True`` behavior.
+
+.. code-block:: python
+
+   storage = bytearray(128 * 1024)
+   for _ in range(10):
+       frame = sensor.snapshot()
+       n = frame.to_jpeg(quality=40, out=storage)
+       print(n)
+
+The main VM task stages the encoded bytes separately from preview. It can retain up to 1 MiB of DMA output and 128 KiB of software scratch until encoder deinitialization. Larger workspaces are released after the call.
 
 JPEG quality trades encoded size for detail, and 4:2:0 chroma subsampling usually produces the smallest color image. Saving requires the destination filesystem to be mounted and writable.
 

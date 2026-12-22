@@ -36,6 +36,11 @@
 static esp_vision_libs_context_t s_decode_context;
 static size_t s_decode_workspace;
 
+// Only the foreground VM owns these workspaces. Never overwrite the separate
+// preview cache, which may still have a consumer. Drop large one-off buffers.
+static esp_vision_libs_bytes_buffer_t s_reuse_cpu;
+#define ESP_VISION_JPEG_REUSE_CPU_LIMIT (128U * 1024U)
+
 static esp_err_t jpeg_libs_error(esp_vision_libs_status_t status)
 {
     switch (status) {
@@ -286,6 +291,7 @@ esp_err_t esp_vision_jpeg_decode(esp_vision_libs_bytes_view_t encoded, esp_visio
 
 #if SOC_JPEG_ENCODE_SUPPORTED
 
+#define ESP_VISION_JPEG_REUSE_DMA_LIMIT (1024U * 1024U)
 #define ESP_VISION_JPEG_CPU_MAX_OUTPUT (1024UL * 1024UL)
 #include "driver/jpeg_encode.h"
 #include "esp_cache.h"
@@ -306,6 +312,8 @@ typedef struct {
     size_t jpeg_buf_size;
     uint8_t *cpu_buf;
     size_t cpu_buf_size;
+    uint8_t *reuse_dma;
+    size_t reuse_dma_size;
 } esp_vision_jpeg_context_t;
 
 static esp_vision_jpeg_context_t s_jpeg;
@@ -335,6 +343,13 @@ static void esp_vision_jpeg_free_buffers(void)
 
 void esp_vision_jpeg_encode_deinit(void)
 {
+    free(s_jpeg.reuse_dma);
+    s_jpeg.reuse_dma = NULL;
+    s_jpeg.reuse_dma_size = 0;
+    free(s_reuse_cpu.data);
+    s_reuse_cpu = (esp_vision_libs_bytes_buffer_t) {
+        0
+    };
     s_jpeg_hw_unavailable = false;
     if (s_jpeg.encoder != NULL) {
         jpeg_del_encoder_engine(s_jpeg.encoder);
@@ -671,7 +686,7 @@ static bool esp_vision_jpeg_direct_sampling(int quality, esp_vision_libs_subsamp
 
 static esp_err_t esp_vision_jpeg_encode_direct(const esp_vision_libs_image_view_t *source, int quality,
                                                esp_vision_libs_subsampling_t subsampling,
-                                               uint8_t **jpeg_buf, size_t *jpeg_size)
+                                               uint8_t **jpeg_buf, size_t *jpeg_size, bool reuse)
 {
     if (jpeg_buf) {
         *jpeg_buf = NULL;
@@ -722,18 +737,34 @@ static esp_err_t esp_vision_jpeg_encode_direct(const esp_vision_libs_image_view_
         return ret;
     }
 
-    // Keep this result independent of the preview cache and its lifetime.
-    const jpeg_encode_memory_alloc_cfg_t output_config = {
-        .buffer_direction = JPEG_ENC_ALLOC_OUTPUT_BUFFER,
-    };
-    size_t capacity;
-    uint8_t *output = jpeg_alloc_encoder_mem(esp_vision_jpeg_capacity(raw_size), &output_config, &capacity);
-    if (!output) {
-        return ESP_ERR_NO_MEM;
+    // Only the synchronous out= path can borrow DMA staging across calls.
+    // The existing Libs hook must always transfer an owned allocation.
+    const size_t needed = esp_vision_jpeg_capacity(raw_size);
+    uint8_t *output = NULL;
+    size_t capacity = 0;
+    if (reuse) {
+        output = s_jpeg.reuse_dma;
+        capacity = s_jpeg.reuse_dma_size;
+        s_jpeg.reuse_dma = NULL;
+        s_jpeg.reuse_dma_size = 0;
+    }
+    if (capacity < needed) {
+        free(output);
+        const jpeg_encode_memory_alloc_cfg_t output_config = {
+            .buffer_direction = JPEG_ENC_ALLOC_OUTPUT_BUFFER,
+        };
+        output = jpeg_alloc_encoder_mem(needed, &output_config, &capacity);
+        if (!output) {
+            return ESP_ERR_NO_MEM;
+        }
     }
     ret = capacity > ESP_VISION_JPEG_DMA_MAX_OUTPUT ? ESP_ERR_INVALID_SIZE :
           esp_vision_jpeg_process(&config, source->data, raw_size, output, capacity, jpeg_size);
     if (ret == ESP_OK) {
+        if (reuse && capacity <= ESP_VISION_JPEG_REUSE_DMA_LIMIT) {
+            s_jpeg.reuse_dma = output;
+            s_jpeg.reuse_dma_size = capacity;
+        }
         *jpeg_buf = output;
     } else {
         free(output);
@@ -745,7 +776,7 @@ bool evl_port_jpeg_encode_direct(const esp_vision_libs_image_view_t *source, int
                                  esp_vision_libs_subsampling_t subsampling,
                                  uint8_t **jpeg_buf, size_t *jpeg_size)
 {
-    return esp_vision_jpeg_encode_direct(source, quality, subsampling, jpeg_buf, jpeg_size) == ESP_OK;
+    return esp_vision_jpeg_encode_direct(source, quality, subsampling, jpeg_buf, jpeg_size, false) == ESP_OK;
 }
 
 #else
@@ -755,6 +786,10 @@ static size_t s_software_capacity;
 
 void esp_vision_jpeg_encode_deinit(void)
 {
+    free(s_reuse_cpu.data);
+    s_reuse_cpu = (esp_vision_libs_bytes_buffer_t) {
+        0
+    };
     free(s_software_jpeg);
     s_software_jpeg = NULL;
     s_software_capacity = 0;
@@ -805,6 +840,83 @@ esp_err_t esp_vision_jpeg_encode(const esp_vision_libs_image_view_t *source, int
     return ESP_OK;
 }
 #endif
+
+static esp_vision_libs_status_t reserve_cpu_jpeg(void *user, size_t minimum, void **data, size_t *capacity)
+{
+    esp_vision_libs_bytes_buffer_t *scratch = user;
+    if (scratch->capacity_bytes < minimum) {
+        void *larger = esp_vision_memory_realloc(scratch->data, minimum, MALLOC_CAP_8BIT);
+        if (!larger) {
+            return ESP_VISION_LIBS_NO_MEMORY;
+        }
+        scratch->data = larger;
+        scratch->capacity_bytes = minimum;
+    }
+    *data = scratch->data;
+    *capacity = scratch->capacity_bytes;
+    return ESP_VISION_LIBS_OK;
+}
+
+static esp_vision_libs_status_t publish_jpeg(esp_vision_libs_bytes_buffer_t *out, const void *data, size_t size)
+{
+    out->required_bytes = size;
+    if (size > out->capacity_bytes) {
+        return ESP_VISION_LIBS_BUFFER_TOO_SMALL;
+    }
+    memcpy(out->data, data, size);
+    out->size_bytes = size;
+    return ESP_VISION_LIBS_OK;
+}
+
+esp_vision_libs_status_t esp_vision_jpeg_encode_into(const esp_vision_libs_image_view_t *source,
+                                                     const esp_vision_libs_encode_config_t *config,
+                                                     esp_vision_libs_bytes_buffer_t *out)
+{
+    if (!source || !source->data || !config || !out || !out->data ||
+            config->codec != ESP_VISION_LIBS_CODEC_JPEG ||
+            (source->format != ESP_VISION_LIBS_GRAY8 && source->format != ESP_VISION_LIBS_RGB565_LE)) {
+        return ESP_VISION_LIBS_INVALID_ARGUMENT;
+    }
+    const uintptr_t src = (uintptr_t)source->data, dst = (uintptr_t)out->data;
+    if (src <= dst ? dst - src < source->size_bytes : src - dst < out->capacity_bytes) {
+        return ESP_VISION_LIBS_INVALID_ARGUMENT;
+    }
+    if (!esp_vision_camera_is_vm_task()) {
+        return ESP_VISION_LIBS_BUSY;
+    }
+    out->size_bytes = out->required_bytes = 0;
+    esp_vision_libs_status_t status;
+#if SOC_JPEG_ENCODE_SUPPORTED
+    uint8_t *jpeg;
+    size_t size;
+    if (esp_vision_jpeg_encode_direct(source, config->quality, config->subsampling, &jpeg, &size, true) == ESP_OK) {
+        status = publish_jpeg(out, jpeg, size);
+        if (jpeg != s_jpeg.reuse_dma) {
+            free(jpeg);
+        }
+        return status;
+    }
+#endif
+    // Identity transform selects the software row encoder without retrying
+    // the firmware hook. Its growing output can be larger than the final JPEG.
+    const esp_vision_libs_transform_config_t identity = {
+        .x_scale = 1, .y_scale = 1, .rgb_channel = -1, .alpha = 255, .black_background = true,
+        .aspect = ESP_VISION_LIBS_ASPECT_EXPLICIT, .interpolation = ESP_VISION_LIBS_NEAREST,
+    };
+    esp_vision_libs_bytes_buffer_t encoded = {0};
+    status = esp_vision_libs_jpeg_encode_growing(source, NULL, &identity, config,
+                                                 reserve_cpu_jpeg, &s_reuse_cpu, &encoded);
+    if (status == ESP_VISION_LIBS_OK) {
+        status = publish_jpeg(out, encoded.data, encoded.size_bytes);
+    }
+    if (s_reuse_cpu.capacity_bytes > ESP_VISION_JPEG_REUSE_CPU_LIMIT || status == ESP_VISION_LIBS_NO_MEMORY) {
+        free(s_reuse_cpu.data);
+        s_reuse_cpu = (esp_vision_libs_bytes_buffer_t) {
+            0
+        };
+    }
+    return status;
+}
 
 esp_err_t esp_vision_jpeg_prepare(const esp_vision_image_source_t *source, int quality, esp_vision_libs_bytes_view_t *out)
 {

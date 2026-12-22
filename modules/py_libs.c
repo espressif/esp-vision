@@ -3,8 +3,10 @@
 #include "py_libs.h"
 #include "py_image_view.h"
 #include "py/runtime.h"
+#include "py/binary.h"
 #include "esp_heap_caps.h"
 #include "ev_memory.h"
+#include "jpeg.h"
 #include "esp_vision_image_compat.h"
 #include "omv_common.h"
 
@@ -366,18 +368,48 @@ static esp_vision_libs_status_t reserve_jpeg(void *user, size_t minimum, void **
     return ESP_VISION_LIBS_OK;
 }
 
+static esp_vision_libs_encode_config_t jpeg_config(int quality, int subsampling)
+{
+    return (esp_vision_libs_encode_config_t) {
+        .codec = ESP_VISION_LIBS_CODEC_JPEG, .quality = quality,
+        .subsampling = subsampling == JPEG_SUBSAMPLING_444 ? ESP_VISION_LIBS_JPEG_444 :
+                       subsampling == JPEG_SUBSAMPLING_422 ? ESP_VISION_LIBS_JPEG_422 :
+                       subsampling == JPEG_SUBSAMPLING_420 ? ESP_VISION_LIBS_JPEG_420 : ESP_VISION_LIBS_JPEG_AUTO,
+    };
+}
+
+mp_obj_t py_libs_jpeg_into(const image_t *source, int quality, int subsampling, mp_obj_t out)
+{
+    if (!mp_obj_is_type(out, &mp_type_bytearray) && !mp_obj_is_type(out, &mp_type_memoryview)) {
+        mp_raise_TypeError(MP_ERROR_TEXT("JPEG out requires a writable bytearray or memoryview"));
+    }
+    mp_buffer_info_t target;
+    mp_get_buffer_raise(out, &target, MP_BUFFER_WRITE);
+    if (target.typecode != BYTEARRAY_TYPECODE && target.typecode != 'B' && target.typecode != 'b') {
+        mp_raise_TypeError(MP_ERROR_TEXT("JPEG out requires a byte buffer"));
+    }
+    const esp_vision_libs_image_view_t view = py_libs_image(source);
+    const uintptr_t src = (uintptr_t)view.data, dst = (uintptr_t)target.buf;
+    if (!target.len || !target.buf || (src <= dst ? dst - src < view.size_bytes : src - dst < target.len)) {
+        mp_raise_ValueError(MP_ERROR_TEXT("JPEG out must be nonempty and separate from the source"));
+    }
+    const esp_vision_libs_encode_config_t config = jpeg_config(quality, subsampling);
+    esp_vision_libs_bytes_buffer_t output = {.data = target.buf, .capacity_bytes = target.len};
+    esp_vision_libs_status_t status = esp_vision_jpeg_encode_into(&view, &config, &output);
+    if (status == ESP_VISION_LIBS_BUFFER_TOO_SMALL) {
+        mp_raise_ValueError(MP_ERROR_TEXT("JPEG out buffer too small"));
+    }
+    py_libs_check(status);
+    return mp_obj_new_int_from_uint(output.size_bytes);
+}
+
 size_t py_libs_encode(const image_t *source, image_t *encoded, const rectangle_t *roi,
                       const esp_vision_libs_transform_config_t *transform, int quality, int subsampling)
 {
     if (encoded->pixfmt == PIXFORMAT_PNG) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("PNG encoder is not enabled"));
     }
-    esp_vision_libs_encode_config_t config = {
-        .codec = ESP_VISION_LIBS_CODEC_JPEG, .quality = quality,
-        .subsampling = subsampling == JPEG_SUBSAMPLING_444 ? ESP_VISION_LIBS_JPEG_444 :
-        subsampling == JPEG_SUBSAMPLING_422 ? ESP_VISION_LIBS_JPEG_422 :
-        subsampling == JPEG_SUBSAMPLING_420 ? ESP_VISION_LIBS_JPEG_420 : ESP_VISION_LIBS_JPEG_AUTO,
-    };
+    esp_vision_libs_encode_config_t config = jpeg_config(quality, subsampling);
     esp_vision_libs_rect_t area = roi ? py_libs_roi(roi) : (esp_vision_libs_rect_t) {
         0
     };

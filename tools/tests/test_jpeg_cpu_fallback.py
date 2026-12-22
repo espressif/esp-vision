@@ -24,6 +24,7 @@ HARNESS = r'''
 #include "jpeg_validate.h"
 #include "esp_vision_libs/image/codec.h"
 typedef int esp_err_t;
+#define ESP_VISION_JPEG_REUSE_DMA_LIMIT (1024U * 1024U)
 #define ESP_VISION_JPEG_CPU_MAX_OUTPUT (1024UL * 1024UL)
 #define ESP_OK 0
 #define ESP_ERR_INVALID_ARG 1
@@ -50,7 +51,8 @@ typedef int esp_err_t;
 typedef int jpeg_enc_input_format_t,jpeg_down_sampling_type_t;
 typedef struct {int buffer_direction;} jpeg_encode_memory_alloc_cfg_t;
 typedef struct {uint32_t width,height;int src_type,sub_sample,image_quality;} jpeg_encode_cfg_t;
-static struct {void *encoder;uint8_t *input_buf,*jpeg_buf,*cpu_buf;size_t input_buf_size,jpeg_buf_size,cpu_buf_size;} s_jpeg;
+static struct {void *encoder;uint8_t *input_buf,*jpeg_buf,*cpu_buf,*reuse_dma;size_t input_buf_size,jpeg_buf_size,cpu_buf_size,reuse_dma_size;} s_jpeg;
+static esp_vision_libs_bytes_buffer_t s_reuse_cpu;
 static size_t idf_calls,scratch_calls,cpu_calls,hardware_calls,live_bytes,peak_bytes,shrink_calls,engine_calls;
 static int engine_result;
 static size_t cache_calls;
@@ -307,7 +309,7 @@ int fallback_encode(uint8_t *pixels,int width,int height,int color,int quality) 
     return esp_vision_jpeg_encode(&image,quality,&result_pixels,&result_size);
 }
 int direct_encode(uint8_t *pixels,uint32_t width,uint32_t height,int color,int quality,int sampling,
-                  size_t size,size_t padding,size_t dma_size,int reserve_mode) {
+                  size_t size,size_t padding,size_t dma_size,int reserve_mode,int reuse) {
     source_pixels=pixels;
     size_t stride=(size_t)width*(color ? 2 : 1);
     esp_vision_libs_image_view_t image={.width=width,.height=height,.stride_bytes=stride+padding,
@@ -332,14 +334,14 @@ int direct_encode(uint8_t *pixels,uint32_t width,uint32_t height,int color,int q
             result_pixels=NULL;result_size=0;
         }
     } else {
-        result=esp_vision_jpeg_encode_direct(&image,quality,sampling,&result_pixels,&result_size);
+        result=esp_vision_jpeg_encode_direct(&image,quality,sampling,&result_pixels,&result_size,reuse);
         if(result_pixels)assert(result_pixels==direct_output);
     }
     direct=false;
     return result;
 }
 void direct_free(void) {
-    free(result_pixels);
+    if(result_pixels!=s_jpeg.reuse_dma)free(result_pixels);
     result_pixels=NULL;
     result_size=0;
 }
@@ -453,7 +455,7 @@ class JpegCpuFallbackTests(unittest.TestCase):
         self.lib.fallback_config.argtypes = [ctypes.c_uint64, *([ctypes.c_int] * 4)]
         self.lib.fallback_encode.argtypes = [ctypes.c_void_p, *([ctypes.c_int] * 4)]
         self.lib.direct_encode.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
-                                           *([ctypes.c_int] * 3), *([ctypes.c_size_t] * 3), ctypes.c_int]
+                                           *([ctypes.c_int] * 3), *([ctypes.c_size_t] * 3), ctypes.c_int, ctypes.c_int]
         self.lib.fallback_output.restype = ctypes.c_void_p
         self.lib.fallback_value.argtypes = [ctypes.c_int]
         self.lib.fallback_value.restype = ctypes.c_size_t
@@ -480,14 +482,14 @@ class JpegCpuFallbackTests(unittest.TestCase):
         self.assertEqual(self.lib.fallback_value(0), 0)
 
     def encode_direct(self, width=320, height=240, color=True, quality=60, sampling=3,
-                      pointer_offset=0, row_padding=0, size_delta=0, dma_delta=0, reserve_mode=-1):
+                      pointer_offset=0, row_padding=0, size_delta=0, dma_delta=0, reserve_mode=-1, reuse=False):
         raw = bytes([0x35, 0x8a] if color else [71]) * (width * height)
         buffer = ctypes.create_string_buffer(len(raw) + 32)
         address = ((ctypes.addressof(buffer) + 15) & ~15) + pointer_offset
         ctypes.memmove(address, raw, len(raw))
         status = self.lib.direct_encode(address, width, height, color, quality, sampling,
                                         len(raw) + size_delta, row_padding, len(raw) + dma_delta,
-                                        reserve_mode)
+                                        reserve_mode, reuse)
         self.assertEqual(ctypes.string_at(address, len(raw)), raw)
         length = self.lib.fallback_value(0)
         output = self.lib.fallback_output()
@@ -508,6 +510,27 @@ class JpegCpuFallbackTests(unittest.TestCase):
             self.assertEqual(decoded.mode, 'RGB' if color else 'L')
             if sampling is not None:
                 self.assertEqual(JpegImagePlugin.get_sampling(decoded), sampling)
+
+    def test_reusable_dma_growth_and_failed_handoff_do_not_poison_the_cache(self):
+        self.lib.fallback_config(0, 0, 0, 0, 1)
+        for width, height, allocations in ((64, 48, 1), (64, 48, 1), (320, 240, 2), (64, 48, 2)):
+            status, jpeg, live = self.encode_direct(width, height, reuse=True)
+            self.assertEqual(status, 0)
+            self.check_decoded(jpeg, (width, height), True)
+            self.assertEqual(self.lib.fallback_value(1), allocations)
+            self.assertEqual(live, self.lib.fallback_value(5))
+        self.assertEqual(self.lib.fallback_value(15), 4)
+        self.lib.fallback_cache(7, 0)
+        self.assertEqual(self.encode_direct(reuse=True), (7, b'', 0))
+        self.assertEqual(self.lib.fallback_value(4), 4)
+        self.lib.fallback_cache(0, 0)
+        self.lib.fallback_config(1 << 3, 0, 0, 0, 1)
+        self.assertEqual(self.encode_direct(reuse=True), (6, b'', 0))
+        self.assertEqual(self.encode_direct(reuse=True)[0], 0)
+        self.assertEqual(self.lib.fallback_value(1), 4)
+        self.assertGreater(self.lib.fallback_value(5), 0)
+        self.lib.fallback_reset()
+        self.assertEqual(self.lib.fallback_value(5), 0)
 
     def test_growing_direct_hardware_preserves_sampling_and_owns_only_the_result(self):
         cases = (

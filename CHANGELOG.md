@@ -58,6 +58,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Add opt-in board-specific UVC mode tables and an optional VM callback for negotiated host modes.
 - Add UVC examples for direct camera streaming, a fixed color chart, and app-controlled camera sizing after USB mode negotiation.
 
+- Accept reusable Image outputs for unscaled YUV422 conversion and writable byte buffers for full-frame GRAYSCALE and RGB565 JPEG encoding in Python. JPEG `out=` returns a byte count and preserves the source.
+
 - Use PIE for the aligned interior of ESP32-P4 and ESP32-S31 GRAY8, RGB565 and YUV422 conversion rows at least 64 pixels wide when both buffers can be aligned at the same pixel. Preserve YUV chroma pairs and use software for incompatible offsets. On P4, unroll scalar YUV422 luma extraction and check the yield timer every eight rows for packed nearest-neighbor outputs narrower than 64 pixels.
 
 - Accelerate single-range GRAY8 bitmap packing on ESP32-S31 for shifted rows at least 64 pixels wide. Preserve unused output bits and the existing opt-in for in-place packing. Skip vector dispatch for masked GRAY8 median and morphology runs shorter than 16 pixels on ESP32-S31.
@@ -65,6 +67,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Add an opt-in, reusable ESP32-P4 and ESP32-S31 JPEG encoder to native Libs for packed GRAY8 and RGB565_LE with fixed caller output and software fallback.
 
 - Tune P4 fill and opaque copy dispatch for CPU-written PSRAM. Use PIE on eligible RGB565 rows and aligned interiors of clipped fills and reserve PPA for larger transfers or operations that rearrange pixels.
+
+- Support unscaled right-angle transforms into separate GRAYSCALE or RGB565 outputs on ESP32-P4.
 
 - Accelerate eligible scalar operations and single-range GRAY8 binary images with ESP32-P4 PIE. Include an optional vector configuration for the native example.
 

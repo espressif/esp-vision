@@ -1064,14 +1064,20 @@ static mp_obj_t py_image_render_into(mp_obj_t source_obj, mp_obj_t out_obj, cons
                                 source->_cobj.pixfmt == PIXFORMAT_BINARY;
     const bool plain = !transform->color_palette && py_image_is_packed_color(&source->_cobj) &&
                        py_image_is_packed_color(expected);
+    const bool yuv = source->_cobj.is_yuv && py_image_is_packed_color(expected) &&
+                     transform->x_scale == 1 && transform->y_scale == 1 && !transform->color_palette;
     const bool colorize = transform->color_palette && source_is_gray && expected->pixfmt == PIXFORMAT_RGB565 &&
                           transform->x_scale == 1 && transform->y_scale == 1 &&
                           !transform->apply_palette_first && !transform->extract_channel_first &&
                           (uintptr_t)transform->color_palette % _Alignof(uint16_t) == 0;
     const bool debayer = py_image_is_direct_bayer_rgb565(&source->_cobj, expected, roi, transform);
-    if (!(plain || colorize || debayer) ||
-        transform->interpolation != ESP_VISION_LIBS_NEAREST || transform->transpose ||
-        transform->mirror_x || transform->mirror_y || transform->rgb_channel != -1 ||
+    bool orientation_ok = !transform->transpose && !transform->mirror_x && !transform->mirror_y;
+    #if defined(CONFIG_IDF_TARGET_ESP32P4)
+    orientation_ok |= plain && source->_cobj.pixfmt == expected->pixfmt &&
+                      transform->x_scale == 1 && transform->y_scale == 1;
+    #endif
+    if (!(plain || yuv || colorize || debayer) || !orientation_ok ||
+        transform->interpolation != ESP_VISION_LIBS_NEAREST || transform->rgb_channel != -1 ||
         transform->alpha != 255 || transform->alpha_palette) {
         mp_raise_ValueError(MP_ERROR_TEXT("out requires a supported nearest transform or an unscaled grayscale palette"));
     }
@@ -1203,6 +1209,14 @@ static mp_obj_t py_image_to(pixformat_t pixfmt, mp_rom_obj_t default_color_palet
         transform.interpolation = ESP_VISION_LIBS_NEAREST;
     }
     if (args[ARG_out].u_obj != mp_const_none) {
+        if (pixfmt == PIXFORMAT_JPEG) {
+            if (!simple || !py_image_is_packed_color(src_img)) {
+                mp_raise_ValueError(MP_ERROR_TEXT("JPEG out requires a full GRAYSCALE or RGB565 image"));
+            }
+            py_image_check_backing(MP_OBJ_TO_PTR(pos_args[0]), MP_BUFFER_READ);
+            return py_libs_jpeg_into(src_img, args[ARG_quality].u_int, args[ARG_subsampling].u_int,
+                                     args[ARG_out].u_obj);
+        }
         return py_image_render_into(pos_args[0], args[ARG_out].u_obj, &dst_img, &roi, &transform);
     }
     if (dst_img.is_compressed && !(simple && dst_img.pixfmt == src_img->pixfmt)) {
