@@ -1,6 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
  * SPDX-License-Identifier: Apache-2.0 */
 #include "image_backend.h"
+#include "evl_yuv422.h"
 #include "validation_image.h"
 #if defined(ESP_VISION_LIBS_USE_PPA_SRM)
 #include "evl_ppa.h"
@@ -13,6 +14,30 @@
 
 #if defined(ESP_VISION_LIBS_RISCV_PIE_AREA)
 void evl_pie_gray_area_half(const uint8_t *top, const uint8_t *bottom, uint8_t *out, uint32_t pixels);
+#endif
+
+#if defined(ESP_VISION_LIBS_RISCV_PIE_CONVERSION) && (defined(CONFIG_IDF_TARGET_ESP32S31) || defined(CONFIG_IDF_TARGET_ESP32P4))
+// The one-byte side fixes the pixel offset modulo 16. For YUV to
+// RGB565 both sides have two-byte pixels and chroma is shared in pairs.
+static inline uint32_t conversion_prefix(const uint8_t *in, size_t input_bytes,
+                                         uint8_t *out, size_t output_bytes)
+{
+    uint32_t skip;
+    if (input_bytes == 1) {
+        skip = -(uintptr_t)in & 15U;
+    } else if (output_bytes == 1) {
+        skip = -(uintptr_t)out & 15U;
+    } else {
+        skip = (-(uintptr_t)in & 15U) / 2;
+        if (skip & 1U) {
+            return 0;
+        }
+    }
+    if ((((uintptr_t)in + skip * input_bytes) | ((uintptr_t)out + skip * output_bytes)) & 15U) {
+        return 0;
+    }
+    return skip;
+}
 #endif
 
 static size_t packed_pixel_bytes(esp_vision_libs_pixel_format_t format)
@@ -264,10 +289,11 @@ typedef struct {
 
 static inline yuv_rgb565_chroma_t yuv_rgb565_chroma(unsigned u, unsigned v)
 {
-    const int a = (int)u - 128, b = (int)v - 128;
+    const int cb = (int)(EVL_YUV422_CB_FIRST(1) ? u : v) - 128;
+    const int cr = (int)(EVL_YUV422_CB_FIRST(1) ? v : u) - 128;
     // Match the decoder's integer coefficients and rounding for each chroma pair.
     return (yuv_rgb565_chroma_t) {
-        (179 * a) >> 7, (44 * b + 91 * a) >> 7, (227 * b) >> 7
+        (179 * cr) >> 7, (44 * cb + 91 * cr) >> 7, (227 * cb) >> 7
     };
 }
 
@@ -284,6 +310,10 @@ static void yuv422_nearest_row(const uint8_t *row, uint8_t *out, uint32_t left,
                                uint32_t count, uint32_t source_width, bool yvyu, size_t output_bytes)
 {
     if (output_bytes == 1) {
+#if defined(CONFIG_IDF_TARGET_ESP32P4) && defined(__GNUC__)
+        // Amortize loop control when the YUV and gray spans cannot align together.
+#pragma GCC unroll 4
+#endif
         for (uint32_t x = 0; x < count; ++x) {
             out[x] = row[2 * (left + x)];
         }
@@ -827,6 +857,21 @@ static esp_vision_libs_status_t image_sample_packed(esp_vision_libs_context_t co
                     if (conversion && !(((uintptr_t)in | (uintptr_t)out) & 15)) {
                         conversion(in, out, vector_width);
                         processed = vector_width;
+#if (defined(CONFIG_IDF_TARGET_ESP32S31) || defined(CONFIG_IDF_TARGET_ESP32P4))
+                    } else if (conversion && width >= 64) {
+                        const uint32_t prefix = conversion_prefix(in, input_bytes, out, output_bytes);
+                        if (prefix) {
+                            if (yuv) {
+                                yuv422_nearest_row(in - (size_t)x0 * 2, out, x0, prefix, source->width,
+                                                   source->format == ESP_VISION_LIBS_YVYU422, output_bytes);
+                            } else {
+                                image_sample_row(in, input_bytes, out, output_bytes, prefix, prefix, x_step);
+                            }
+                            const uint32_t pixels = (width - prefix) & ~UINT32_C(15);
+                            conversion(in + prefix * input_bytes, out + prefix * output_bytes, pixels);
+                            processed = prefix + pixels;
+                        }
+#endif
                     }
 #elif defined(ESP_VISION_LIBS_XTENSA_PIE_PIXEL)
                     if (conversion) {
@@ -847,6 +892,12 @@ static esp_vision_libs_status_t image_sample_packed(esp_vision_libs_context_t co
                 }
             }
             y_acc += y_step;
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
+            // Bound each batch to 504 nearest-neighbor pixels before reading the yield timer.
+            if (destination->width < 64 && interpolation == ESP_VISION_LIBS_NEAREST && (y & 7U) != 7U) {
+                continue;
+            }
+#endif
             const uint64_t now = evl_port_now_us();
             if (now - last_yield >= UINT64_C(10000)) {
                 evl_port_yield();

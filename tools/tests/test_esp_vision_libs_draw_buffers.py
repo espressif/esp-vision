@@ -46,6 +46,26 @@ class DrawBufferTests(unittest.TestCase):
                       *dependencies, "-pthread", "-lm", "-o", str(binary)])
         self.command([str(binary)])
 
+    def test_s31_conversion_spans(self):
+        self.check_conversion_spans("ESP32S31")
+
+    def test_p4_conversion_spans(self):
+        self.check_conversion_spans("ESP32P4")
+
+    def check_conversion_spans(self, target):
+        binary = self.build / f"{target}_conversion"
+        public = self.installed / "src/image/image_transform.c"
+        selector = self.installed / "src/backends/riscv_pie/conversion.c"
+        dependencies = [str(obj) for obj in self.objects if obj != self.object_by_source[public]]
+        self.command([self.cc, "-std=gnu11", self.optimization, "-Wall", "-Wextra", "-Werror",
+                      "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                      *self.sanitizers, *self.definitions, "-DESP_VISION_LIBS_RISCV_PIE_CONVERSION=1",
+                      f"-DCONFIG_IDF_TARGET_{target}=1", "-Devl_port_now_us=test_conversion_clock",
+                      "-Devl_port_yield=test_conversion_yield", *self.includes, str(public), str(selector),
+                      str(image_tests.FIXTURES / "pie_conversion.c"),
+                      *dependencies, "-pthread", "-lm", "-o", str(binary)])
+        self.command([str(binary)])
+
     def test_p4_direct_fallback(self):
         binary = self.build / "p4_direct_fill"
         (self.build / "sdkconfig.h").write_text("#define CONFIG_IDF_TARGET_ESP32P4 1\n")

@@ -91,6 +91,8 @@ Allocate a destination once for repeated GRAYSCALE or RGB565 transforms. The ``o
 
 The source and destination must have separate pixel spans. The destination must be writable and match the result's dimensions and format. This path supports nearest-neighbor cropping, scaling, and conversion between packed GRAYSCALE and RGB565 with default channel, alpha, and palettes. The same destination receives updated pixels on every call. To supply your own bytes, construct the destination with ``Image(width, height, pixel_format, buffer=pixels)`` and keep the backing buffer at a fixed size while the image uses it.
 
+Packed YUYV stores Y0, Cb, Y1, Cr. YVYU stores Y0, Cr, Y1, Cb. Older builds interpreted the two chroma channels in reverse. Remove any manual Cb/Cr swap made to compensate, or rebuild with ``CONFIG_ESP_VISION_LIBS_LEGACY_YUV422_CHROMA=y`` to keep the old colors. The option applies to packed image reads, RGB conversion, rendering and JPEG encoding. Raw copies, crop phase, grayscale and single-color conversion are unchanged.
+
 For unscaled GRAYSCALE or BINARY input, ``to_rgb565(color_palette=palette, out=destination)`` writes directly into the supplied RGB565 image. Pass a 256-pixel RGB565 palette image and use the default channel and alpha. The destination dimensions must match the selected ROI.
 
 For an unscaled Bayer crop whose left and right edges lie strictly inside the source image, ``to_rgb565(roi=roi, out=destination)`` writes directly into a 16-bit-aligned RGB565 destination. Use nearest-neighbor interpolation, default channel and alpha, and no palettes, mirroring, or transpose.

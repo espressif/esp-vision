@@ -1,6 +1,8 @@
 /* SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
  * SPDX-License-Identifier: Apache-2.0 */
 
+#include "evl_yuv422.h"
+
     .section .rodata.evl_pie_color, "a", @progbits
     .balign 2
 .Lgray_rgb:
@@ -227,5 +229,11 @@ evl_pie_\name:
     .size evl_pie_\name, . - evl_pie_\name
     .endm
 
+/* The multiply sequence consumes Cr first, Cb second. */
+#if EVL_YUV422_CB_FIRST(1)
+    yuv_conversion yuyv422_to_rgb565_blocks, q2, q1
+    yuv_conversion yvyu422_to_rgb565_blocks, q1, q2
+#else
     yuv_conversion yuyv422_to_rgb565_blocks, q1, q2
     yuv_conversion yvyu422_to_rgb565_blocks, q2, q1
+#endif

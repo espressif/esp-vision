@@ -4,6 +4,10 @@ Component versions are independent of the ESP-VISION firmware version. Entries d
 
 ## 0.1.0 — Unreleased
 
+- Correct Cb/Cr interpretation in packed YUYV and YVYU pixel reads, RGB conversion, PIE, rendering and JPEG encoding. Set `CONFIG_ESP_VISION_LIBS_LEGACY_YUV422_CHROMA=y` to retain the previous reversed colors.
+
+- Use PIE for the aligned interior of ESP32-P4 and ESP32-S31 GRAY8, RGB565 and YUV422 conversion rows at least 64 pixels wide when both buffers can be aligned at the same pixel. Preserve YUV chroma pairs and use software for incompatible offsets. On P4, unroll scalar YUV422 luma extraction and check the yield timer every eight rows for packed nearest-neighbor outputs narrower than 64 pixels.
+
 - Accelerate single-range GRAY8 bitmap packing on ESP32-S31 for shifted rows at least 64 pixels wide. Preserve unused output bits and the existing opt-in for in-place packing. Skip vector dispatch for masked GRAY8 median and morphology runs shorter than 16 pixels on ESP32-S31.
 
 - Process aligned 16-pixel blocks inside shifted GRAY8 bitmap rows on ESP32-S3. Preserve adjacent bits and padding during in-place packing. Use halfword operations for eligible bitwise and GRAY8 to RGB565 fallbacks in S3 vector builds. Skip CP3 bitwise and arithmetic probes for misaligned image pairs or a single row shorter than eight pixels. Align matching input and output offsets with a scalar prefix for optional S3 CP3 inversion.

@@ -15,6 +15,8 @@ Default hardware paths
 
 The CV PIE kernels use Libs-owned assembly and C dispatch. P4 and S31 share RISC-V row kernels; S3 uses Xtensa CP3. Compatible calls use caller-owned buffers. Align the base address, row stride and any required scratch at allocation time. Layout requirements vary by operator. S31 requires a task pinned to CPU1 for RISC-V PIE. P4 and S3 use C in migratable tasks on dual-core builds.
 
+Packed YUYV stores Y0, Cb, Y1, Cr. YVYU stores Y0, Cr, Y1, Cb. Older builds interpreted the two chroma channels in reverse. Remove any manual Cb/Cr swap made to compensate, or rebuild with ``CONFIG_ESP_VISION_LIBS_LEGACY_YUV422_CHROMA=y`` to keep the old colors. The option applies to packed image reads, RGB conversion, rendering and JPEG encoding. Raw copies, crop phase, grayscale and single-color conversion are unchanged.
+
 .. list-table::
    :header-rows: 1
    :widths: 31 27 25 35
@@ -46,7 +48,7 @@ The CV PIE kernels use Libs-owned assembly and C dispatch. P4 and S31 share RISC
    * - Packed GRAY8, RGB565 and YUV422 conversion
      - Default PIE for GRAY8 ↔ RGB565 and YUYV/YVYU → GRAY8 or eligible RGB565.
      - Default CP3 for GRAY8 ↔ RGB565.
-     - S3 conversion uses C when either base or row stride fails 16-byte alignment. YUV on S3, odd-start YUV → RGB565, palettes and Bayer use software. With S3 pixel acceleration enabled, the GRAY8 to RGB565 fallback uses a 64-entry table for halfword-aligned destinations.
+     - On P4 and S31, rows at least 64 pixels wide can start with a scalar prefix if both buffers then align to 16 bytes at the same pixel. YUV to RGB565 also requires an even pixel offset. S3 conversion uses C when either base or row stride fails 16-byte alignment. YUV on S3, odd-start YUV → RGB565, palettes and Bayer use software. With S3 pixel acceleration enabled, the GRAY8 to RGB565 fallback uses a 64-entry table for halfword-aligned destinations.
    * - 3×3 GRAY8 median
      - Default PIE for eligible nonzero-rank spans.
      - Default CP3 for eligible rank-four spans.

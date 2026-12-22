@@ -91,6 +91,8 @@ RGB565 阈值包含六个 LAB 范围值：``(L_min, L_max, A_min, A_max, B_min, 
 
 源和目标的像素区间必须分离。目标必须可写，且尺寸和像素格式与结果一致。该路径支持最近邻裁剪、缩放及紧密排列的灰度与 RGB565 转换，通道、透明度和调色板须使用默认值。每次调用会更新同一目标的像素。也可通过 ``Image(width, height, pixel_format, buffer=pixels)`` 提供自己的缓冲区，图像使用期间请保持该缓冲区大小不变。
 
+YUYV 按 Y0、Cb、Y1、Cr 存储，YVYU 按 Y0、Cr、Y1、Cb 存储。旧版本颠倒了两个色度通道。升级时请移除应用中用于补偿的 Cb/Cr 交换，或设置 ``CONFIG_ESP_VISION_LIBS_LEGACY_YUV422_CHROMA=y`` 重新构建以保留旧颜色。开关影响交错存储的 YUV 图像的像素读取、RGB 转换、渲染及 JPEG 编码。原始字节拷贝、裁剪相位、灰度及单值颜色转换不变。
+
 输入为不缩放的灰度图或二值图时，``to_rgb565(color_palette=palette, out=destination)`` 可以直接写入预分配的 RGB565 目标。调色板须为 256 像素的 RGB565 图像，目标尺寸须匹配所选 ROI，并使用默认通道和透明度。
 
 对于左右边缘均位于源图像内部且不缩放的 Bayer 裁剪，``to_rgb565(roi=roi, out=destination)`` 直接写入按 16 位对齐的 RGB565 目标。请使用最近邻插值、默认通道和透明度，并关闭调色板、镜像和转置。

@@ -4,6 +4,15 @@ menu "ESP Vision Libs"
 config ESP_VISION_LIBS_IMAGE
     bool "Native image processing"
     default y
+config ESP_VISION_LIBS_LEGACY_YUV422_CHROMA
+    bool "Keep the legacy reversed YUV422 chroma convention"
+    default n
+    depends on ESP_VISION_LIBS_IMAGE
+    help
+        By default YUYV stores Y0 Cb Y1 Cr and YVYU stores Y0 Cr Y1 Cb.
+        Enable only for applications relying on the previous reversed
+        interpretation of chroma in packed images. Raw copies, grayscale
+        and single-color conversion are unaffected.
 config ESP_VISION_LIBS_THRESHOLD_PIE
     bool "Enable PIE grayscale threshold packing"
     default y
@@ -142,7 +151,9 @@ config ESP_VISION_LIBS_CONVERSION_PIE
     depends on IDF_TARGET_ESP32P4 || (IDF_TARGET_ESP32S31 && !FREERTOS_UNICORE)
     help
         Use PIE for eligible aligned GRAY8, RGB565 and YUV422 conversion
-        rows with a separate destination. Disabled pending board validation.
+        rows with a separate destination. On ESP32-P4 and ESP32-S31, rows
+        at least 64 pixels wide can use a scalar prefix when both spans then align.
+        YUV422 to RGB565 also requires an even source pixel.
 config ESP_VISION_LIBS_MEDIAN_PIE
     bool "Enable experimental PIE grayscale median"
     default n
