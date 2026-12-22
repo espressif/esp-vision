@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import importlib.util
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -11,6 +12,25 @@ SPEC.loader.exec_module(LINKS)
 
 
 class DocumentationLinksTests(unittest.TestCase):
+    def test_zxing_submodule_is_not_a_documentation_source(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            libs = root / 'components/esp_vision_libs'
+            zxing = libs / 'src/backends/zxing/third_party/zxing-cpp'
+            (zxing / 'wrappers/rust').mkdir(parents=True)
+            (zxing / 'README.md').write_text('[Upstream demo](https://example.com/demo)')
+            (zxing / 'wrappers/rust/README.md').write_text('[Upstream crate](https://example.com/crate)')
+            readme = libs / 'README.md'
+            readme.write_text('[License](src/backends/zxing/third_party/zxing-cpp/LICENSE)')
+            sibling = zxing.parent / 'README.md'
+            sibling.write_text('[Project demo](https://example.com/demo)')
+
+            links = LINKS.get_md_links(root)
+            self.assertCountEqual(links, [
+                LINKS.Link(readme, 'src/backends/zxing/third_party/zxing-cpp/LICENSE'),
+                LINKS.Link(sibling, 'https://example.com/demo'),
+            ])
+
     def test_current_site_pages_resolve_to_versioned_sources(self):
         for lang in ('en', 'zh_CN'):
             url = f'https://docs.espressif.com/projects/esp-vision/{lang}/latest/esp32p4/device-core/api.html'
