@@ -64,6 +64,10 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Accelerate single-range GRAY8 bitmap packing on ESP32-S31 for shifted rows at least 64 pixels wide. Preserve unused output bits and the existing opt-in for in-place packing. Skip vector dispatch for masked GRAY8 median and morphology runs shorter than 16 pixels on ESP32-S31.
 
+- Add an optional ESP32-S3 vector profile to the image example and ESP32-S3-EYE A/B tests for standalone Libs and MicroPython firmware with completed CP3 call counts, pixel checks, heap layout variations and camera stress tests.
+
+- Add standalone P4 resource and row-copy benchmarks, a firmware comparison with ELF verification, and P4X-EYE camera, display and garbage collection checks.
+
 - Add an opt-in, reusable ESP32-P4 and ESP32-S31 JPEG encoder to native Libs for packed GRAY8 and RGB565_LE with fixed caller output and software fallback.
 
 - Tune P4 fill and opaque copy dispatch for CPU-written PSRAM. Use PIE on eligible RGB565 rows and aligned interiors of clipped fills and reserve PPA for larger transfers or operations that rearrange pixels.
@@ -71,6 +75,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Support unscaled right-angle transforms into separate GRAYSCALE or RGB565 outputs on ESP32-P4.
 
 - Accelerate eligible scalar operations and single-range GRAY8 binary images with ESP32-P4 PIE. Include an optional vector configuration for the native example.
+
+- Extend the P4 operator tests with paired native and Python measurements, completed backend counters, fallback checks and decode comparisons.
 
 ### Changed
 
