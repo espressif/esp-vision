@@ -3,6 +3,8 @@
 
 :link_to_translation:`en:[English]`
 
+使用 AI 助手开发时，可以 :ref:`为 Codex 安装 ESP-VISION <esp-vision-codex-install>`，或查看 :doc:`其他客户端的接入指南 <../how-to/esp-vision-plugin>`。下文介绍如何从源码构建固件。
+
 前置条件
 --------
 

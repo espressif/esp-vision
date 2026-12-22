@@ -2,6 +2,12 @@
 
 The plugin combines the standalone ESP-VISION Device CLI, the official online Knowledge MCP, and one capability-oriented Skill. The Skill chooses the local CLI or documentation tools according to the task. It invokes the CLI copy stored inside the installed plugin; no device MCP server is bundled or registered.
 
+## Install in Codex
+
+Open [ESP-VISION in the ChatGPT plugin directory](https://chatgpt.com/plugins/plugin_asdk_app_6b0956d013048191a9794e3cd6b6f7f6?open_in_app). If the page opens in a browser, select **Open in desktop app**. Install the plugin and start a new Codex chat. You can ask for a camera example before connecting a board.
+
+The [npm installer](#install-from-npm) is an alternative for Codex and also supports other clients.
+
 ## Requirements
 
 Use Codex, Claude Code, or WorkBuddy, Node.js 22 or newer on PATH, a local shell executor, and network access to `https://mcp.vision.espressif.com/mcp`. Serial operations use bundled npm native bindings and require access to the selected port. Firmware flashing uses the shared esptool-js backend without host Python. Commands run on the computer that can reach the board; cloud-only execution cannot access that computer's USB port.

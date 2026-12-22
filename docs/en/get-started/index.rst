@@ -3,6 +3,8 @@ Get Started
 
 :link_to_translation:`zh_CN:[中文]`
 
+To start with an AI assistant, :ref:`install ESP-VISION for Codex <esp-vision-codex-install>` or follow the :doc:`setup guide for other clients <../how-to/esp-vision-plugin>`. The steps below cover building firmware from source.
+
 Prerequisites
 -------------
 

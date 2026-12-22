@@ -29,6 +29,24 @@ ESP-VISION 是面向乐鑫 SoC 的低代码端侧 AI 与计算机视觉框架，
 - [中文](https://docs.espressif.com/projects/esp-vision/zh_CN/latest/)
 - [English](https://docs.espressif.com/projects/esp-vision/en/latest/)
 
+## [安装 ESP-VISION 插件](https://vision.espressif.com/#workflow)
+
+按下表选择你使用的 AI 助手。通过命令行安装时，请先安装 Node.js 22 或更高版本，再在终端运行对应的 `npx` 命令。
+
+| AI 助手 | 快速安装 |
+| --- | --- |
+| Codex | [从 ChatGPT 安装](https://chatgpt.com/plugins/plugin_asdk_app_6b0956d013048191a9794e3cd6b6f7f6?open_in_app)，如有提示，点击 **Open in desktop app**。使用 Codex CLI 时也可运行 `npx -y @esp-vision/plugin install codex`。 |
+| Claude Code | 安装 Claude Code CLI 后，运行 `npx -y @esp-vision/plugin install claude`。 |
+| WorkBuddy | 在应用市场搜索 `esp-vision`，安装 **嵌入式视觉开发专家 \| ESP-Vision AI视觉**。如需手动接入，运行 `npx -y @esp-vision/plugin install workbuddy`，再按生成的 `INSTALL.md` 完成配置。 |
+| QoderWork | 在应用市场搜索 `esp-vision`，安装 **ESP-Vision 嵌入式 AI 视觉开发**。 |
+| Cursor | [下载 Cursor 插件 ZIP](https://github.com/espressif/esp-vision/releases/download/2026.11.14/esp-vision-cursor-0.2.0.zip)，解压后将完整的 `esp-vision` 文件夹复制到 `~/.cursor/plugins/local/`，然后重新加载 Cursor。 |
+
+安装后新建会话，试试下面的提示词，无需连接开发板。
+
+> 请用 ESP-VISION 固件 2026.11.14 的官方示例，解释如何拍照并将照片保存到 SD 卡。
+
+要在开发板上运行代码，请使用本地会话，确保电脑已安装 Node.js 22 或更高版本，并能通过 USB 串口或 TCP 访问开发板。接入步骤和示例见 [AI 开发指南](docs/zh_CN/how-to/esp-vision-plugin.rst)。
+
 ## EV-MUX：主机通信
 
 EV-MUX v4 为 IDE、主机工具及独立 Agent 适配器提供发现、控制、带帧格式的 Python 交互和 JPEG 预览。开发板启用的 `usj`、`usb`、`uart`、`tcp` 链路共用唯一 owner 会话，由该会话同时拥有 user/debug 两条 stream。
@@ -48,8 +66,6 @@ v4 继续使用 `EVMUX/1` 帧格式。主机必须显式接管并保活，不支
 IDE 和自定义 SDK 应用直接使用 Device Core。AI 客户端与独立 Agent 使用插件的 Skill，通过内置 Device CLI 在本地操作设备，并通过 HTTPS 查询官方在线 Knowledge MCP。Device CLI 调用 Device Core，SDK 再通过 EV-MUX 与设备固件通信。各层职责见 [许可证清单](https://docs.espressif.com/projects/esp-vision/zh_CN/latest/esp32p4/license/index.html)。
 
 [许可证清单](docs/zh_CN/license/index.rst)记录了上游组件与适配文件，包括用于 EV-MUX 会话隔离、保留 MIT 许可证的 MicroPython 执行与线程 overlay。
-
-面向 AI 客户端，[本地插件](host/esp-vision-plugin/README.md)内置固定版本的 [Device CLI](host/device-cli/README.md)，并连接官方在线 Knowledge MCP。通过 [AI 开发指南](docs/zh_CN/how-to/esp-vision-plugin.rst)接入助手，用自然语言完成设备发现、固件与模型准备以及 Python 应用开发。WorkBuddy 和 QoderWork 用户可在应用市场搜索 `esp-vision`，指南中列出了对应条目。
 
 ## 主机工具包
 
