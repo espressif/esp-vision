@@ -104,6 +104,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Cap buffered compatibility file I/O at 4 KiB per active stream and report end-of-file correctly across chunks.
 
+- Introduce ESP Vision Libs with “From Pixels to Perception” and show how a single ESP-IDF component supports image processing, inference and tracking. Move performance results to the end of the English and Chinese Libs and Runtime READMEs. Use editable Mermaid charts alongside the Libs timing tables for P4, S3 and S31.
+
 - Use the aligned interior of ESP32-S3 GRAY8 bitmap rows with odd strides, including safe in-place compaction. Speed up halfword-aligned bitwise and grayscale-to-RGB565 software fallbacks in S3 vector builds. Skip vector dispatch for misaligned image pairs and single rows shorter than eight pixels. Enable CP3 inversion on ESP32-S3-EYE, including matching offsets modulo 16. Keep standalone Libs opt-in.
 
 - Composite eligible GRAY8 images with color and alpha palettes directly into RGB565 rows in native Libs, eliminating the staging workspace for nearest-neighbor draws.
