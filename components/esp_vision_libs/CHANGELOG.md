@@ -4,6 +4,8 @@ Component versions are independent of the ESP-VISION firmware version. Entries d
 
 ## 0.1.0 — Unreleased
 
+- Avoid a spurious ESP-DL model load error while constructing the empty Libs graph before loading the verified asset.
+
 - Correct Cb/Cr interpretation in packed YUYV and YVYU pixel reads, RGB conversion, PIE, rendering and JPEG encoding. Set `CONFIG_ESP_VISION_LIBS_LEGACY_YUV422_CHROMA=y` to retain the previous reversed colors.
 
 - Use PIE for the aligned interior of ESP32-P4 and ESP32-S31 GRAY8, RGB565 and YUV422 conversion rows at least 64 pixels wide when both buffers can be aligned at the same pixel. Preserve YUV chroma pairs and use software for incompatible offsets. On P4, unroll scalar YUV422 luma extraction and check the yield timer every eight rows for packed nearest-neighbor outputs narrower than 64 pixels.
