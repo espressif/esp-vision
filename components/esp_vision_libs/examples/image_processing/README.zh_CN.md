@@ -15,3 +15,7 @@ idf.py -B "$ESP_VISION_WORK_DIR/image-build" \
 ```
 
 按实际板卡设置 Flash 参数，并遵循板卡文档的分区布局烧录。预期串口输出为 `ESP_VISION_LIBS_IMAGE_PROCESSING PASS operation=0 cleanup=0`。图像后端不可用或输出不符时输出 FAIL。本例用于演示 API 与资源所有权，不用于性能评测。
+
+在 P4 上处理较大图像时，可在新构建的配置命令中追加 `-D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.p4-vector"`。请固定任务所在核心，行首按 16 字节对齐，转换时提供独立的对齐输出。此可选配置启用灰度二分之一 AREA 缩小和穷举模板点积等实验性 PIE 内核。示例的八像素反相只测试功能。PPA 和 JPEG 需按应用的缓冲区及资源所有权要求单独选择。
+
+在 ESP32-S3 上可用全新配置 `-D IDF_TARGET=esp32s3 -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.s3-vector"`，为符合条件的位运算、像素处理、中值和形态学开启 CP3。反相仍使用 C。双核构建请把调用任务固定在任一核心。行首地址与步幅均按 16 字节对齐，裁剪后也要检查。转换颜色时提供独立的对齐输出。奇数宽度的紧排灰度图压位时可能只有少数行命中，请先用实际负载测量再调整布局。

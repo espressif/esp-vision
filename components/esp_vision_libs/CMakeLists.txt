@@ -50,6 +50,11 @@ if(CONFIG_ESP_VISION_LIBS_IMAGE)
             COMPILE_DEFINITIONS ESP_VISION_LIBS_RISCV_PIE=1)
         if(CONFIG_ESP_VISION_LIBS_RGB565_PIE)
             list(APPEND evl_sources "src/backends/riscv_pie/rgb565_rows.S")
+            if(CONFIG_IDF_TARGET_ESP32P4)
+                set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/image/image_math.c"
+                    "${CMAKE_CURRENT_LIST_DIR}/src/image/image_transform.c"
+                    APPEND PROPERTY COMPILE_DEFINITIONS ESP_VISION_LIBS_RISCV_PIE_COPY=1)
+            endif()
             set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/backends/riscv_pie/bitwise.c"
                 APPEND PROPERTY COMPILE_DEFINITIONS ESP_VISION_LIBS_RISCV_PIE_RGB565=1)
         endif()

@@ -25,7 +25,7 @@ The component package includes a C image example and a C++ model inference examp
 
 Model metadata remains valid across synchronous inference until unload. Libs owns stable tensor dimensions, including when a backend temporarily reshapes its internal tensors during execution.
 
-ESP32-S3 uses the C word loop for image inversion by default. ``CONFIG_ESP_VISION_LIBS_S3_INVERT_PIE`` enables CP3 for eligible aligned buffers and pinned tasks. Binary AND, OR, XOR and their complements use the independent ``CONFIG_ESP_VISION_LIBS_S3_BITWISE_PIE`` option. Packed color conversion continues in C when row alignment prevents CP3 from running across the full image.
+Standalone ESP32-S3 Libs uses the C word loop for inversion by default. S3-EYE firmware enables CP3 inversion. ``CONFIG_ESP_VISION_LIBS_S3_INVERT_PIE`` enables CP3 for pinned tasks when the input and output spans have the same offset modulo 16 and at least 64 bytes remain after alignment. C handles the prefix and tail. Binary AND, OR, XOR and their complements use the independent ``CONFIG_ESP_VISION_LIBS_S3_BITWISE_PIE`` option. Packed color conversion continues in C when row alignment prevents CP3 from running across the full image.
 
 ESP-DL on ESP32-P4
 ----------------------------------------------------------------------

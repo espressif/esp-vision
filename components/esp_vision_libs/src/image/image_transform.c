@@ -131,6 +131,28 @@ typedef uint32_t rgb565_pair_t __attribute__((__may_alias__));
 
 static void gray_to_rgb565_row(const uint8_t *in, uint8_t *out, uint32_t width)
 {
+#if defined(ESP_VISION_LIBS_XTENSA_PIE_PIXEL)
+    // Only six bits of gray survive RGB565 quantization. Use the same
+    // halfword store for an unaligned source, odd stride or a CP3 tail.
+    if (!((uintptr_t)out & 1U)) {
+        typedef uint16_t rgb565_t __attribute__((__may_alias__));
+        static const uint16_t gray6[64] = {
+            0x0000, 0x0020, 0x0841, 0x0861, 0x1082, 0x10a2, 0x18c3, 0x18e3,
+            0x2104, 0x2124, 0x2945, 0x2965, 0x3186, 0x31a6, 0x39c7, 0x39e7,
+            0x4208, 0x4228, 0x4a49, 0x4a69, 0x528a, 0x52aa, 0x5acb, 0x5aeb,
+            0x630c, 0x632c, 0x6b4d, 0x6b6d, 0x738e, 0x73ae, 0x7bcf, 0x7bef,
+            0x8410, 0x8430, 0x8c51, 0x8c71, 0x9492, 0x94b2, 0x9cd3, 0x9cf3,
+            0xa514, 0xa534, 0xad55, 0xad75, 0xb596, 0xb5b6, 0xbdd7, 0xbdf7,
+            0xc618, 0xc638, 0xce59, 0xce79, 0xd69a, 0xd6ba, 0xdedb, 0xdefb,
+            0xe71c, 0xe73c, 0xef5d, 0xef7d, 0xf79e, 0xf7be, 0xffdf, 0xffff,
+        };
+        rgb565_t *dst = (rgb565_t *)out;
+        for (uint32_t i = 0; i < width; ++i) {
+            dst[i] = gray6[in[i] >> 2];
+        }
+        return;
+    }
+#endif
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     if (!((uintptr_t)in & 1) && !((uintptr_t)out & 3)) {
         in = __builtin_assume_aligned(in, 2);
@@ -717,6 +739,13 @@ static esp_vision_libs_status_t image_sample_packed(esp_vision_libs_context_t co
 #if defined(ESP_VISION_LIBS_RISCV_PIE_AREA)
         area_pie = interpolation == ESP_VISION_LIBS_AREA && gray && evl_pie_task_allowed();
 #endif
+#if defined(ESP_VISION_LIBS_RISCV_PIE_COPY)
+        const size_t copy_bytes = (size_t)width * 2;
+        const bool copy = source->format == ESP_VISION_LIBS_RGB565_LE && source->format == destination->format &&
+                          x_scale == 1 && y_scale == 1 && interpolation == ESP_VISION_LIBS_NEAREST &&
+                          width == destination->width && (!orient || !orientation->mirror_x) &&
+                          evl_pie_copy_allowed(base, destination->data, stride, destination->stride_bytes, copy_bytes);
+#endif
         const int x_last = (int)width - 1, y_last = (int)height - 1;
 #if defined(ESP_VISION_LIBS_RISCV_PIE_CONVERSION)
         const uint32_t vector_width = width & ~UINT32_C(15);
@@ -780,6 +809,10 @@ static esp_vision_libs_status_t image_sample_packed(esp_vision_libs_context_t co
                     } else {
                         rgb565_area_half_row(in, stride, out, destination->width, rows, width & 1);
                     }
+#if defined(ESP_VISION_LIBS_RISCV_PIE_COPY)
+                } else if (copy) {
+                    evl_pie_copy_row(in, out, copy_bytes);
+#endif
                 } else if (orient && orientation->mirror_x) {
                     for (uint32_t x = 0; x < width; ++x) {
                         const uint8_t *pixel = in + (size_t)(width - 1 - x) * input_bytes;

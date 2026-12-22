@@ -360,6 +360,9 @@ static esp_vision_libs_status_t math_execute(evl_imlib_scope_t *scope, void *arg
     if (r->source->format == ESP_VISION_LIBS_RGB888) {
         return draw_rgb888(r);
     }
+    if (r->op == MATH_DRAW && evl_image_draw_indexed(r->operand, r->config, r->destination, true)) {
+        return ESP_VISION_LIBS_OK;
+    }
     if (draw_band_eligible(r)) {
         draw_staged_band(scope, r);
         return ESP_VISION_LIBS_OK;
@@ -484,6 +487,10 @@ esp_vision_libs_status_t evl_image_backend_draw_image_workspace(
             !evl_area_safe(c, geometry.width, geometry.height, geometry.sx, geometry.sy,
                            destination->width, destination->height, config->x, config->y, false)) {
         return ESP_VISION_LIBS_INVALID_ARGUMENT;
+    }
+    if (evl_image_draw_indexed(operand, config, destination, false)) {
+        *workspace_bytes = 0;
+        return ESP_VISION_LIBS_OK;
     }
     if (!draw_band_eligible(&request)) {
         return ESP_VISION_LIBS_UNSUPPORTED;

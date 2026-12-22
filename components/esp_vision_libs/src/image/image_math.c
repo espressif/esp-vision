@@ -21,6 +21,115 @@ static inline unsigned draw_rgb565_pixel(unsigned source, unsigned destination, 
     return ((rb >> 5) & 0xf81fU) | ((g >> 5) & 0x07e0U);
 }
 
+typedef struct {
+    int start;
+    int count;
+    int delta;
+    uint32_t phase;
+    uint32_t step;
+} indexed_axis_t;
+
+static indexed_axis_t indexed_axis(int position, int canvas, int origin, int length, float scale, bool mirror)
+{
+    // Match imlib's Q16 phase at the clipping boundary. Rounding a clipped
+    // offset once differs from repeatedly adding the truncated step.
+    int scaled = (int)(length * scale);
+    int left = position < 0 ? 0 : position;
+    int right = position + scaled;
+    if (right > canvas) {
+        right = canvas;
+    }
+    if (right <= left) {
+        return (indexed_axis_t) {
+            0
+        };
+    }
+    int count = right - left;
+    int skipped = left - position;
+    if (mirror) {
+        int limit = scaled - count;
+        skipped = left < limit ? left : limit;
+    }
+    return (indexed_axis_t) {
+        .start = mirror ? right - 1 : left, .count = count, .delta = mirror ? -1 : 1,
+        .phase = ((uint32_t)origin << 16) + (uint32_t)((skipped * 65536.0f) / scale),
+        .step = (uint32_t)(65536.0f / scale),
+    };
+}
+
+bool evl_image_draw_indexed(const esp_vision_libs_operand_t *operand, const esp_vision_libs_math_config_t *config,
+                            esp_vision_libs_image_buffer_t *dst, bool render)
+{
+    const esp_vision_libs_transform_config_t *c = &config->transform;
+    const esp_vision_libs_image_view_t *src = operand->image;
+    if (operand->kind != ESP_VISION_LIBS_OPERAND_IMAGE || src->format != ESP_VISION_LIBS_GRAY8 ||
+            dst->format != ESP_VISION_LIBS_RGB565_LE || !c->color_palette || !c->alpha_palette ||
+            c->interpolation != ESP_VISION_LIBS_NEAREST || c->aspect != ESP_VISION_LIBS_ASPECT_EXPLICIT ||
+            c->center || c->transpose || c->mask || c->rgb_channel != -1 ||
+            c->apply_palette_first || c->extract_channel_first) {
+        return false;
+    }
+    if (!c->alpha) {
+        return true;
+    }
+    const esp_vision_libs_rect_t *roi = config->source_roi;
+    const indexed_axis_t x = indexed_axis(config->x, dst->width, roi ? roi->x : 0,
+                                          roi ? roi->width : (int)src->width, c->x_scale, c->mirror_x);
+    const indexed_axis_t y = indexed_axis(config->y, dst->height, roi ? roi->y : 0,
+                                          roi ? roi->height : (int)src->height, c->y_scale, c->mirror_y);
+    if (!x.count || !y.count) {
+        return true;
+    }
+    // Check the last sample before the first write. Both axes are monotone.
+    if (((x.phase + (uint64_t)(x.count - 1) * x.step) >> 16) >= (roi ? (uint32_t)(roi->x + roi->width) : src->width) ||
+            ((y.phase + (uint64_t)(y.count - 1) * y.step) >> 16) >= (roi ? (uint32_t)(roi->y + roi->height) : src->height)) {
+        return false;
+    }
+
+    if (!render) {
+        return true;
+    }
+    // Round global alpha to 0..256, quantize to five bits, then apply the
+    // palette. Rounding only once would change partially transparent edges.
+    uint8_t weights[256];
+    unsigned opacity = (c->alpha + (c->alpha >= 128)) >> 3;
+    unsigned nonzero = 0;
+    for (unsigned i = 0; i < 256; ++i) {
+        nonzero |= c->alpha_palette[i];
+        weights[i] = (opacity * c->alpha_palette[i] + 127) / 255;
+    }
+    if (!nonzero) {
+        return true;
+    }
+    uint64_t last_yield = evl_port_now_us();
+    uint32_t sy = y.phase;
+    for (int line = 0, dy = y.start; line < y.count; ++line, dy += y.delta, sy += y.step) {
+        const uint8_t *input = (const uint8_t *)src->data + (sy >> 16) * src->stride_bytes;
+        uint8_t *row = (uint8_t *)dst->data + dy * dst->stride_bytes;
+        uint32_t sx = x.phase;
+        for (int col = 0, dx = x.start; col < x.count; ++col, dx += x.delta, sx += x.step) {
+            unsigned index = input[sx >> 16];
+            unsigned alpha = weights[index];
+            if (!alpha && !c->black_background) {
+                continue;
+            }
+            uint8_t *pixel = row + dx * 2;
+            unsigned color = c->color_palette[index];
+            if (alpha != 32) {
+                unsigned bg = c->black_background ? 0 : pixel[0] | ((unsigned)pixel[1] << 8);
+                color = draw_rgb565_pixel(color, bg, alpha, 32 - alpha);
+            }
+            pixel[0] = color;
+            pixel[1] = color >> 8;
+        }
+        if (evl_port_now_us() - last_yield >= UINT64_C(10000)) {
+            evl_port_yield();
+            last_yield = evl_port_now_us();
+        }
+    }
+    return true;
+}
+
 static void draw_composite_span(uint8_t *dst, const uint8_t *src, size_t pixels, size_t step,
                                 unsigned alpha, unsigned background, bool pie)
 {
@@ -111,6 +220,12 @@ esp_vision_libs_status_t evl_image_draw_composite(
             }
         }
 #endif
+#if defined(ESP_VISION_LIBS_RISCV_PIE_COPY)
+        const size_t copy_bytes = (size_t)(right - left) * 2;
+        const bool copy = rgb565 && alpha == 256 && !c->mask &&
+                          evl_pie_copy_allowed((const uint8_t *)src->data + sx * 2, (uint8_t *)dst->data + left * 2,
+                                               src->stride_bytes, dst->stride_bytes, copy_bytes);
+#endif
         bool pie = false;
 #if defined(ESP_VISION_LIBS_RISCV_PIE_DRAW_COMPOSITE)
         pie = !rgb565 && background && right - left >= 64 && evl_pie_task_allowed();
@@ -137,6 +252,10 @@ esp_vision_libs_status_t evl_image_draw_composite(
                     }
                     start = end;
                 }
+#if defined(ESP_VISION_LIBS_RISCV_PIE_COPY)
+            } else if (copy) {
+                evl_pie_copy_row(input + (size_t)sx * 2, output + (size_t)left * 2, copy_bytes);
+#endif
             } else {
                 draw_composite_span(output + (size_t)left * step, input + (size_t)sx * step,
                                     (size_t)(right - left), step, alpha, background, pie);

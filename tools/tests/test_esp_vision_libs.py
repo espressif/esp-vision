@@ -281,6 +281,15 @@ int main(void) {
                               str(source), "-o", str(binary)])
             self.run_command([str(binary)])
 
+    def test_s3_workspace_alignment_and_limits(self):
+        binary = self.build / "s3_workspace_test"
+        self.run_command([self.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread",
+                          *self.includes, "-DCONFIG_IDF_TARGET_ESP32S3=1",
+                          "-DCONFIG_ESP_VISION_LIBS_S3_MEDIAN_PIE=1",
+                          str(self.installed / "src/context.c"), str(FIXTURES / "host_port.c"),
+                          str(FIXTURES / "s3_workspace_test.c"), "-o", str(binary)])
+        self.run_command([str(binary)])
+
     def test_budget_rollback_workspace_and_concurrency(self):
         self.link_and_run("foundation_test", "VISION_LIBS_FOUNDATION_TEST_PASS")
 

@@ -9,6 +9,56 @@ class DrawBufferTests(unittest.TestCase):
     setUpClass = classmethod(image_tests.EspVisionLibsImageTests.setUpClass.__func__)
     command = classmethod(image_tests.EspVisionLibsImageTests.command.__func__)
 
+    def test_p4_fill_spans(self):
+        # Build just the drawing translation unit with a checked PIE replacement.
+        binary = self.build / "p4_fill_spans"
+        (self.build / "sdkconfig.h").write_text("#define CONFIG_IDF_TARGET_ESP32P4 1\n")
+        manifest = (self.installed / "src/image/image.cmake").read_text()
+        forced = self.installed / image_tests.cmake_list(manifest, "EVL_IMAGE_FORCE_INCLUDE")[0]
+        self.command([self.cc, "-std=gnu11", self.optimization, "-Wall", "-Wextra", "-Werror",
+                      "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                      *self.sanitizers, *self.definitions, "-DESP_VISION_LIBS_RISCV_PIE_DRAW_FILL=1",
+                      "-I", str(self.build), *self.includes, "-include", str(forced),
+                      str(image_tests.FIXTURES / "p4_fill_spans.c"), "-lm", "-o", str(binary)])
+        self.command([str(binary)])
+
+    def test_p4_threshold_spans(self):
+        binary = self.build / "p4_threshold_spans"
+        public = self.installed / "src/image/image_pointwise.c"
+        dependencies = [str(obj) for obj in self.objects if obj != self.object_by_source[public]]
+        self.command([self.cc, "-std=gnu11", self.optimization, "-Wall", "-Wextra", "-Werror",
+                      "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                      *self.sanitizers, *self.definitions, "-DESP_VISION_LIBS_RISCV_PIE_THRESHOLD=1",
+                      "-DCONFIG_IDF_TARGET_ESP32P4=1", *self.includes,
+                      str(public), str(image_tests.FIXTURES / "p4_threshold_spans.c"),
+                      *dependencies, "-pthread", "-lm", "-o", str(binary)])
+        self.command([str(binary)])
+
+    def test_s31_threshold_pack(self):
+        binary = self.build / "s31_threshold_pack"
+        public = self.installed / "src/image/image_pointwise.c"
+        dependencies = [str(obj) for obj in self.objects if obj != self.object_by_source[public]]
+        self.command([self.cc, "-std=gnu11", self.optimization, "-Wall", "-Wextra", "-Werror",
+                      "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                      *self.sanitizers, *self.definitions, "-DESP_VISION_LIBS_RISCV_PIE_THRESHOLD=1",
+                      "-DESP_VISION_LIBS_RISCV_PIE_THRESHOLD_INPLACE=1", "-DCONFIG_IDF_TARGET_ESP32S31=1", *self.includes,
+                      str(public), str(image_tests.FIXTURES / "s31_threshold_pack.c"),
+                      *dependencies, "-pthread", "-lm", "-o", str(binary)])
+        self.command([str(binary)])
+
+    def test_p4_direct_fallback(self):
+        binary = self.build / "p4_direct_fill"
+        (self.build / "sdkconfig.h").write_text("#define CONFIG_IDF_TARGET_ESP32P4 1\n")
+        public = self.installed / "src/image/image_drawing.c"
+        dependencies = [str(obj) for obj in self.objects if obj != self.object_by_source[public]]
+        self.command([self.cc, "-std=gnu11", self.optimization, "-Wall", "-Wextra", "-Werror",
+                      "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                      *self.sanitizers, *self.definitions, "-DESP_VISION_LIBS_USE_PPA_FILL=1",
+                      "-I", str(self.build), "-I", str(self.installed / "src/backends/ppa"), *self.includes,
+                      str(public), str(image_tests.FIXTURES / "p4_direct_fill.c"),
+                      *dependencies, "-pthread", "-lm", "-o", str(binary)])
+        self.command([str(binary)])
+
     def test_draw_pixels_and_failed_call_atomicity(self):
         binary = self.build / "draw_buffers_contract"
         self.command([self.cc, "-std=c11", "-Wall", "-Wextra", "-Werror",

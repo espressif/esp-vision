@@ -58,7 +58,13 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Add opt-in board-specific UVC mode tables and an optional VM callback for negotiated host modes.
 - Add UVC examples for direct camera streaming, a fixed color chart, and app-controlled camera sizing after USB mode negotiation.
 
+- Accelerate single-range GRAY8 bitmap packing on ESP32-S31 for shifted rows at least 64 pixels wide. Preserve unused output bits and the existing opt-in for in-place packing. Skip vector dispatch for masked GRAY8 median and morphology runs shorter than 16 pixels on ESP32-S31.
+
 - Add an opt-in, reusable ESP32-P4 and ESP32-S31 JPEG encoder to native Libs for packed GRAY8 and RGB565_LE with fixed caller output and software fallback.
+
+- Tune P4 fill and opaque copy dispatch for CPU-written PSRAM. Use PIE on eligible RGB565 rows and aligned interiors of clipped fills and reserve PPA for larger transfers or operations that rearrange pixels.
+
+- Accelerate eligible scalar operations and single-range GRAY8 binary images with ESP32-P4 PIE. Include an optional vector configuration for the native example.
 
 ### Changed
 
@@ -85,6 +91,10 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Use one lazily allocated UVC application frame buffer and generate the fallback logo at runtime. Keep published UVC APIs and accept application JPEG dimensions independently of the negotiated mode.
 
 - Cap buffered compatibility file I/O at 4 KiB per active stream and report end-of-file correctly across chunks.
+
+- Use the aligned interior of ESP32-S3 GRAY8 bitmap rows with odd strides, including safe in-place compaction. Speed up halfword-aligned bitwise and grayscale-to-RGB565 software fallbacks in S3 vector builds. Skip vector dispatch for misaligned image pairs and single rows shorter than eight pixels. Enable CP3 inversion on ESP32-S3-EYE, including matching offsets modulo 16. Keep standalone Libs opt-in.
+
+- Composite eligible GRAY8 images with color and alpha palettes directly into RGB565 rows in native Libs, eliminating the staging workspace for nearest-neighbor draws.
 
 ### Fixed
 
@@ -158,6 +168,12 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Use the host's temporary directory for the native UVC logo test, align the English and Chinese UVC examples, and correct the English UVC page heading for strict documentation builds.
 
 - Reserve space for the JPEG header during firmware hardware encoding so that ESP-IDF drivers which start DMA after the header cannot write past the output buffer.
+
+- Keep ESP32-S3 median and morphology workspace bases aligned to 16 bytes so eligible CP3 filters stay active across heap layouts. Both initial and deferred reservations fit the previous allocation budget. Skip S3 vector dispatch for masked GRAY8 runs shorter than 16 pixels.
+
+- Handle matching unaligned GRAY8 input and output rows in P4 PIE thresholding. Process the scalar prefix and tail without reading or writing outside the region.
+
+- Reduce P4 rectangle-fill overhead when PPA declines a request. Keep the validated context for the CPU fallback and use aligned PIE spans inside pixel-aligned buffers, including buffers that start two bytes past a vector boundary.
 
 ## [2026.11.14]
 

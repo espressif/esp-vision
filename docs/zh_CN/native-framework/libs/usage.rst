@@ -157,11 +157,13 @@ RGB565 半径为 1 的均值滤波可用 ``esp_vision_libs_image_rgb565_mean3_wo
 
 ESP32-P4 和 ESP32-S31 可通过 ``CONFIG_ESP_VISION_LIBS_PPA_FILL`` 启用可选的 PPA 填充。符合条件的 Libs 无掩码清屏和实心矩形直接写入紧排、对齐的 GRAY8 或 RGB565 PSRAM 缓冲区。从相机初始化到确认关停，相机保留硬件优先权，此时绘制沿用软件路径。试验阶段每次填充至少覆盖 64 KiB 的像素。 ESP-IDF 客户端由 Libs 共享，在 context 之外分配。进入硬件路径时，该 context 会标记内存统计不完整。
 
-``CONFIG_ESP_VISION_LIBS_PPA_SRM`` 为符合条件的单位倍率裁剪、镜像和直角变换启用 PPA，源和目标分别使用同格式的紧排、对齐 GRAY8 或 RGB565 PSRAM 图像。启用 Flash 加密时走软件路径。``CONFIG_ESP_VISION_LIBS_PPA_BLEND`` 为符合条件的 RGB565 不透明、无掩码绘制启用 PPA，源和目标使用独立的 PSRAM 图像。两者至少处理 64 KiB 的目标像素，并与 Fill 共用相机优先机制。硬件操作在同步传输和缓存同步完成后返回。
+``CONFIG_ESP_VISION_LIBS_PPA_SRM`` 为符合条件的单位倍率裁剪、镜像和直角变换启用 PPA，源和目标分别使用同格式的紧排、对齐 GRAY8 或 RGB565 PSRAM 图像。启用 Flash 加密时走软件路径。PPA 重采样的结果可能与最近邻插值不同，因此非单位倍率缩放仍由软件执行。``CONFIG_ESP_VISION_LIBS_PPA_BLEND`` 为符合条件的 RGB565 不透明、无掩码绘制启用 PPA，源和目标使用独立的 PSRAM 图像。两者至少处理 64 KiB 的目标像素，并与 Fill 共用相机优先机制。硬件操作在同步传输和缓存同步完成后返回。
 
 ``esp_vision_libs_draw_image()`` 可将同格式的 GRAY8 或 RGB565 源图像直接合成到调用方的目标行。此路径适用于显式 1:1 绘制，且不用居中、镜像、转置、通道提取或调色板。支持裁剪、源 ROI、固定 alpha、目标掩码和带填充或未对齐的图像行。传入 NULL context 可请求无工作区路径。配置需要 context 时，函数在写入目标前返回 ``ESP_VISION_LIBS_UNSUPPORTED``，调用方可用有效 context 重试。ESP32-P4 和 ESP32-S31 可选择启用 PIE，让符合运行条件的任务把至少 64 像素的对齐 GRAY8 区段与目标原像素混合。
 
-显式最近邻或双线性绘制中，GRAY8 带调色板绘制到 RGB565，以及 RGB565 无调色板绘制到 GRAY8，可只暂存受影响的目标行。``esp_vision_libs_draw_image_workspace()`` 返回适用配置所需的充分容量，含对齐开销和源图暂存。容量为零时仍可能需要有效上下文。其他配置的查询可返回 ``ESP_VISION_LIBS_UNSUPPORTED``，绘制仍使用原有后端。
+当颜色和透明度调色板各有 256 项时，显式最近邻绘制可将 GRAY8 索引图直接合成到 RGB565_LE 目标行。支持源 ROI、裁剪、镜像、全局透明度、黑色背景和带填充的行。传入有效的 context，将 ``rgb_channel`` 设为 -1，并关闭掩码、居中、转置、先提取通道和先应用调色板。该路径的工作区查询返回零，合并透明度权重使用 256 字节的栈上查找表。
+
+其他符合条件的显式最近邻或双线性绘制中，GRAY8 带调色板绘制到 RGB565，以及 RGB565 无调色板绘制到 GRAY8，可只暂存受影响的目标行。``esp_vision_libs_draw_image_workspace()`` 返回适用配置所需的充分容量，含对齐开销和源图暂存。容量为零时仍可能需要有效上下文。其他配置的查询可返回 ``ESP_VISION_LIBS_UNSUPPORTED``，绘制仍使用原有后端。
 
 其他原生 RGB565 绘制在关闭 GPU、未使用掩码、转置、调色板或通道提取，并且源与目标互不重叠、紧凑、偶数宽、四字节对齐时，可以借用两端缓冲。行工作区在首次写入前分配。其他布局和变换保留暂存路径，RGB565 暂存路径按行写回，保留目标行填充。
 

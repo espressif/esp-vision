@@ -1,6 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
  * SPDX-License-Identifier: Apache-2.0 */
 #include "image_backend.h"
+#include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -45,6 +46,51 @@ bool evl_pie_task_allowed(void)
     return true;
 }
 
+#if CONFIG_IDF_TARGET_ESP32P4
+// Reuse the existing saturating kernels without materializing a full second
+// image. Keep the tile off the common two-image path and never read padding.
+static __attribute__((noinline)) bool broadcast_rows(
+    const esp_vision_libs_image_view_t *source, const esp_vision_libs_image_view_t *other,
+    esp_vision_libs_image_buffer_t *destination, evl_pointwise_blocks_fn *blocks)
+{
+    const bool rgb = source->format == ESP_VISION_LIBS_RGB565_LE;
+    const size_t bytes = source->width * (rgb ? 2U : 1U);
+    _Alignas(16) uint8_t tile[128];
+    if (bytes < sizeof(tile) || ((bytes | source->stride_bytes | destination->stride_bytes |
+                                  (uintptr_t)source->data | (uintptr_t)destination->data) & 15U)) {
+        return false;
+    }
+    if (rgb) {
+        for (size_t i = 0; i < sizeof(tile); i += 2) {
+            memcpy(tile + i, other->data, 2);
+        }
+    } else {
+        memset(tile, *(const uint8_t *)other->data, sizeof(tile));
+    }
+    for (size_t y = 0; y < source->height; ++y) {
+        const uint8_t *src = (const uint8_t *)source->data + y * source->stride_bytes;
+        uint8_t *dst = (uint8_t *)destination->data + y * destination->stride_bytes;
+        for (size_t x = 0; x < bytes; x += sizeof(tile)) {
+            const size_t n = bytes - x < sizeof(tile) ? bytes - x : sizeof(tile);
+            blocks(src + x, tile, dst + x, n);
+        }
+    }
+    return true;
+}
+#endif
+
+static bool dispatch_rows(math_op_t op, const esp_vision_libs_image_view_t *source,
+                          const esp_vision_libs_image_view_t *other, esp_vision_libs_image_buffer_t *destination,
+                          evl_pointwise_blocks_fn *blocks)
+{
+#if CONFIG_IDF_TARGET_ESP32P4
+    if (other->width == 1 && other->height == 1) {
+        return broadcast_rows(source, other, destination, blocks);
+    }
+#endif
+    return evl_image_pointwise_aligned(op, source, other, destination, blocks);
+}
+
 bool evl_pie_pointwise(math_op_t op, const esp_vision_libs_image_view_t *source,
                        const esp_vision_libs_image_view_t *other,
                        esp_vision_libs_image_buffer_t *destination)
@@ -63,7 +109,7 @@ bool evl_pie_pointwise(math_op_t op, const esp_vision_libs_image_view_t *source,
                 [MATH_MAX - MATH_ADD] = evl_pie_rgb565_max,
                 [MATH_DIFFERENCE - MATH_ADD] = evl_pie_rgb565_difference,
             };
-            return evl_image_pointwise_aligned(op, source, other, destination, rgb565_rows[op - MATH_ADD]);
+            return dispatch_rows(op, source, other, destination, rgb565_rows[op - MATH_ADD]);
         }
 #endif
         return false;
@@ -85,5 +131,5 @@ bool evl_pie_pointwise(math_op_t op, const esp_vision_libs_image_view_t *source,
         [MATH_MAX] = evl_pie_gray_max,
         [MATH_DIFFERENCE] = evl_pie_gray_difference,
     };
-    return evl_image_pointwise_aligned(op, source, other, destination, rows[op]);
+    return dispatch_rows(op, source, other, destination, rows[op]);
 }

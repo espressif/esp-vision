@@ -25,7 +25,7 @@ AtomS3R-M12 的相机后端从板级驱动借用 JPEG 帧，解码完成后归�
 
 模型元数据在同步推理前后持续有效，直到模型卸载。Libs 持有稳定的张量维度，后端执行时临时改变内部张量形状不会使这些维度失效。
 
-ESP32-S3 的图像反相默认使用 C 字循环。``CONFIG_ESP_VISION_LIBS_S3_INVERT_PIE`` 为满足对齐和任务亲和性要求的缓冲启用 CP3。双图 AND、OR、XOR 及其反向运算使用独立的 ``CONFIG_ESP_VISION_LIBS_S3_BITWISE_PIE`` 开关。颜色转换的行对齐不满足 CP3 条件时，整帧继续使用 C。
+ESP32-S3 独立 Libs 的图像反相默认使用 C 字循环，S3-EYE 固件默认启用 CP3 反相。``CONFIG_ESP_VISION_LIBS_S3_INVERT_PIE`` 允许绑核任务使用 CP3。输入和输出相对 16 字节边界的偏移相同，且对齐后仍有至少 64 字节时，中间的整块使用 CP3，首尾使用 C。双图 AND、OR、XOR 及其反向运算使用独立的 ``CONFIG_ESP_VISION_LIBS_S3_BITWISE_PIE`` 开关。颜色转换的行对齐不满足 CP3 条件时，整帧继续使用 C。
 
 ESP32-P4 上的 ESP-DL
 ----------------------------------------------------------------------

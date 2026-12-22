@@ -4,7 +4,23 @@ Component versions are independent of the ESP-VISION firmware version. Entries d
 
 ## 0.1.0 — Unreleased
 
+- Accelerate single-range GRAY8 bitmap packing on ESP32-S31 for shifted rows at least 64 pixels wide. Preserve unused output bits and the existing opt-in for in-place packing. Skip vector dispatch for masked GRAY8 median and morphology runs shorter than 16 pixels on ESP32-S31.
+
+- Process aligned 16-pixel blocks inside shifted GRAY8 bitmap rows on ESP32-S3. Preserve adjacent bits and padding during in-place packing. Use halfword operations for eligible bitwise and GRAY8 to RGB565 fallbacks in S3 vector builds. Skip CP3 bitwise and arithmetic probes for misaligned image pairs or a single row shorter than eight pixels. Align matching input and output offsets with a scalar prefix for optional S3 CP3 inversion.
+
+- Include an optional ESP32-S3 vector configuration in the image example. Align CP3 median and morphology workspaces without increasing the reservation overhead. Skip S3 vector dispatch for masked GRAY8 runs shorter than 16 pixels.
+
+- Vectorize the aligned interior of single-range P4 GRAY8 threshold rows with matching input and output offsets, including in-place images with odd strides.
+
+- Reuse the guarded P4 fill path on PPA fallback. Peel partial vectors per row and combine contiguous offset rows without changing the minimum width for PIE.
+
+- Select P4 PPA by operation and byte count. Add aligned RGB565 row copies, PIE clears and clipped fills, paired grayscale fills and single-source DMA for full opaque draws.
+
+- Use ESP32-P4 PIE for eligible GRAY8 and RGB565 scalar arithmetic, GRAY8 scalar logical operations and single-range GRAY8 binary output. Include a P4 vector configuration in the image example.
+
 - Add optional GRAY8 and RGB565 JPEG encoder handles for ESP32-P4 and ESP32-S31 with reusable PSRAM scratch. Keep the original fixed-buffer encoder allocation-free and software-only.
+
+- Draw indexed GRAY8 images with color and alpha palettes directly to RGB565 for eligible nearest-neighbor transforms.
 
 - Bound eligible image draws to the affected rows and expose their workspace size.
 

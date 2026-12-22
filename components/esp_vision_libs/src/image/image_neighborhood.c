@@ -1,6 +1,9 @@
 /* SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
  * SPDX-License-Identifier: Apache-2.0 */
 #include "image_backend.h"
+#if defined(ESP_PLATFORM)
+#include "sdkconfig.h"
+#endif
 #include "image_mean_workspace.h"
 #include "validation_image.h"
 
@@ -413,6 +416,16 @@ static void gray3_masked_row(const uint8_t *top, const uint8_t *center, const ui
         while (stop < end && evl_image_mask_pixel(filter.mask, stop, y)) {
             ++stop;
         }
+#if defined(ESP_VISION_LIBS_XTENSA_PIE_MEDIAN) || defined(ESP_VISION_LIBS_XTENSA_PIE_MORPHOLOGY) || \
+    (defined(CONFIG_IDF_TARGET_ESP32S31) && (defined(ESP_VISION_LIBS_RISCV_PIE_MEDIAN) || defined(ESP_VISION_LIBS_RISCV_PIE_MORPHOLOGY)))
+        // A fragmented mask can produce thousands of one-pixel runs. None
+        // shorter than one GRAY8 vector can enter the S3 or S31 row kernel.
+        if (!filter.rgb565 && stop - begin < 16) {
+            gray3_row_c(top, center, bottom, out, width, begin, stop, filter);
+            begin = stop;
+            continue;
+        }
+#endif
         gray3_native_span(top, center, bottom, out, width, begin, stop, filter);
         begin = stop;
     }

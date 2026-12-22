@@ -420,7 +420,16 @@ typedef uint32_t invert_word_t __attribute__((__may_alias__));
 static void invert_span(const uint8_t *in, uint8_t *out, size_t bytes, bool use_pie)
 {
 #if defined(ESP_VISION_LIBS_XTENSA_PIE_INVERT)
-    if (use_pie && bytes >= 64 && !(((uintptr_t)in | (uintptr_t)out) & 15)) {
+    // Equal offsets let one scalar prefix align both pointers. Keep
+    // at least four full vectors and never read outside the visible span.
+    const size_t prefix = (-(uintptr_t)in) & 15U;
+    if (use_pie && bytes >= prefix + 64 && !(((uintptr_t)in ^ (uintptr_t)out) & 15U)) {
+        for (size_t i = 0; i < prefix; ++i) {
+            out[i] = (uint8_t)~in[i];
+        }
+        in += prefix;
+        out += prefix;
+        bytes -= prefix;
         const size_t vector_bytes = bytes & ~(size_t)15;
         evl_xtensa_pie_invert_blocks(in, out, vector_bytes);
         in += vector_bytes;

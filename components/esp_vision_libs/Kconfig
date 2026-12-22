@@ -11,7 +11,10 @@ config ESP_VISION_LIBS_THRESHOLD_PIE
     depends on IDF_TARGET_ESP32P4 || (IDF_TARGET_ESP32S31 && !FREERTOS_UNICORE)
     help
         Use the PIE backend for single-range GRAY8 thresholds with an
-        independent bitmap destination.
+        independent bitmap destination. On ESP32-P4 this also enables
+        single-range GRAY8 output for eligible unmasked rows.
+        On ESP32-S31 bitmap packing can use the aligned interior of
+        misaligned source rows at least 64 pixels wide.
         Compatible task affinity and source alignment are required.
 config ESP_VISION_LIBS_THRESHOLD_INPLACE_PIE
     bool "Enable experimental PIE in-place grayscale threshold packing"
@@ -42,7 +45,13 @@ config ESP_VISION_LIBS_PPA_FILL
     depends on ESP_VISION_LIBS_IMAGE && SOC_PPA_SUPPORTED
     help
         Use blocking PPA for large aligned GRAY8 and RGB565 fills in PSRAM.
+        On P4 the clipped region must cover at least 384 KiB for RGB565
+        or 320 KiB for GRAY8. Grayscale uses pairs of bytes and needs
+        even picture width and both X edges.
         Firmware gives its camera session priority over optional Libs fills.
+        P4 keeps the fill dispatch and row loop in IRAM to reduce instruction
+        fetch stalls after large PSRAM writes. Budget about 2 KiB extra
+        IRAM for these functions, depending on compiler and configuration.
 config ESP_VISION_LIBS_PPA_SRM
     bool "Enable experimental PPA unit-rate image transforms"
     default n
@@ -51,6 +60,9 @@ config ESP_VISION_LIBS_PPA_SRM
     help
         Use blocking PPA for large same-format GRAY8 or RGB565 crops and
         right-angle transforms in separate aligned PSRAM buffers.
+        On P4 straight row copies require 128 KiB of output with 250 MHz
+        PSRAM and 256 KiB otherwise. Horizontal mirroring and transposition
+        retain the 64 KiB minimum.
         The camera session takes priority.
 config ESP_VISION_LIBS_PPA_BLEND
     bool "Enable experimental PPA opaque RGB565 image draws"
@@ -60,6 +72,9 @@ config ESP_VISION_LIBS_PPA_BLEND
     help
         Copy large opaque RGB565 image spans directly onto a separate
         aligned PSRAM canvas. The camera session takes priority.
+        On P4 a full overwrite of 256 KiB or more can use SRM when
+        that option is enabled. Background blending requires at least
+        384 KiB of affected pixels.
 config ESP_VISION_LIBS_DRAW_FILL_PIE
     bool "Enable experimental PIE solid rectangle filling"
     default n
@@ -68,6 +83,9 @@ config ESP_VISION_LIBS_DRAW_FILL_PIE
     help
         Fill aligned spans of GRAY8 and RGB565 rectangles in validated
         caller-owned images. Bitmap pixels and incomplete blocks stay in C.
+        On P4 this also applies to unmasked grayscale and RGB565 clears.
+        Pixel-aligned P4 rows of at least 64 bytes may start off a vector
+        boundary. Leading and trailing pixels use scalar stores.
 config ESP_VISION_LIBS_RGB565_PIE
     bool "Enable experimental PIE RGB565 arithmetic"
     default n
@@ -75,7 +93,8 @@ config ESP_VISION_LIBS_RGB565_PIE
     depends on IDF_TARGET_ESP32P4 || (IDF_TARGET_ESP32S31 && !FREERTOS_UNICORE)
     help
         Use per-channel PIE arithmetic for aligned, full-image RGB565
-        operands in eligible tasks. Disabled pending board validation.
+        operands in eligible tasks. P4 also uses PIE for eligible packed
+        RGB565 rows of at least 128 bytes on opaque draws and 1x copies.
 config ESP_VISION_LIBS_S3_BITWISE_PIE
     bool "Enable experimental ESP32-S3 PIE image bitwise operations"
     default n
@@ -88,14 +107,18 @@ config ESP_VISION_LIBS_S3_INVERT_PIE
     default n
     depends on ESP_VISION_LIBS_IMAGE && IDF_TARGET_ESP32S3
     help
-        Use Xtensa CP3 for aligned full-image inversion in eligible tasks.
+        Use Xtensa CP3 for full-image inversion in eligible tasks when the
+        input and output spans have the same offset modulo 16 and at least
+        64 bytes remain after alignment. C handles the prefix and tail.
         The default uses the existing C word loop.
 config ESP_VISION_LIBS_S3_PIXEL_PIE
     bool "Enable experimental ESP32-S3 PIE threshold, color and RGB565 arithmetic"
     default n
     depends on ESP_VISION_LIBS_IMAGE && IDF_TARGET_ESP32S3
     help
-        Pack aligned GRAY8 pixels into a bitmap for single-range thresholds,
+        Pack GRAY8 pixels into a bitmap for single-range thresholds. With an
+        aligned base and a width of at least 64 pixels, rows may start at
+        different offsets. Use C for the prefix and tail. Also
         convert aligned GRAY8 and RGB565 rows and apply six per-channel RGB565
         arithmetic operations to aligned image operands. Migratable tasks use C.
 config ESP_VISION_LIBS_S3_MORPHOLOGY_PIE

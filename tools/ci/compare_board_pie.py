@@ -12,12 +12,12 @@ from pathlib import Path
 
 COMMON = {"rgb_add", "gray_to_rgb", "rgb_to_gray", "gray_median", "gray_erode", "gray_dilate"}
 RISCV = COMMON | {"rgb_erode", "rgb_dilate"}
-S3 = COMMON | {"s3_gray_logic", "s3_rgb_logic", "s3_gray_threshold"}
+S3 = COMMON | {"s3_gray_logic", "s3_rgb_logic", "s3_gray_threshold", "s3_gray_invert", "s3_rgb_invert"}
 OPERATIONS = {"ESP32_P4X_EYE": RISCV, "ESP32_S31_MOSAICO": RISCV, "ESP32_S3_EYE": S3}
 
 
 RISCV_FLAGS = {"RGB565_PIE", "CONVERSION_PIE", "MEDIAN_PIE", "MORPHOLOGY_PIE"}
-S3_FLAGS = {"S3_BITWISE_PIE", "S3_PIXEL_PIE", "S3_MEDIAN_PIE", "S3_MORPHOLOGY_PIE"}
+S3_FLAGS = {"S3_BITWISE_PIE", "S3_INVERT_PIE", "S3_PIXEL_PIE", "S3_MEDIAN_PIE", "S3_MORPHOLOGY_PIE"}
 
 
 def read_sdkconfig(path):

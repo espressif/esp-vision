@@ -1,6 +1,8 @@
 /* SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
  * SPDX-License-Identifier: Apache-2.0 */
 
+#include "sdkconfig.h"
+
     .section .rodata.evl_rgb565_masks, "a", @progbits
     .balign 16
 .Lrgb565_masks:
@@ -95,3 +97,35 @@ evl_pie_rgb565_difference:
 2:
     ret
     .size evl_pie_rgb565_difference, . - evl_pie_rgb565_difference
+
+#if CONFIG_IDF_TARGET_ESP32P4
+/* Disjoint 16-byte aligned RGB565 rows. a2 is a multiple of 16, at least 128.
+ * Copy four vectors at a time, with no speculative load past the row. */
+    .section .text.evl_pie_copy_row, "ax", @progbits
+    .balign 4
+    .global evl_pie_copy_row
+    .type evl_pie_copy_row, @function
+evl_pie_copy_row:
+    andi t0, a2, 63
+    sub a2, a2, t0
+1:
+    esp.vld.128.ip q0, a0, 16
+    esp.vld.128.ip q1, a0, 16
+    esp.vld.128.ip q2, a0, 16
+    esp.vld.128.ip q3, a0, 16
+    esp.vst.128.ip q0, a1, 16
+    esp.vst.128.ip q1, a1, 16
+    esp.vst.128.ip q2, a1, 16
+    esp.vst.128.ip q3, a1, 16
+    addi a2, a2, -64
+    bnez a2, 1b
+    beqz t0, 3f
+2:
+    esp.vld.128.ip q0, a0, 16
+    esp.vst.128.ip q0, a1, 16
+    addi t0, t0, -16
+    bnez t0, 2b
+3:
+    ret
+    .size evl_pie_copy_row, . - evl_pie_copy_row
+#endif
