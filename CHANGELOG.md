@@ -58,6 +58,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Add opt-in board-specific UVC mode tables and an optional VM callback for negotiated host modes.
 - Add UVC examples for direct camera streaming, a fixed color chart, and app-controlled camera sizing after USB mode negotiation.
 
+- Validate the standalone `espressif/esp_vision_libs` package in GitLab CI. GitHub Actions checks pull requests with a registry dry run and publishes new manifest versions when Libs changes reach `espressif/esp-vision` on `master`.
+
 - Accept reusable Image outputs for unscaled YUV422 conversion and writable byte buffers for full-frame GRAYSCALE and RGB565 JPEG encoding in Python. JPEG `out=` returns a byte count and preserves the source.
 
 - Use PIE for the aligned interior of ESP32-P4 and ESP32-S31 GRAY8, RGB565 and YUV422 conversion rows at least 64 pixels wide when both buffers can be aligned at the same pixel. Preserve YUV chroma pairs and use software for incompatible offsets. On P4, unroll scalar YUV422 luma extraction and check the yield timer every eight rows for packed nearest-neighbor outputs narrower than 64 pixels.

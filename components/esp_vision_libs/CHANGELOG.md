@@ -2,7 +2,7 @@
 
 Component versions are independent of the ESP-VISION firmware version. Entries describe source/package changes; registry availability is determined by the published version listing.
 
-## 0.1.0 — Unreleased
+## 0.1.0
 
 - Avoid a spurious ESP-DL model load error while constructing the empty Libs graph before loading the verified asset.
 

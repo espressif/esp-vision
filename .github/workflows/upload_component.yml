@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+# SPDX-License-Identifier: Apache-2.0
+
+name: ESP Vision Libs registry
+
+on:
+  pull_request:
+    paths:
+      - 'components/esp_vision_libs/**'
+      - '.github/workflows/upload_component.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'components/esp_vision_libs/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: esp-vision-libs-registry-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    if: github.repository == 'espressif/esp-vision'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch the ZXing sources bundled in Libs
+        run: git submodule update --init --depth 1 -- components/esp_vision_libs/src/backends/zxing/third_party/zxing-cpp
+
+      - name: Validate the component without publishing
+        if: github.event_name == 'pull_request'
+        uses: espressif/upload-components-ci-action@073205122123ad79e79970c6048d2c57da504e57 # v2
+        with:
+          namespace: espressif
+          components: components/esp_vision_libs
+          repository_url: https://github.com/espressif/esp-vision.git
+          dry_run: true
+
+      - name: Publish the version from idf_component.yml
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: espressif/upload-components-ci-action@073205122123ad79e79970c6048d2c57da504e57 # v2
+        with:
+          namespace: espressif
+          components: components/esp_vision_libs
+          repository_url: https://github.com/espressif/esp-vision.git
+          api_token: ${{ secrets.IDF_COMPONENT_API_TOKEN }}

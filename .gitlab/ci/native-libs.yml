@@ -33,6 +33,7 @@ native_libs_components:
     - export TMPDIR="$ESP_VISION_WORK_DIR/tmp" TMP="$ESP_VISION_WORK_DIR/tmp" TEMP="$ESP_VISION_WORK_DIR/tmp"
   script:
     - python tools/ci/build_vision_component_consumer.py --profile libs --target "$NATIVE_TARGET" --workspace "$ESP_VISION_WORK_DIR/package" --build-dir "$ESP_VISION_WORK_DIR/build"
+    - if [ "$NATIVE_TARGET" = esp32p4 ]; then python tools/ci/verify_vision_libs_candidate.py; fi
     - python tools/ci/build_vision_component_consumer.py --profile target --target "$NATIVE_TARGET" --workspace "$ESP_VISION_WORK_DIR/target-package" --build-dir "$ESP_VISION_WORK_DIR/target-build"
     - python tools/ci/build_vision_component_consumer.py --profile inference --target "$NATIVE_TARGET" --workspace "$ESP_VISION_WORK_DIR/inference-package" --build-dir "$ESP_VISION_WORK_DIR/inference-build"
     - |

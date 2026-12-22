@@ -29,7 +29,8 @@ REQUIRED = {
     "src/evl_resource.h", "src/validation_core.h",
     "src/image/validation_image.h", "src/image/validation_area.h",
     "src/evl_utf8.c", "src/evl_utf8.h",
-    "src/image/image.cmake",
+    "src/image/image.cmake", "src/evl_fill.h", "src/image/evl_yuv422.h",
+    "src/backends/p4_jpeg/encoder.c",
     "src/image/image_backend.h", "src/image/image_layout.c",
     "src/backends/imlib/image/image_color.c",
     "src/image/codec_backend.h", "src/image/image_codec.c", "src/image/jpeg_validate.c",
@@ -68,6 +69,8 @@ REQUIRED = {
     "examples/image_processing/main/main.c",
     "examples/image_processing/main/idf_component.yml",
     "examples/image_processing/sdkconfig.defaults",
+    "examples/image_processing/sdkconfig.p4-vector",
+    "examples/image_processing/sdkconfig.s3-vector",
     "examples/model_inference/CMakeLists.txt",
     "examples/model_inference/README.md",
     "examples/model_inference/README.zh_CN.md",
@@ -103,7 +106,7 @@ def check_header_reference(files):
                 raise ValueError(f"Parameter reference differs from declaration: {match[1]}")
 
 
-def check_archive(path):
+def check_archive(path, *, expected_commit=None):
     files = {}
     with tarfile.open(path, "r:gz") as archive:
         for member in archive:
@@ -141,6 +144,11 @@ def check_archive(path):
         raise ValueError("Missing package files: " + ", ".join(sorted(missing)))
     check_header_reference(files)
     manifest = files["idf_component.yml"].decode()
+    if expected_commit is not None:
+        import yaml
+        info = yaml.safe_load(manifest).get("repository_info")
+        if info != {"commit_sha": expected_commit, "path": "components/esp_vision_libs"}:
+            raise ValueError("Libs archive source does not match the current commit and component path")
     version = re.search(r'^version:\s*[\'"]?([^\s\'"]+)', manifest, re.M)
     if not version:
         raise ValueError("Missing component version")

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
 # SPDX-License-Identifier: Apache-2.0
 version: "0.1.0"
-description: "ESP-VISION edge vision for ESP32-P4, ESP32-S3 and ESP32-S31 with image processing, model inference and tracking through a synchronous C API."
+description: "High-performance on-device vision AI for ESP32-P4, ESP32-S3 and ESP32-S31. Accelerate image processing, inference and tracking through a standalone C API."
 license: "Apache-2.0"
 url: "https://github.com/espressif/esp-vision"
 repository: "https://github.com/espressif/esp-vision.git"
