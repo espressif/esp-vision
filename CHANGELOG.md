@@ -58,6 +58,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Add opt-in board-specific UVC mode tables and an optional VM callback for negotiated host modes.
 - Add UVC examples for direct camera streaming, a fixed color chart, and app-controlled camera sizing after USB mode negotiation.
 
+- Add an opt-in, reusable ESP32-P4 and ESP32-S31 JPEG encoder to native Libs for packed GRAY8 and RGB565_LE with fixed caller output and software fallback.
+
 ### Changed
 
 - Share Python model arena capacity across loaded ESP-DL and TFLite models and NanoTrack graphs. Check both total and contiguous internal DMA headroom for P4X-EYE image workspace fallback. Document the per-call ceiling on the temporary NanoTrack template arena.
@@ -154,6 +156,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Keep host regression fixtures aligned with the UVC publication epoch and EV-MUX bootstrap changes.
 - Verify that P4 software fallback produces 4:2:2 color JPEGs and grayscale JPEGs.
 - Use the host's temporary directory for the native UVC logo test, align the English and Chinese UVC examples, and correct the English UVC page heading for strict documentation builds.
+
+- Reserve space for the JPEG header during firmware hardware encoding so that ESP-IDF drivers which start DMA after the header cannot write past the output buffer.
 
 ## [2026.11.14]
 

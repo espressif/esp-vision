@@ -204,7 +204,7 @@ static int jpeg_encoder_process(void *engine,const jpeg_encode_cfg_t *cfg,const 
                                 uint32_t input_size,uint8_t *output,uint32_t capacity,uint32_t *length) {
     assert(engine && cfg && input==(direct ? source_pixels : s_jpeg.input_buf));
     assert(output==(direct ? direct_output : s_jpeg.jpeg_buf));
-    assert(capacity==(direct ? direct_capacity : s_jpeg.jpeg_buf_size));
+    assert(capacity+1024==(direct ? direct_capacity : s_jpeg.jpeg_buf_size));
     assert(memcmp(input,source_pixels,input_size)==0);
     assert(direct || (!s_jpeg.cpu_buf && !s_jpeg.cpu_buf_size));
     assert(((uintptr_t)input%(direct ? 16 : 64))==0 && ((uintptr_t)output%64)==0);
@@ -418,6 +418,7 @@ class JpegCpuFallbackTests(unittest.TestCase):
             ('src/backends/imlib/codec/image_codec.c', ('static jpeg_subsampling_t jpeg_subsampling(',
                                                      'esp_vision_libs_status_t evl_imlib_jpeg_encode_into(')),
             ('src/image/image_codec.c', ('static bool evl_api_jpeg_encode_into(',
+                                        'static esp_vision_libs_status_t jpeg_prepare_output(',
                                         'esp_vision_libs_status_t esp_vision_libs_jpeg_encode_into(')),
         ):
             text = (native / relative).read_text()

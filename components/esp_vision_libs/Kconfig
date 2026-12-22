@@ -152,6 +152,14 @@ config ESP_VISION_LIBS_CODEC
     bool "In-memory image codecs"
     default n
     depends on ESP_VISION_LIBS_IMAGE
+config ESP_VISION_LIBS_P4_JPEG_ENCODER
+    bool "Enable reusable JPEG encoding on ESP32-P4 and ESP32-S31"
+    default n
+    depends on (IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S31) && SOC_JPEG_ENCODE_SUPPORTED && ESP_VISION_LIBS_CODEC
+    depends on SPIRAM && !SECURE_FLASH_ENC_ENABLED
+    help
+        Allow explicit encoder handles with a reusable PSRAM output buffer.
+        The fixed-buffer jpeg_encode_into function remains software-only.
 config ESP_VISION_LIBS_JPEG_DECODE_DIAGNOSTIC
     bool "Build the ESP32-P4 JPEG hardware decode diagnostic"
     default n

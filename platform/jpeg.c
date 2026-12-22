@@ -454,6 +454,14 @@ static esp_err_t esp_vision_jpeg_image_format(const esp_vision_libs_image_view_t
 static esp_err_t esp_vision_jpeg_process(const jpeg_encode_cfg_t *config, const uint8_t *pixels,
                                          size_t raw_size, uint8_t *output, size_t capacity, size_t *jpeg_size)
 {
+    // IDF 5.5.4 starts DMA after the aligned JPEG header but uses the
+    // entire advertised size for the payload. Keep the same private tail
+    // as the standalone Libs encoder, including on the reusable out= path.
+    const size_t header_reserve = 1024;
+    if (capacity <= header_reserve) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    const size_t driver_capacity = capacity - header_reserve;
     // Release every owned output cache line before IDF writes its separate,
     // cache-aligned header and starts payload DMA. Otherwise a dirty line can
     // overwrite newly encoded data before IDF's final M2C invalidation.
@@ -467,11 +475,11 @@ static esp_err_t esp_vision_jpeg_process(const jpeg_encode_cfg_t *config, const 
 
     uint32_t out_size = 0;
     ret = jpeg_encoder_process(s_jpeg.encoder, config, pixels, (uint32_t)raw_size,
-                               output, (uint32_t)capacity, &out_size);
+                               output, (uint32_t)driver_capacity, &out_size);
     if (ret != ESP_OK) {
         return ret;
     }
-    if (!out_size || out_size > capacity) {
+    if (!out_size || out_size > driver_capacity) {
         return ESP_ERR_INVALID_SIZE;
     }
     if (!esp_vision_jpeg_validate(output, out_size, config->width, config->height)) {

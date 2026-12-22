@@ -167,6 +167,12 @@ ESP32-P4 和 ESP32-S31 可通过 ``CONFIG_ESP_VISION_LIBS_PPA_FILL`` 启用可�
 
 ``esp_vision_libs_jpeg_encode_into()`` 将紧凑 GRAY8 或自然对齐的 RGB565 编码到固定的调用方缓冲区，无需 context 或分配。质量范围 1–100，容量不超过 ``INT_MAX``，输出描述符、输出存储、输入描述符与输入像素不得交叠。参数校验失败保留长度。后续失败将长度置零，可能写入部分数据。容量不足返回 ``BUFFER_TOO_SMALL``，需要所需大小时请使用 ``esp_vision_libs_image_encode()``。``esp_vision_libs_jpeg_validate()`` 检查受支持的 8 位 Huffman JPEG 结构和表，不解码熵数据。宽高要求 1–65535 并与 SOF0/1/2 一致，通道数 1–4 且以 EOI 结束。通过仅表示结构检查成功，未通过也可能是格式有效但不受支持的 JPEG。
 
+在启用 PSRAM 且关闭 Flash 加密的 ESP32-P4 或 ESP32-S31 上，可打开 ``CONFIG_ESP_VISION_LIBS_P4_JPEG_ENCODER``，调用一次 ``esp_vision_libs_jpeg_encoder_create(dma_bytes, &encoder)``，随后反复编码。句柄在 context 预算外持有 IDF 编码器和按缓存行对齐的 PSRAM。除了指定的码流容量，还要为驱动预留 1024 字节，并计入缓存行取整和编码器本身的开销。请检查创建结果。选项关闭时，创建函数返回 ``UNSUPPORTED``，句柄为 NULL。
+
+调用 ``esp_vision_libs_jpeg_encoder_encode_into()`` 时，在原有固定缓冲区参数前传入句柄。硬件读取位于 DMA 可访问的 PSRAM 中、按 16 字节对齐的紧排 GRAY8 或 RGB565_LE 图像。宽高均须小于 16384。灰度使用完整的 8×8 块，不受色度采样选项影响。RGB565_LE 的 4:2:0 要求完整的 16×16 块，4:2:2 要求完整的 16×8 块。AUTO 在质量为 1–35 时选择 4:2:0，36–59 时选择 4:2:2，60–100 时使用软件 4:4:4。句柄为 NULL、其他合法输入、硬件出错或私有缓冲区不足时走软件路径。原有的 ``esp_vision_libs_jpeg_encode_into()`` 始终使用软件编码。
+
+硬件码流通过结构校验后复制到调用方缓冲区，保留至 EOI。输出无需 DMA 对齐。JPEG 字节、大小和解码颜色可能与软件结果不同。调用方容量不足时返回 ``BUFFER_TOO_SMALL``，两个长度均为零。并发使用同一句柄返回 ``BUSY``。等待所有调用结束后，用 ``esp_vision_libs_jpeg_encoder_destroy(&encoder)`` 释放资源。
+
 ``esp_vision_libs_image_encode()`` 和可增长的 JPEG 编码接口可直接读取 GRAY8 和自然对齐的 RGB565 图像行，支持合法的行填充。无需像素变换时，可增长接口也直接读取这两种格式的未缩放裁剪区域。固定缓冲区接口沿用上文的紧凑布局要求。
 
 用 ``esp_vision_libs_image_probe()`` 获取图像信息后，可用 ``esp_vision_libs_image_decode_workspace()`` 查询 JPEG、已启用的 PNG，以及按探测像素格式解码的 BMP 和 PNM 所需工作区。PNG 的预留工作区为零，解码动态分配仍受 context 堆预算约束。目标像素由调用者另外提供。

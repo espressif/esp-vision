@@ -4,6 +4,8 @@ Component versions are independent of the ESP-VISION firmware version. Entries d
 
 ## 0.1.0 — Unreleased
 
+- Add optional GRAY8 and RGB565 JPEG encoder handles for ESP32-P4 and ESP32-S31 with reusable PSRAM scratch. Keep the original fixed-buffer encoder allocation-free and software-only.
+
 - Bound eligible image draws to the affected rows and expose their workspace size.
 
 - Add synchronous result allocators for single-scan detection with optional legacy geometry rules. Keep fixed-buffer calls and result structures compatible.
