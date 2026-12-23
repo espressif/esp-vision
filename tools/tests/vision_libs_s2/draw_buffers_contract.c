@@ -748,6 +748,79 @@ static int draw_packed_shapes_without_workspace(void)
     return 0;
 }
 
+static int indexed_draw_contract(void)
+{
+    enum { W = 47, H = 37, STRIDE = W * 2 + 5, SPAN = (H - 1) * STRIDE + W * 2 };
+    uint8_t pixels[31 * 23], dst[SPAN + 2], expected[SPAN + 2], alpha[256];
+    uint16_t palette[256];
+    for (size_t i = 0; i < sizeof(pixels); ++i) {
+        pixels[i] = (i * 73u + i / 31) & 255;
+    }
+    for (unsigned i = 0; i < 256; ++i) {
+        palette[i] = i * 1733u;
+        alpha[i] = i;
+    }
+    esp_vision_libs_image_view_t src = {pixels, sizeof(pixels), 29, 23, 31, ESP_VISION_LIBS_GRAY8};
+    esp_vision_libs_operand_t operand = {.kind = ESP_VISION_LIBS_OPERAND_IMAGE, .image = &src};
+    esp_vision_libs_image_buffer_t out = {dst + 1, SPAN, W, H, STRIDE, ESP_VISION_LIBS_RGB565_LE};
+    esp_vision_libs_image_buffer_t ref = out;
+    ref.data = expected + 1;
+    esp_vision_libs_context_t fast = NULL, staged = NULL;
+    esp_vision_libs_context_config_t budget = limits(0);
+    OK(esp_vision_libs_context_create(&budget, &fast));
+    budget = limits(32768);
+    OK(esp_vision_libs_context_create(&budget, &staged));
+    esp_vision_libs_transform_config_t c = transform();
+    c.color_palette = palette;
+    c.color_palette_count = 256;
+    c.alpha_palette = alpha;
+    c.alpha_palette_count = 256;
+    c.interpolation = ESP_VISION_LIBS_NEAREST;
+    const esp_vision_libs_rect_t region = {2, 1, 23, 21};
+    const esp_vision_libs_point_t placements[] = {{0, 0}, {7, 3}, {-9, -4}, {35, 32}, {-96, 12}};
+    const float scales[] = {1, 0.625f, 1.5f, 2.33f};
+    const unsigned opacities[] = {0, 1, 7, 8, 127, 128, 252, 255};
+    for (int flags = 0; flags < 16; ++flags) {
+        c.mirror_x = flags & 1;
+        c.mirror_y = flags & 2;
+        c.black_background = flags & 4;
+        const esp_vision_libs_rect_t *roi = (flags & 8) ? &region : NULL;
+        for (unsigned i = 0; i < 4; ++i) {
+            c.x_scale = scales[i];
+            c.y_scale = scales[(i + 1) % 4];
+            for (unsigned j = 0; j < 5; ++j) {
+                for (unsigned k = 0; k < 8; ++k) {
+                    c.alpha = opacities[k];
+                    memset(dst, 0x97, sizeof(dst));
+                    memcpy(expected, dst, sizeof(dst));
+                    size_t bytes = SIZE_MAX;
+                    c.extract_channel_first = false;
+                    OK(esp_vision_libs_draw_image_workspace(&out, &operand, placements[j], roi, &c, &bytes));
+                    CHECK(bytes == 0);
+                    OK(esp_vision_libs_draw_image(fast, &out, &operand, placements[j], roi, &c));
+                    // Channel extraction is a no-op for GRAY8 with rgb_channel=-1.
+                    // It forces the staged imlib path, including its clipping and mirror rules.
+                    c.extract_channel_first = true;
+                    OK(esp_vision_libs_draw_image(staged, &ref, &operand, placements[j], roi, &c));
+                    CHECK(!memcmp(dst, expected, sizeof(dst)));
+                }
+            }
+        }
+    }
+    c.extract_channel_first = false;
+    memset(alpha, 0, sizeof(alpha));
+    memset(dst, 0x89, sizeof(dst));
+    memcpy(expected, dst, sizeof(dst));
+    OK(esp_vision_libs_draw_image(fast, &out, &operand, placements[0], NULL, &c));
+    CHECK(!memcmp(dst, expected, sizeof(dst)));
+    --out.capacity_bytes;
+    CHECK(esp_vision_libs_draw_image(fast, &out, &operand, placements[0], NULL, &c) == ESP_VISION_LIBS_BUFFER_TOO_SMALL);
+    CHECK(!memcmp(dst, expected, sizeof(dst)));
+    OK(esp_vision_libs_context_destroy(&fast));
+    OK(esp_vision_libs_context_destroy(&staged));
+    return 0;
+}
+
 static int palette_strip_on_large_canvas(void)
 {
     enum { WIDTH = 320, HEIGHT = 320, STRIDE = WIDTH * 2 + 6, STRIP_W = 33, STRIP_H = 13 };
@@ -884,6 +957,7 @@ int main(void)
 {
     test_port_reset();
     CHECK(pixels() == 0);
+    CHECK(indexed_draw_contract() == 0);
     CHECK(palette_strip_on_large_canvas() == 0);
     CHECK(eye_crop_rows() == 0);
     CHECK(failures() == 0);

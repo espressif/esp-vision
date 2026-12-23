@@ -15,6 +15,8 @@ Default hardware paths
 
 The CV PIE kernels use Libs-owned assembly and C dispatch. P4 and S31 share RISC-V row kernels; S3 uses Xtensa CP3. Compatible calls use caller-owned buffers. Align the base address, row stride and any required scratch at allocation time. Layout requirements vary by operator. S31 requires a task pinned to CPU1 for RISC-V PIE. P4 and S3 use C in migratable tasks on dual-core builds.
 
+Packed YUYV stores Y0, Cb, Y1, Cr. YVYU stores Y0, Cr, Y1, Cb. Older builds interpreted the two chroma channels in reverse. Remove any manual Cb/Cr swap made to compensate, or rebuild with ``CONFIG_ESP_VISION_LIBS_LEGACY_YUV422_CHROMA=y`` to keep the old colors. The option applies to packed image reads, RGB conversion, rendering and JPEG encoding. Raw copies, crop phase, grayscale and single-color conversion are unchanged.
+
 .. list-table::
    :header-rows: 1
    :widths: 31 27 25 35
@@ -23,22 +25,30 @@ The CV PIE kernels use Libs-owned assembly and C dispatch. P4 and S31 share RISC
      - P4X-EYE and S31 Mosaico
      - S3 EYE
      - Where C still runs
+   * - Full-image inversion
+     - C
+     - CP3 by default on S3-EYE firmware. Standalone Libs requires ``CONFIG_ESP_VISION_LIBS_S3_INVERT_PIE``.
+     - For matching input and output offsets modulo 16, C handles the prefix and CP3 handles the aligned interior when at least 64 bytes remain. C handles the tail, shorter spans and mismatched offsets.
    * - AND, NAND, OR, NOR, XOR, XNOR
      - Default PIE for GRAY8 and RGB565 image operands
      - Default CP3 for GRAY8 and RGB565 image operands
-     - Scalars, masks, ROIs and spans outside the vector contract.
+     - P4 also handles aligned GRAY8 scalar broadcasts. Other scalar cases, masks and ineligible spans use software. Tightly packed S3 image operands with even row sizes and halfword-aligned addresses can use a 16-bit C loop when CP3 is unavailable.
    * - Add, subtract, reverse subtract, min, max, absolute difference
      - Default PIE for GRAY8 and RGB565 image operands
      - Default CP3 for RGB565. GRAY8 uses C.
-     - Scalar or masked arithmetic and ineligible spans. S3 still has a separate C implementation for GRAY8.
+     - P4 can broadcast a single pixel of the same format when row sizes, bases and strides are 16-byte aligned and each row has at least 128 bytes. Masked arithmetic and ineligible spans use C.
+   * - Single-range GRAY8 to GRAY8
+     - P4 threshold PIE handles aligned 16-pixel blocks in rows at least 64 pixels wide when the region has at least 256 pixels. If the input and output start at the same offset modulo 16, a scalar prefix aligns both pointers, even with odd strides. Inversion is supported.
+     - C
+     - S31, tails, masks, multiple ranges, zero mode and rows outside the vector contract use C.
    * - Single-range GRAY8 to packed bitmap
-     - Default PIE for a separate destination. Same-address compaction is opt-in.
-     - Default CP3 for separate buffers and safe same-address compaction.
+     - Default PIE for a separate destination. Same-address compaction is opt-in. On S31, rows at least 64 pixels wide can start at any byte offset. PIE processes aligned 16-pixel blocks and scalar code joins the leading and trailing bits without changing padding.
+     - Default CP3 for separate buffers and safe same-address compaction. For a 16-byte-aligned source base and widths of at least 64 pixels, S3 also processes whole 16-pixel blocks inside shifted rows. Scalar code joins the prefix and tail without modifying unused bits or padding.
      - Multiple ranges, RGB565/LAB predicates, masks, ROIs and short or ineligible rows.
    * - Packed GRAY8, RGB565 and YUV422 conversion
      - Default PIE for GRAY8 ↔ RGB565 and YUYV/YVYU → GRAY8 or eligible RGB565.
      - Default CP3 for GRAY8 ↔ RGB565.
-     - S3 conversion uses C when either base or row stride fails 16-byte alignment. YUV on S3, odd-start YUV → RGB565, palettes and Bayer use software.
+     - On P4 and S31, rows at least 64 pixels wide can start with a scalar prefix if both buffers then align to 16 bytes at the same pixel. YUV to RGB565 also requires an even pixel offset. S3 conversion uses C when either base or row stride fails 16-byte alignment. YUV on S3, odd-start YUV → RGB565, palettes and Bayer use software. With S3 pixel acceleration enabled, the GRAY8 to RGB565 fallback uses a 64-entry table for halfword-aligned destinations.
    * - 3×3 GRAY8 median
      - Default PIE for eligible nonzero-rank spans.
      - Default CP3 for eligible rank-four spans.
@@ -65,9 +75,6 @@ Hardware available as an option
    * - Same-address GRAY8 threshold on P4/S31
      - Opt-in with ``CONFIG_ESP_VISION_LIBS_THRESHOLD_INPLACE_PIE``.
      - The stores must remain behind unread source pixels. Only safe bitmap compaction layouts can use the vector path.
-   * - Full-image inversion on S3
-     - Opt-in with ``CONFIG_ESP_VISION_LIBS_S3_INVERT_PIE``. P4/S31 use C.
-     - The C loop already reads and writes machine words. A single pass over the same bytes leaves little benefit for CP3.
    * - Half-scale GRAY8 AREA, grayscale alpha compositing and solid rectangle fill on P4/S31
      - Opt-in with ``CONFIG_ESP_VISION_LIBS_AREA_PIE``, ``CONFIG_ESP_VISION_LIBS_DRAW_COMPOSITE_PIE`` and ``CONFIG_ESP_VISION_LIBS_DRAW_FILL_PIE``.
      - Kernels cover the exact 2×2 average or aligned pixel spans. The general C paths cover other scales, formats, edges and short spans.
@@ -76,7 +83,10 @@ Hardware available as an option
      - Only the inner dot product qualifies, with compatible layout and a template width divisible by 16. Search, window statistics and diamond matching remain in C.
    * - PPA clear/fill, unit-scale crops/right-angle transforms, opaque RGB565 compositing on P4/S31
      - Opt-in with ``CONFIG_ESP_VISION_LIBS_PPA_FILL``, ``CONFIG_ESP_VISION_LIBS_PPA_SRM`` and ``CONFIG_ESP_VISION_LIBS_PPA_BLEND``.
-     - Submission, cache synchronization and completion can exceed the cost of simple copies or fills. Hardware requires eligible aligned PSRAM buffers and at least 64 KiB of destination pixels. Active camera use takes priority and triggers software fallback.
+     - On P4, the minimum affected span is 320 KiB for paired GRAY8 fill, 384 KiB for RGB565 fill and BLEND, 128 KiB for unit-scale SRM row copies with 250 MHz PSRAM (256 KiB otherwise) and 64 KiB for horizontal mirrors and transposition. Full opaque draws of at least 256 KiB can use SRM when both operations are enabled. S31 keeps the 64 KiB minimum. Camera reservation takes priority.
+   * - P4 unscaled RGB565 copies and fills
+     - With ``CONFIG_ESP_VISION_LIBS_RGB565_PIE``, row copies can use PIE when both addresses, strides and row length are 16-byte aligned and the span is at least 128 bytes. ``CONFIG_ESP_VISION_LIBS_DRAW_FILL_PIE`` also covers unmasked clears. A visible row span of at least 64 bytes can start at any whole-pixel address. Scalar stores cover both ends and PIE writes only aligned 16-byte blocks. A full-width fill with tight stride and an offset base can combine rows into a single span. Short rows remain scalar even when combined. With PPA fill enabled on P4, the hot fill functions use about 2 KiB of IRAM on P4X-EYE. A rejection before DMA can reuse the validated context. Errors after DMA propagate to the caller.
+     - PPA requires DMA-visible PSRAM with an aligned output and size. Dirty cache lines require writeback before DMA, and the CPU must invalidate the output before reuse. Uniform GRAY8 fills can write two identical bytes per RGB565 word only when the picture width and clipped horizontal edges are even.
    * - P4 JPEG decode peripheral and S3 AHB GDMA
      - P4 JPEG decode has a private diagnostic build option. S3 AHB GDMA has no public Libs dispatch.
      - The public decoder follows the software codec's format, output and error contract. S3 has no enabled ownership and cache-handoff contract for general-purpose Libs transfers sharing resources with camera and display.
@@ -115,7 +125,7 @@ For alignment, workspace and aliasing contracts, see :doc:`usage`. The practical
 Board PIE acceptance
 --------------------
 
-Run the explicit ``board_pie_probe`` hardware check on the same physical board with the four board-specific PIE options disabled (A) and enabled (B). Keep the board, USB topology, clock configuration and fixed inputs unchanged. Save JSON output from A1, B1, B2 and A2, including the final status.
+Run the explicit ``board_pie_probe`` hardware check on the same physical board with the board-specific PIE options disabled (A) and enabled (B). S3-EYE uses five including inversion. P4X-EYE and S31 Mosaico each use four. Keep the board, USB topology, clock configuration and fixed inputs unchanged. Save JSON output from A1, B1, B2 and A2, including the final status.
 
 Extract the two matching CI builds. The comparison reads each build's ``flasher_args.json``, ``release-build-identity.json``, application binary, bootloader, partition table and effective ``sdkconfig`` (also accepted as ``debug/sdkconfig``). Review the source delta and independently verify the programmed application bytes before using each build on the board. Run the comparison below.
 

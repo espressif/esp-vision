@@ -1,6 +1,9 @@
 /* SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
  * SPDX-License-Identifier: Apache-2.0 */
 #include "image_backend.h"
+#if defined(ESP_PLATFORM)
+#include "sdkconfig.h"
+#endif
 #include "validation_image.h"
 
 #include <string.h>
@@ -331,6 +334,43 @@ static bool s3_rgb565_pointwise(math_op_t op, const esp_vision_libs_image_view_t
 }
 #endif
 
+#if defined(ESP_VISION_LIBS_XTENSA_PIE_BITWISE)
+// A subview may miss 16-byte CP3 alignment but still permit halfword
+// access. Flatten only tight rows and never touch a padding byte.
+static bool s3_bitwise_halfwords(math_op_t op, const esp_vision_libs_image_view_t *source,
+                                 const esp_vision_libs_image_view_t *other,
+                                 esp_vision_libs_image_buffer_t *destination)
+{
+    const size_t pitch = source->stride_bytes;
+    if (op > MATH_XNOR || pitch != other->stride_bytes || pitch != destination->stride_bytes ||
+            pitch != evl_image_row_bytes(source->width, source->format) ||
+            (((uintptr_t)source->data | (uintptr_t)other->data | (uintptr_t)destination->data | pitch) & 1U)) {
+        return false;
+    }
+    const rgb565_word_t *left = source->data;
+    const rgb565_word_t *right = other->data;
+    rgb565_word_t *out = destination->data;
+    const size_t count = pitch / 2 * source->height;
+#define S3_HALFWORDS(OP)                                        \
+    case OP:                                                    \
+        for (size_t i = 0; i < count; ++i) {                    \
+            out[i] = (uint16_t)bitwise(OP, left[i], right[i]);  \
+        }                                                       \
+        return true
+    switch (op) {
+        S3_HALFWORDS(MATH_AND);
+        S3_HALFWORDS(MATH_NAND);
+        S3_HALFWORDS(MATH_OR);
+        S3_HALFWORDS(MATH_NOR);
+        S3_HALFWORDS(MATH_XOR);
+        S3_HALFWORDS(MATH_XNOR);
+    default:
+        return false;
+    }
+#undef S3_HALFWORDS
+}
+#endif
+
 static void pointwise_poll(uint64_t *last_yield)
 {
     if (evl_port_now_us() - *last_yield >= UINT64_C(10000)) {
@@ -409,13 +449,27 @@ esp_vision_libs_status_t evl_image_pointwise_math(
     } else {
         bool accelerated = false;
 #if defined(ESP_VISION_LIBS_RISCV_PIE)
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
+        accelerated = evl_pie_pointwise(op, source, other, destination);
+#else
         accelerated = !broadcast && evl_pie_pointwise(op, source, other, destination);
-#elif defined(ESP_VISION_LIBS_XTENSA_PIE_BITWISE)
-        accelerated = !broadcast && evl_xtensa_pie_bitwise(op, source, other, destination);
+#endif
+#endif
+#if defined(ESP_VISION_LIBS_XTENSA_PIE_BITWISE) || defined(ESP_VISION_LIBS_XTENSA_PIE_PIXEL)
+        if (!broadcast && (source->height != 1 || source->width >= 8)) {
+            const bool aligned = !(((uintptr_t)source->data | (uintptr_t)other->data |
+                                    (uintptr_t)destination->data) & 15U);
+#if defined(ESP_VISION_LIBS_XTENSA_PIE_BITWISE)
+            if (op <= MATH_XNOR) {
+                accelerated = (aligned && evl_xtensa_pie_bitwise(op, source, other, destination)) ||
+                              s3_bitwise_halfwords(op, source, other, destination);
+            }
 #endif
 #if defined(ESP_VISION_LIBS_XTENSA_PIE_PIXEL)
-        if (!accelerated && !broadcast) {
-            accelerated = s3_rgb565_pointwise(op, source, other, destination);
+            if (aligned && op >= MATH_ADD && op <= MATH_DIFFERENCE) {
+                accelerated = s3_rgb565_pointwise(op, source, other, destination);
+            }
+#endif
         }
 #endif
         if (!accelerated) {
@@ -558,6 +612,11 @@ static void binary_same_format_rows(const esp_vision_libs_image_view_t *source,
     }
     uint64_t last_yield = evl_port_now_us();
     if (use_lookup) {
+#if defined(ESP_VISION_LIBS_RISCV_PIE_THRESHOLD) && defined(CONFIG_IDF_TARGET_ESP32P4)
+        const esp_vision_libs_threshold_t *range = config->thresholds.items;
+        const bool vector = !config->zero && config->thresholds.count == 1 &&
+                            range->low[0] <= range->high[0] && width >= 64 && evl_pie_task_allowed();
+#endif
         uint8_t lut[256];
         gray_threshold_table(&config->thresholds, lut);
         for (unsigned value = 0; value <= UINT8_MAX; ++value) {
@@ -566,7 +625,22 @@ static void binary_same_format_rows(const esp_vision_libs_image_view_t *source,
         for (uint32_t y = y0; y < y0 + height; ++y) {
             const uint8_t *in = (const uint8_t *)source->data + (size_t)y * source->stride_bytes + x0;
             uint8_t *out = (uint8_t *)destination->data + (size_t)y * destination->stride_bytes + x0;
-            for (uint32_t x = 0; x < width; ++x) {
+            uint32_t x = 0;
+#if defined(ESP_VISION_LIBS_RISCV_PIE_THRESHOLD) && defined(CONFIG_IDF_TARGET_ESP32P4)
+            /* Odd row strides shift both pointers. Peel only when the
+             * same prefix aligns loads and stores, including in-place. */
+            if (vector && !(((uintptr_t)in ^ (uintptr_t)out) & 15U)) {
+                const unsigned prefix = (16U - ((uintptr_t)in & 15U)) & 15U;
+                for (; x < prefix; ++x) {
+                    out[x] = lut[in[x]];
+                }
+                const unsigned span = (width - prefix) & ~15U;
+                evl_pie_threshold_gray8(in + prefix, out + prefix, span, range->low[0], range->high[0],
+                                        config->thresholds.invert);
+                x += span;
+            }
+#endif
+            for (; x < width; ++x) {
                 out[x] = lut[in[x]];
             }
             pointwise_poll(&last_yield);
@@ -631,6 +705,61 @@ static esp_vision_libs_status_t binary_same_format(
     return status;
 }
 
+#if defined(ESP_VISION_LIBS_XTENSA_PIE_PIXEL) || \
+    (defined(ESP_VISION_LIBS_RISCV_PIE_THRESHOLD) && defined(CONFIG_IDF_TARGET_ESP32S31))
+// With a tight odd stride, most rows start between vector boundaries.
+// Peel 1..15 pixels, then shift the packed bytes in place to join the
+// prefix. Each store follows the corresponding reads even for compaction.
+// The caller guarantees at least 64 pixels and an unaligned row start.
+static void pack_shifted_row(const uint8_t *pixels, uint8_t *out, size_t width,
+                             const uint32_t *bounds, unsigned low, unsigned span, bool invert)
+{
+    const unsigned prefix = (-(uintptr_t)pixels) & 15U;
+    const unsigned shift = prefix & 7U;
+    const size_t vector_pixels = (width - prefix) & ~(size_t)15;
+    unsigned carry = 0;
+    for (unsigned i = 0; i < prefix; ++i) {
+        carry |= (((unsigned)pixels[i] - low <= span) ^ invert) << i;
+    }
+    if (prefix >= 8) {
+        *out++ = (uint8_t)carry;
+        carry >>= 8;
+    }
+
+#if defined(ESP_VISION_LIBS_XTENSA_PIE_PIXEL)
+    evl_s3_threshold_gray1_blocks(pixels + prefix, out, vector_pixels, bounds, invert ? 0 : UINT16_MAX);
+#else
+    (void)bounds;
+    evl_pie_threshold_blocks(pixels + prefix, out, vector_pixels, low, low + span, invert);
+#endif
+    if (shift) {
+        for (size_t i = 0; i < vector_pixels / 8; ++i) {
+            const unsigned bits = carry | ((unsigned)out[i] << shift);
+            out[i] = (uint8_t)bits;
+            carry = bits >> 8;
+        }
+    }
+    out += vector_pixels / 8;
+    pixels += prefix + vector_pixels;
+
+    // At most 7 carried bits plus 15 scalar pixels. The vector stores
+    // stopped before the final partial byte, so its unused bits are intact.
+    unsigned bits = shift;
+    for (size_t i = 0; i < width - prefix - vector_pixels; ++i) {
+        carry |= (((unsigned)pixels[i] - low <= span) ^ invert) << bits;
+        ++bits;
+    }
+    while (bits >= 8) {
+        *out++ = (uint8_t)carry;
+        carry >>= 8;
+        bits -= 8;
+    }
+    if (bits) {
+        *out = (*out & ~((1U << bits) - 1)) | carry;
+    }
+}
+#endif
+
 esp_vision_libs_status_t evl_image_pointwise_binary(
     esp_vision_libs_context_t context, const esp_vision_libs_image_view_t *source,
     const esp_vision_libs_rect_t *roi, const esp_vision_libs_binary_config_t *config,
@@ -682,7 +811,9 @@ esp_vision_libs_status_t evl_image_pointwise_binary(
         const bool use_pie = single_gray && pie_layout && vector_width && evl_pie_task_allowed();
 #elif defined(ESP_VISION_LIBS_XTENSA_PIE_PIXEL)
         const size_t vector_width = source->width & ~(size_t)15;
-        const bool use_pie = single_gray && vector_width && evl_xtensa_pie_task_allowed();
+        const bool aligned_base = !((uintptr_t)source->data & 15U);
+        const bool use_pie = single_gray && vector_width && (aligned_base || (source->stride_bytes & 15U)) &&
+                             evl_xtensa_pie_task_allowed();
         _Alignas(16) uint32_t bounds[8];
         if (use_pie) {
             const uint32_t low = (item->low[0] ^ 128U) * UINT32_C(0x01010101);
@@ -702,6 +833,12 @@ esp_vision_libs_status_t evl_image_pointwise_binary(
                 if (use_pie && !((uintptr_t)pixels & 15)) {
                     vector_pixels = vector_width;
                     evl_pie_threshold_blocks(pixels, out, vector_pixels, item->low[0], item->high[0], thresholds->invert);
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+                } else if (use_pie && vector_width >= 64) {
+                    pack_shifted_row(pixels, out, source->width, NULL, item->low[0],
+                                     item->high[0] - item->low[0], thresholds->invert);
+                    continue;
+#endif
                 }
 #elif defined(ESP_VISION_LIBS_XTENSA_PIE_PIXEL)
                 // Layout validation already restricts in-place writes to safe compaction.
@@ -709,6 +846,10 @@ esp_vision_libs_status_t evl_image_pointwise_binary(
                     vector_pixels = vector_width;
                     evl_s3_threshold_gray1_blocks(pixels, out, vector_pixels, bounds,
                                                   thresholds->invert ? 0 : UINT16_MAX);
+                } else if (use_pie && aligned_base && vector_width >= 64) {
+                    pack_shifted_row(pixels, out, source->width, bounds, item->low[0],
+                                     item->high[0] - item->low[0], thresholds->invert);
+                    continue;
                 }
 #endif
                 gray_threshold_row(pixels + vector_pixels, out + vector_pixels / 8, source->width - vector_pixels,

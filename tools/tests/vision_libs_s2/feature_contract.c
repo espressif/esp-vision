@@ -635,6 +635,14 @@ int vision_libs_s2_codec_contract(void)
     CHECK(bounded.data == fixed && bounded.capacity_bytes == exact && bounded.size_bytes == exact);
     CHECK(bounded.required_bytes == exact && memcmp(fixed, storage, exact) == 0);
     CHECK(fixed[exact] == 0x6d);
+#if !CONFIG_ESP_VISION_LIBS_P4_JPEG_ENCODER
+    esp_vision_libs_jpeg_encoder_t encoder = NULL;
+    CHECK(esp_vision_libs_jpeg_encoder_create(4096, &encoder) == ESP_VISION_LIBS_UNSUPPORTED);
+    CHECK(encoder == NULL);
+    OK(esp_vision_libs_jpeg_encoder_encode_into(encoder, &packed, jpeg.quality, jpeg.subsampling, &bounded));
+    CHECK(bounded.size_bytes == exact && bounded.required_bytes == exact && memcmp(fixed, storage, exact) == 0);
+    OK(esp_vision_libs_jpeg_encoder_destroy(&encoder));
+#endif
     jpeg_store_t store = {0};
     esp_vision_libs_bytes_buffer_t growing = {0};
     OK(esp_vision_libs_jpeg_encode_growing(&packed, NULL, NULL, &jpeg, jpeg_reserve, &store, &growing));

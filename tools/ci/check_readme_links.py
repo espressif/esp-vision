@@ -22,7 +22,10 @@ from typing import List
 
 # Directories that contain vendored code, build output, or generated docs.
 EXCLUDE_DIR_PARTS = {'.git', '.cache', 'build', 'lib', 'managed_components', 'esp-iot-solution'}
-EXCLUDE_DIR_RELPATHS = ['docs/_build']
+EXCLUDE_DIR_RELPATHS = [
+    'docs/_build',
+    'components/esp_vision_libs/src/backends/zxing/third_party/zxing-cpp',
+]
 
 # Some links are not accessible from the company network or from scripted CI
 # requests, although they are valid in a browser.

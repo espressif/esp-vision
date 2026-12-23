@@ -1,12 +1,14 @@
 /* SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
  * SPDX-License-Identifier: Apache-2.0 */
+#include "evl_fill.h"
 #include "image_backend.h"
 #include "validation_image.h"
 
 #if defined(ESP_VISION_LIBS_USE_PPA_FILL)
 #include "evl_ppa.h"
+#include "sdkconfig.h"
 
-static esp_vision_libs_status_t draw_try_ppa_fill(
+static esp_vision_libs_status_t EVL_FILL_HOT draw_try_ppa_fill(
     esp_vision_libs_context_t context, esp_vision_libs_image_buffer_t *image,
     const esp_vision_libs_rect_t *rect, esp_vision_libs_color_t color,
     const void *config, size_t config_size)
@@ -27,7 +29,15 @@ static esp_vision_libs_status_t draw_try_ppa_fill(
     } else if (evl_context_overlaps(context, image->data, image->capacity_bytes)) {
         status = ESP_VISION_LIBS_UNSUPPORTED;
     } else {
-        status = evl_ppa_try_fill(context, image, rect, evl_image_color(image->format, color));
+        const uint32_t pixel = evl_image_color(image->format, color);
+        status = evl_ppa_try_fill(context, image, rect, pixel);
+#if CONFIG_IDF_TARGET_ESP32P4
+        /* Only UNSUPPORTED guarantees no DMA write. Reuse the checked
+         * destination and context instead of starting a second draw. */
+        if (status == ESP_VISION_LIBS_UNSUPPORTED) {
+            status = evl_image_backend_fill_locked(image, rect, pixel);
+        }
+#endif
     }
     evl_context_leave(context);
     return status;
@@ -101,7 +111,7 @@ esp_vision_libs_status_t esp_vision_libs_draw_rectangle_workspace(
     return evl_image_backend_rectangle_workspace(image, workspace_bytes);
 }
 
-esp_vision_libs_status_t esp_vision_libs_draw_rectangle(
+esp_vision_libs_status_t EVL_FILL_HOT esp_vision_libs_draw_rectangle(
     esp_vision_libs_context_t context,
     esp_vision_libs_image_buffer_t *image,
     const esp_vision_libs_rect_t *rect,

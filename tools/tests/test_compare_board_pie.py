@@ -10,19 +10,20 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
-from compare_board_pie import RISCV, RISCV_FLAGS, compare, read_report, read_sdkconfig, verify_build_pair
+from compare_board_pie import (RISCV, RISCV_FLAGS, S3, S3_FLAGS, compare, read_report, read_sdkconfig,
+                               verify_build_pair)
 
 
-def report(version, cost):
+def report(version, cost, board="ESP32_S31_MOSAICO"):
     return {
         "check": "board_pie_probe",
         "status": "PASS",
         "data": {
-            "identity": {"board": "ESP32_S31_MOSAICO", "deviceId": "same-board", "firmwareVersion": version},
+            "identity": {"board": board, "deviceId": "same-board", "firmwareVersion": version},
             "cpuHz": 360_000_000,
             "samples": [
                 {"op": op, "width": width, "height": 48, "microseconds": [cost] * 30, "sha256": "a" * 64}
-                for op in sorted(RISCV) for width in (159, 160)
+                for op in sorted(S3 if board == "ESP32_S3_EYE" else RISCV) for width in (159, 160)
             ],
         },
     }
@@ -64,7 +65,7 @@ class CompareBoardPieTests(unittest.TestCase):
         regressed = self.compare(report("a", 100), report("b", 110), report("b", 110), report("a", 100))
         self.assertTrue(all(case["status"] == "review" for case in regressed["cases"]))
 
-    def make_build(self, name, enabled, source_commit="a" * 40):
+    def make_build(self, name, enabled, source_commit="a" * 40, board="ESP32_S31_MOSAICO"):
         root = Path(self.tmp.name) / name
         root.mkdir()
         image = name.encode()
@@ -77,11 +78,11 @@ class CompareBoardPieTests(unittest.TestCase):
             "bootloader": {"file": "boot.bin"},
         }))
         (root / "release-build-identity.json").write_text(json.dumps({
-            "schemaVersion": 1, "board": "ESP32_S31_MOSAICO", "firmwareVersion": name,
+            "schemaVersion": 1, "board": board, "firmwareVersion": name,
             "sourceCommit": source_commit, "appSha256": hashlib.sha256(image).hexdigest(),
         }))
         config = ["CONFIG_FIXED=y"]
-        for flag in sorted(RISCV_FLAGS):
+        for flag in sorted(S3_FLAGS if board == "ESP32_S3_EYE" else RISCV_FLAGS):
             key = f"CONFIG_ESP_VISION_LIBS_{flag}"
             config.append(f"{key}=y" if enabled else f"# {key} is not set")
         (root / "sdkconfig").write_text("\n".join(config) + "\n")
@@ -95,6 +96,29 @@ class CompareBoardPieTests(unittest.TestCase):
         self.assertEqual(len(proof["enabled_options"]), 4)
         (b / "sdkconfig").write_text((b / "sdkconfig").read_text().replace("CONFIG_FIXED=y", "CONFIG_FIXED=0"))
         with self.assertRaisesRegex(ValueError, "extra .*CONFIG_FIXED"):
+            verify_build_pair(a, b, benchmark)
+
+    def test_s3_requires_both_inversion_formats(self):
+        board = "ESP32_S3_EYE"
+        a, b = report("a", 100, board), report("b", 90, board)
+        self.assertEqual(len(self.compare(a, b, b, a)["cases"]), 22)
+        for op in ("s3_gray_invert", "s3_rgb_invert"):
+            partial = report("b", 90, board)
+            samples = partial["data"]["samples"]
+            partial["data"]["samples"] = [row for row in samples if row["op"] != op]
+            with self.assertRaisesRegex(ValueError, "incomplete operation matrix"):
+                self.compare(a, partial, b, a)
+
+    def test_s3_requires_inversion_option(self):
+        board = "ESP32_S3_EYE"
+        a, b = self.make_build("a", False, board=board), self.make_build("b", True, board=board)
+        benchmark = dict(board=board, versions=["a", "b", "b", "a"])
+        proof = verify_build_pair(a, b, benchmark)
+        key = "CONFIG_ESP_VISION_LIBS_S3_INVERT_PIE"
+        self.assertIn(key, proof["enabled_options"])
+        config = b / "sdkconfig"
+        config.write_text(config.read_text().replace(f"{key}=y", f"# {key} is not set"))
+        with self.assertRaisesRegex(ValueError, "Missing .*S3_INVERT_PIE"):
             verify_build_pair(a, b, benchmark)
 
     def test_build_pair_rejects_different_source_commits(self):

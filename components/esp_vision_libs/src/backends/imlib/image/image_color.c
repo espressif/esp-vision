@@ -1,6 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
  * SPDX-License-Identifier: Apache-2.0 */
 #include "image_backend.h"
+#include "evl_yuv422.h"
 #include "imlib.h"
 #include <string.h>
 
@@ -33,13 +34,13 @@ void evl_image_backend_read_rgb(const esp_vision_libs_image_view_t *v, uint32_t 
             a = row[x * 2 + 1];
             b = row[(x - 1) * 2 + 1];
         }
-        int u = (v->format == ESP_VISION_LIBS_YUYV422 ? a : b) - 128;
-        int vv = (v->format == ESP_VISION_LIBS_YUYV422 ? b : a) - 128;
+        const bool cb_first = EVL_YUV422_CB_FIRST(v->format == ESP_VISION_LIBS_YUYV422);
+        const int cb = (cb_first ? a : b) - 128;
+        const int cr = (cb_first ? b : a) - 128;
         int yy = row[x * 2];
-        /* Preserve the canonical imlib YUV conversion's channel convention. */
-        int r = IM_CLAMP(yy + ((179 * u) >> 7), 0, 255);
-        int g = IM_CLAMP(yy - (((44 * vv) + (91 * u)) >> 7), 0, 255);
-        int b8 = IM_CLAMP(yy + ((227 * vv) >> 7), 0, 255);
+        int r = IM_CLAMP(yy + ((179 * cr) >> 7), 0, 255);
+        int g = IM_CLAMP(yy - (((44 * cb) + (91 * cr)) >> 7), 0, 255);
+        int b8 = IM_CLAMP(yy + ((227 * cb) >> 7), 0, 255);
         uint16_t q = COLOR_R8_G8_B8_TO_RGB565(r, g, b8);
         rgb[0] = COLOR_RGB565_TO_R8(q);
         rgb[1] = COLOR_RGB565_TO_G8(q);

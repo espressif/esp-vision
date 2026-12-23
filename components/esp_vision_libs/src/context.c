@@ -6,11 +6,24 @@
 #include <stdint.h>
 #include <string.h>
 
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && (CONFIG_ESP_VISION_LIBS_S3_MEDIAN_PIE || CONFIG_ESP_VISION_LIBS_S3_MORPHOLOGY_PIE)
+#define EVL_S3_VECTOR_WORKSPACE 1
+#endif
+
 typedef struct evl_block {
     struct evl_block *next;
     void *data;
     size_t charged;
+#ifdef EVL_S3_VECTOR_WORKSPACE
+    // Keep the header to 16 bytes on S3 so aligning scratch rows fits the original budget.
+    uint8_t pool;
+#else
     evl_pool_t pool;
+#endif
     bool persistent;
     bool workspace;
 } evl_block_t;
@@ -81,6 +94,30 @@ static bool block_size(size_t size, size_t alignment, size_t *charged)
     return true;
 }
 
+#ifdef EVL_S3_VECTOR_WORKSPACE
+// The port returns at least max_align_t alignment. With a 16-byte header,
+// the S3 payload needs at most 8 bytes of padding (24 bytes total vs 27).
+#define EVL_WORKSPACE_ALIGNMENT 16
+_Static_assert(EVL_POOL_INTERNAL == 0 && EVL_POOL_PSRAM == 1, "pool tags fit in one byte");
+_Static_assert(sizeof(evl_block_t) % 16 == 0 && 16 % alignof(max_align_t) == 0, "workspace layout");
+
+static bool workspace_size(size_t capacity, size_t *charge)
+{
+    const size_t overhead = sizeof(evl_block_t) + EVL_WORKSPACE_ALIGNMENT - alignof(max_align_t);
+    if (capacity > SIZE_MAX - overhead) {
+        return false;
+    }
+    *charge = capacity + overhead;
+    return true;
+}
+#else
+#define EVL_WORKSPACE_ALIGNMENT alignof(max_align_t)
+static bool workspace_size(size_t capacity, size_t *charge)
+{
+    return block_size(capacity, EVL_WORKSPACE_ALIGNMENT, charge);
+}
+#endif
+
 static size_t *current(esp_vision_libs_context_t context, evl_pool_t pool)
 {
     return pool == EVL_POOL_INTERNAL ? &context->memory.owned_internal_current : &context->memory.owned_psram_current;
@@ -141,7 +178,7 @@ static evl_block_t *allocate_block(esp_vision_libs_context_t context, evl_pool_t
 
 static bool reserve_workspace(esp_vision_libs_context_t context, evl_pool_t pool, size_t capacity, size_t charge)
 {
-    evl_block_t *block = allocate_block(context, pool, charge, alignof(max_align_t), true, true);
+    evl_block_t *block = allocate_block(context, pool, charge, EVL_WORKSPACE_ALIGNMENT, true, true);
     if (!block) {
         return false;
     }
@@ -190,7 +227,7 @@ esp_vision_libs_status_t esp_vision_libs_context_create(const esp_vision_libs_co
     const size_t capacities[2] = { config->workspace_internal_bytes, config->workspace_psram_bytes };
     size_t charges[2] = { 0, 0 };
     for (size_t i = 0; i < 2; ++i) {
-        if (capacities[i] && !block_size(capacities[i], alignof(max_align_t), &charges[i])) {
+        if (capacities[i] && !workspace_size(capacities[i], &charges[i])) {
             return ESP_VISION_LIBS_INVALID_ARGUMENT;
         }
     }
@@ -404,7 +441,7 @@ size_t evl_workspace_reserved(esp_vision_libs_context_t context, evl_pool_t pool
 esp_vision_libs_status_t evl_workspace_reserve_empty(esp_vision_libs_context_t context, evl_pool_t pool, size_t capacity)
 {
     size_t charge;
-    if (!context || !valid_pool(pool) || !capacity || !block_size(capacity, alignof(max_align_t), &charge) ||
+    if (!context || !valid_pool(pool) || !capacity || !workspace_size(capacity, &charge) ||
             !atomic_load_explicit(&context->busy, memory_order_relaxed) || context->workspace[pool].data) {
         return ESP_VISION_LIBS_INVALID_ARGUMENT;
     }

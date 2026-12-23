@@ -312,6 +312,12 @@ int main(void) {
     returned_size=0;rejected(ESP_ERR_INVALID_SIZE);
     returned_size=-1;rejected(ESP_ERR_INVALID_SIZE);
     returned_size=(int)sizeof(encoded)+1;rejected(ESP_ERR_INVALID_SIZE);
+#if SOC_JPEG_ENCODE_SUPPORTED
+    returned_size=(int)sizeof(encoded)-1024+1;rejected(ESP_ERR_INVALID_SIZE);
+    s_jpeg.jpeg_buf_size=1024;
+    rejected(ESP_ERR_INVALID_SIZE);
+    s_jpeg.jpeg_buf_size=sizeof(encoded);
+#endif
     returned_size=(int)sizeof(valid_jpeg);
     for(corruption=1;corruption<=3;corruption++)rejected(ESP_ERR_INVALID_RESPONSE);
     corruption=0;codec_result=ESP_ERR_INVALID_STATE;rejected(ESP_ERR_INVALID_STATE);
@@ -363,7 +369,7 @@ static int esp_vision_jpeg_encode_cpu(const esp_vision_libs_image_view_t *image,
 }
 static int jpeg_encoder_process(void *encoder,const jpeg_encode_cfg_t *cfg,const uint8_t *input,
                                 uint32_t input_size,uint8_t *output,uint32_t capacity,uint32_t *length) {
-    assert(encoder && cfg->width==1 && cfg->height==1 && input && input_size==1 && capacity==sizeof(encoded));
+    assert(encoder && cfg->width==1 && cfg->height==1 && input && input_size==1 && capacity+1024==sizeof(encoded));
     fill_encoded(output);*length=(uint32_t)returned_size;return codec_result;
 }
 '''

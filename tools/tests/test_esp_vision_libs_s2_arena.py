@@ -43,7 +43,7 @@ class EspVisionLibsArenaTests(unittest.TestCase):
                       "-o", str(binary)])
         self.assertIn("VISION_LIBS_S2_ARENA_GATE_PASS", self.command([str(binary)]))
 
-    def configure(self, source, success=True, duplicate=False):
+    def configure(self, source, success=True, duplicate=False, ownership=False):
         cmake = shutil.which("cmake")
         if not cmake:
             self.skipTest("CMake required")
@@ -51,6 +51,10 @@ class EspVisionLibsArenaTests(unittest.TestCase):
         allocator = component / "dl/model/src/dl_model_context.cpp"
         allocator.parent.mkdir(parents=True)
         allocator.write_bytes(source)
+        if ownership:
+            upstream = Path(os.environ["ESP_VISION_ESPDL_COMPONENT_DIR"]) / "dl/model/src"
+            for name in ("dl_model_base.cpp", "dl_memory_manager_greedy.cpp"):
+                shutil.copyfile(upstream / name, allocator.parent / name)
         manifest = self.build / "CMakeLists.txt"
         manifest.write_text(f'''cmake_minimum_required(VERSION 3.16)
 project(arena_guard_check CXX)
@@ -65,6 +69,11 @@ function(idf_component_get_property out component key)
 endfunction()
 include("{LIBS / 'cmake/espdl_arena.cmake'}")
 evl_configure_espdl_arena("{LIBS}")
+if({"ON" if ownership else "OFF"})
+  target_sources(fake_dl PRIVATE "{allocator.parent}/dl_model_base.cpp" "{allocator.parent}/dl_memory_manager_greedy.cpp")
+  include("{LIBS / 'cmake/espdl_ownership.cmake'}")
+  evl_configure_espdl_ownership("{LIBS}")
+endif()
 get_target_property(actual fake_dl SOURCES)
 file(WRITE "${{CMAKE_BINARY_DIR}}/actual-sources.txt" "${{actual}}")
 ''')
@@ -102,6 +111,16 @@ file(WRITE "${{CMAKE_BINARY_DIR}}/actual-sources.txt" "${{actual}}")
         self.assertEqual(sum(Path(p).name == "dl_model_context.cpp" for p in sources), 1)
         self.assertIn(str(self.build / "build/espdl_arena/dl_model_context.cpp"), sources)
         self.assertIn(str(LIBS / "src/port/espdl_arena_gate.cpp"), sources)
+
+    def test_pinned_graph_defers_only_the_libs_placeholder(self):
+        self.configure(self.approved_allocator(), ownership=True)
+        model = self.build / "build/espdl_ownership/dl_model_base.cpp"
+        self.assertIn(str(model), (self.build / "build/actual-sources.txt").read_text().split(";"))
+        generated = model.read_text()
+        guard = "if ((fbs_model || !evl_espdl_arena_active()) && this->load(fbs_model) == ESP_OK)"
+        self.assertEqual(generated.count(guard), 1)
+        # The backend must still diagnose real null loads, including external callers.
+        self.assertIn('ESP_LOGE(TAG, "Fail to load model");', generated)
 
     def test_duplicate_allocator_compilation_is_rejected(self):
         output = self.configure(self.approved_allocator(), success=False, duplicate=True)

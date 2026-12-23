@@ -16,6 +16,16 @@ function(evl_configure_espdl_ownership libs_dir)
         message(FATAL_ERROR "Unsupported ESP-DL Model source; review ownership adaptation before upgrading")
     endif()
     file(READ "${original}" source)
+    # AssetGraph constructs an empty owner with a live ModelContext before
+    # loading the verified asset. Do not ask ESP-DL to load its null placeholder.
+    # A normal ESP-DL caller passing null still gets the original diagnostic.
+    set(before "if (this->load(fbs_model) == ESP_OK)")
+    set(after "if ((fbs_model || !evl_espdl_arena_active()) && this->load(fbs_model) == ESP_OK)")
+    string(FIND "${source}" "${before}" insertion)
+    if(insertion LESS 0)
+        message(FATAL_ERROR "ESP-DL deferred graph load insertion point missing")
+    endif()
+    string(REPLACE "${before}" "${after}" source "${source}")
     set(before "        m_execution_plan.push_back(module);")
     set(after "        std::unique_ptr<dl::module::Module> pending_module(module);\n        m_execution_plan.push_back(module);\n        pending_module.release();")
     string(FIND "${source}" "${before}" insertion)

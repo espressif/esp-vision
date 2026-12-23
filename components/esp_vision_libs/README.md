@@ -1,14 +1,32 @@
 # ESP Vision Libs
 
-`esp_vision_libs` provides synchronous image processing, inference and tracking through a C ABI. Applications own input and output buffers. A context owns bounded internal RAM and PSRAM workspace and library resources. The public headers support C11 and C++17.
+**From Pixels to Perception**
 
-See the [API reference](https://docs.espressif.com/projects/esp-vision/en/latest/esp32p4/native-framework/libs/reference.html) for public declarations and availability gates. Function signatures and parameter descriptions are maintained in the headers. Libs has no frame-pool or executor API; those belong to the consumer/platform. See the [result publication rules](https://docs.espressif.com/projects/esp-vision/en/latest/esp32p4/native-framework/libs/usage.html).
+[中文说明](README.zh_CN.md) · [Image processing and codecs](docs/image-algorithms.md) · [Models and inference](docs/model-algorithms.md)
 
-[Image processing, codecs, and classical vision](docs/image-algorithms.md) · [Models and inference](docs/model-algorithms.md)
+ESP Vision Libs is an **all-in-one, high-performance embedded vision AI library** for ESP32-P4, ESP32-S3 and ESP32-S31. It brings image processing, classical computer vision, deep learning inference and object tracking together in one standalone ESP-IDF component, `esp_vision_libs`.
+
+C11 and C++17 applications use the same synchronous C API across chips and retain control over buffers and frame processing. An inspection camera, for example, can convert YUYV to RGB565, detect a defect, draw its outline and encode the result as a JPEG. Depending on the chip, build configuration and image layout, Libs can accelerate individual operations with vector instructions, the Pixel Processing Accelerator (PPA) or the hardware JPEG engine.
+
+Try the [C image processing example](examples/image_processing/README.md) or the [C++ ESPDet example](examples/model_inference/README.md). Both run directly on Libs without Python or a separate scheduler.
+
+## Ways to use Libs
+
+| Application | Integration |
+| --- | --- |
+| Native C/C++ application | Call Libs in your own task. Manage the frame pool and set memory budgets for the Libs context. |
+| Asynchronous inference | Add [ESP-VISION Runtime](https://docs.espressif.com/projects/esp-vision/en/latest/esp32p4/native-framework/runtime/index.html) to queue jobs, select the latest frame or run a multi-stage plan on a worker task. |
+| Interactive prototyping | Try the algorithms in [ESP-VISION](https://github.com/espressif/esp-vision). Its MicroPython firmware is one application built on Libs. It connects Python bindings to a camera, display and host tools so you can test a pipeline on the board. |
+
+## What you can build
+
+- **Image pipelines** can crop and resize frames, convert pixel formats, filter noise, draw overlays and encode JPEG.
+- **Classical vision** can find blobs and lines, read QR codes and barcodes, and locate AprilTags without loading a neural network.
+- **Model-based vision** supports ESP-DL and TensorFlow Lite Micro inference. Available tasks include classification, object detection, pose estimation, OCR and NanoTrack tracking. Select the backend for your model in the configuration table below.
 
 ## Requirements
 
-The component targets ESP32-P4, ESP32-S3 and ESP32-S31. Use ESP-IDF 5.5 or later for P4/S3; S31 requires an ESP-IDF release that supports that chip (the pinned ESP-DL dependency requires at least 6.0). Hardware validation currently covers P4X-EYE with ESP-IDF 5.5.4. Other target/version combinations require their own application validation.
+The component targets ESP32-P4, ESP32-S3 and ESP32-S31. Use ESP-IDF 5.5 or later for P4/S3; S31 requires an ESP-IDF release that supports that chip (the pinned ESP-DL dependency requires at least 6.0). Hardware tests cover selected operations on P4X-EYE, S3-EYE and ESP32-S31. Validate the target, ESP-IDF version and image layouts used by your application.
 
 Image processing is enabled by default. Enable optional backends in menuconfig:
 
@@ -17,6 +35,8 @@ Image processing is enabled by default. Enable optional backends in menuconfig:
 | `ESP_VISION_LIBS_IMAGE` | Pixels, transforms, filters, drawing and statistics |
 | `ESP_VISION_LIBS_FEATURES` | Traditional features including blobs, lines, QR codes and AprilTags |
 | `ESP_VISION_LIBS_CODEC` | In-memory image probing, decoding and encoding |
+| `ESP_VISION_LIBS_P4_JPEG_ENCODER` | Optional reusable hardware JPEG encoder on P4 and S31 with `ESP_VISION_LIBS_CODEC`. Pass a handle to `esp_vision_libs_jpeg_encoder_encode_into()`. A null handle selects software encoding. |
+| `ESP_VISION_LIBS_LEGACY_YUV422_CHROMA` | Restore the previous reversed chroma interpretation. The default uses Y0 Cb Y1 Cr for YUYV and Y0 Cr Y1 Cb for YVYU. |
 | `ESP_VISION_LIBS_BARCODE` | Code128 and EAN/UPC reading |
 | `ESP_VISION_LIBS_TFLITE` | TFLite Micro raw inference and classification |
 | `ESP_VISION_LIBS_ESPDL` | ESP-DL inference, detection, classification, pose and OCR |
@@ -67,8 +87,52 @@ Initialize model/tracker handles to NULL, pass their addresses to load/create an
 
 Image, inference and tracking calls finish in the caller's task. Explicit context budgets cover library-owned buffers. Some ESP-DL and ZXing allocations leave `accounting_complete` false. [API guide and headers](https://docs.espressif.com/projects/esp-vision/en/latest/esp32p4/native-framework/libs/usage.html)
 
-Package changes are listed in [CHANGELOG.md](CHANGELOG.md). Original code uses [Apache-2.0](LICENSE); bundled third-party code retains the licenses and notices listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). [中文说明](README.zh_CN.md).
+Package changes are listed in [CHANGELOG.md](CHANGELOG.md). Original code uses [Apache-2.0](LICENSE); bundled third-party code retains the licenses and notices listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Component documentation
 
 See the [component guide](https://docs.espressif.com/projects/esp-vision/en/latest/esp32p4/native-framework/libs/index.html) and [API reference](https://docs.espressif.com/projects/esp-vision/en/latest/esp32p4/native-framework/libs/reference.html) in the ESP-VISION Programming Guide.
+
+## Benchmarks
+
+Each test compares standalone Libs with a C reference on the same board using identical synthetic inputs. Times are median latency per call (P50) in milliseconds. Speedup is the C reference time divided by the optimized time. Ranges cover two P4X-EYE boards, with ratios computed separately on each board.
+
+```mermaid
+---
+config:
+  xyChart:
+    width: 840
+    height: 400
+  themeVariables:
+    xyChart:
+      plotColorPalette: "#90cdeb, #0876b5, #d84b17"
+---
+xychart-beta horizontal
+    title "Per-operation speedup over the C reference"
+    x-axis ["P4 JPEG 480×480", "P4 JPEG 240×320", "S3 threshold packing", "P4 indexed blending", "P4 YUYV to RGB565", "S31 YUYV to RGB565", "P4 RGB565 crop"]
+    y-axis "Speedup (×)" 0 --> 24
+    bar [22.14, 16.38, 4.39, 3.60, 2.68, 2.07, 1.36]
+    bar [19.59, 12.79, 4.39, 3.57, 2.68, 2.07, 1.36]
+    line [1, 1, 1, 1, 1, 1, 1]
+```
+
+The orange line marks the C reference (1×). Dark blue shows the measured speedup. Light blue extends each bar from the lower to the higher result when two boards differ.
+
+| Board | Operation and image size | C reference (ms) | Optimized (ms) | Speedup | Implementation |
+| --- | --- | ---: | ---: | ---: | --- |
+| P4X-EYE | RGB565 to JPEG, 240×320 | 23.247–23.499 | 1.419–1.837 | 12.79–16.38× | JPEG engine |
+| P4X-EYE | RGB565 to JPEG, 480×480 | 69.048–69.469 | 3.118–3.546 | 19.59–22.14× | JPEG engine |
+| P4X-EYE | 320×320 GRAY8 overlay on a 480×480 RGB565 canvas | 51.753–51.825 | 14.366–14.511 | 3.57–3.60× | Direct C palette and alpha blending |
+| P4X-EYE | RGB565 center crop, 640×640 to 480×480 | 5.278–5.394 | 3.886–3.960 | 1.36× | Pixel Processing Accelerator (PPA) |
+| P4X-EYE | YUYV to RGB565, 320×240 | 7.920 | 2.958 | 2.68× | PIE vector instructions |
+| S3-EYE | GRAY8 threshold to 1-bit bitmap, 319×48 | 1.070 | 0.244 | 4.39× | Xtensa CP3 vector instructions |
+| S31-MOSAICO | YUYV to RGB565, 320×240 | 9.857 | 4.752 | 2.07× | PIE vector instructions |
+
+**How to interpret the results**
+
+- **JPEG** used identical RGB565 input, quality 40 and 4:2:0 sampling. The C encoder wrote into a fixed buffer. The hardware path reused a 128 KiB encoder buffer and included cache synchronization, validation and the output copy. Both streams decoded successfully. At 480×480, mean PSNR was 29.30 dB for software and 28.52 dB for hardware.
+- **Drawing and cropping** matched the reference pixel for pixel. Both blend paths used 256-entry color and alpha palettes. Switching from staged imlib drawing to direct C blending reduced the reported temporary workspace for this draw from 565,032 bytes to zero. The PPA result covers cropping at 1× only. Non-unit scaling retains software sampling.
+- **Vector operations** used the scalar C path as the baseline. The YUYV tests used standard chroma order and packed rows. The S3 test used a single threshold range and separate output. Expect different results for small regions, different strides or misaligned buffers.
+- **Test conditions** were 400 MHz on P4, 240 MHz on S3 and 320 MHz on S31. Each path ran 30 timed calls, or 100 for S3. JPEG, drawing and cropping used ESP-IDF 6.2-dev, P4 conversion and S3 used 5.5.6, and S31 used 6.1.1. These measurements exclude camera capture, model inference, display and USB transfer. They cannot predict application frame rate.
+
+For a native build, enable `ESP_VISION_LIBS_P4_JPEG_ENCODER` with PSRAM and the codec backend, `ESP_VISION_LIBS_PPA_SRM` for eligible crops, `ESP_VISION_LIBS_CONVERSION_PIE` for P4/S31 conversions or `ESP_VISION_LIBS_S3_PIXEL_PIE` for S3 thresholding. The image example includes [P4](examples/image_processing/sdkconfig.p4-vector) and [S3](examples/image_processing/sdkconfig.s3-vector) vector profiles. A hardware JPEG handle needs complete blocks in 16-byte-aligned, DMA-capable PSRAM. Ineligible inputs and failed hardware encodes fall back to software. The caller's JPEG output buffer needs no DMA alignment.

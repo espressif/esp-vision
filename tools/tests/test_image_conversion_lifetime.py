@@ -110,6 +110,10 @@ static const image_t *py_libs_decode(const image_t *src,image_t *decoded) {(void
 static void py_libs_render(image_t *dst,const image_t *src,const rectangle_t *roi,const esp_vision_libs_transform_config_t *cfg) {
     (void)src;(void)roi;(void)cfg;if(mode==DRAW_FAIL)nlr_raise("draw failure");memset(dst->data,0x5c,image_size(dst));
 }
+static mp_obj_t py_libs_jpeg_into(const image_t *src,int quality,int subsampling,mp_obj_t out) {
+    assert(src->pixfmt==PIXFORMAT_RGB565 && quality==90 && out==destination);
+    return out;
+}
 static uint8_t encoded[512];
 static bool encoded_live;
 static void free_encoded(void *raw,size_t size) {
@@ -170,6 +174,9 @@ static void run_output_case(int scenario) {
         case 3: out._backing=&backing;expected="read-only buffer";break;
         case 4: out._cobj.w=7;expected="out must match the result dimensions and format";break;
         case 5: out._backing=&backing;backing.buf=output_pixels+1;expected="Image backing buffer changed";break;
+        case 10: source._cobj.is_yuv=1;break;
+        case 11: source._cobj.is_yuv=1;scale=true;
+            expected="out requires a supported nearest transform or an unscaled grayscale palette";break;
         case 6: case 7: case 8: case 9:
             source._cobj.pixfmt=scenario==7?PIXFORMAT_BINARY:PIXFORMAT_GRAYSCALE;
             out._cobj.pixfmt=PIXFORMAT_RGB565;
@@ -333,7 +340,7 @@ class ImageConversionLifetimeTests(unittest.TestCase):
                     self.run_case(7, target=target, copy=copy)
 
     def test_reused_output_never_allocates_or_aliases(self):
-        for scenario in range(10):
+        for scenario in range(12):
             with self.subTest(scenario=scenario):
                 result = subprocess.run([str(self.executable), str(scenario)], capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

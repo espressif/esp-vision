@@ -226,6 +226,54 @@ esp_vision_libs_status_t esp_vision_libs_jpeg_encode_into(
     esp_vision_libs_subsampling_t subsampling,
     esp_vision_libs_bytes_buffer_t *out);
 
+/** @brief Opaque, reusable JPEG engine. Serialize destruction with all callers. */
+typedef struct esp_vision_libs_jpeg_encoder *esp_vision_libs_jpeg_encoder_t;
+
+/**
+ * @brief Create an optional accelerator for repeated fixed-buffer encodes.
+ *
+ * Requires CONFIG_ESP_VISION_LIBS_P4_JPEG_ENCODER on ESP32-P4 or ESP32-S31.
+ * The handle owns one engine and a private, cache-aligned PSRAM bitstream
+ * buffer until destroyed.
+ * Neither allocation is charged to an image context. No input copy is made.
+ * @param[in] dma_bytes Output scratch capacity in bytes, from 1024 through
+ *     2^28 - 128. The allocation includes an extra 1024 bytes for older
+ *     drivers and can be rounded up to a cache line.
+ * @param[out] out Handle storage, set to NULL on failure.
+ * @return OK, UNSUPPORTED if disabled, INVALID_ARGUMENT, NO_MEMORY or BACKEND_ERROR.
+ */
+esp_vision_libs_status_t esp_vision_libs_jpeg_encoder_create(
+    size_t dma_bytes, esp_vision_libs_jpeg_encoder_t *out);
+
+/**
+ * @brief Encode with optional hardware and the same buffer and error rules as
+ *     @ref esp_vision_libs_jpeg_encode_into.
+ *
+ * A NULL handle, ineligible input or failed hardware operation uses software.
+ * Hardware borrows 16-byte aligned DMA-capable PSRAM for complete GRAY8
+ * (8x8) or RGB565_LE (4:2:0 or 4:2:2) MCUs. JPEG bytes and decoded colors can differ from
+ * software. The caller output needs no DMA alignment and owns the result.
+ * @param[in] encoder Live handle or NULL for software only.
+ * @param[in] image Borrowed packed pixels.
+ * @param[in] quality JPEG quality from 1 through 100.
+ * @param[in] subsampling JPEG sampling mode, including AUTO.
+ * @param[in,out] out Fixed caller storage and result lengths.
+ * @return Same statuses as jpeg_encode_into, including BUSY for concurrent use.
+ */
+esp_vision_libs_status_t esp_vision_libs_jpeg_encoder_encode_into(
+    esp_vision_libs_jpeg_encoder_t encoder,
+    const esp_vision_libs_image_view_t *image,
+    int quality,
+    esp_vision_libs_subsampling_t subsampling,
+    esp_vision_libs_bytes_buffer_t *out);
+
+/**
+ * @brief Release a reusable JPEG encoder.
+ * @param[in,out] encoder Handle storage, cleared on success. A NULL handle is allowed.
+ * @return OK, INVALID_ARGUMENT, BUSY or BACKEND_ERROR.
+ */
+esp_vision_libs_status_t esp_vision_libs_jpeg_encoder_destroy(esp_vision_libs_jpeg_encoder_t *encoder);
+
 /* Validate supported 8-bit Huffman JPEG structure and tables. Expected width
  * and height must be 1..65535 and match the SOF0/1/2 dimensions; 1..4 image
  * components are accepted and EOI must end the input. Entropy is not decoded:

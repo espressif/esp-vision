@@ -91,6 +91,12 @@ RGB565 阈值包含六个 LAB 范围值：``(L_min, L_max, A_min, A_max, B_min, 
 
 源和目标的像素区间必须分离。目标必须可写，且尺寸和像素格式与结果一致。该路径支持最近邻裁剪、缩放及紧密排列的灰度与 RGB565 转换，通道、透明度和调色板须使用默认值。每次调用会更新同一目标的像素。也可通过 ``Image(width, height, pixel_format, buffer=pixels)`` 提供自己的缓冲区，图像使用期间请保持该缓冲区大小不变。
 
+对 ``image.YUV422`` 输入，``to_grayscale(out=gray)`` 和 ``to_rgb565(out=rgb)`` 支持不缩放的最近邻裁剪。使用默认通道和透明度，关闭调色板、镜像和转置。目标图像须独立且尺寸匹配 ROI。
+
+YUYV 按 Y0、Cb、Y1、Cr 存储，YVYU 按 Y0、Cr、Y1、Cb 存储。旧版本颠倒了两个色度通道。升级时请移除应用中用于补偿的 Cb/Cr 交换，或设置 ``CONFIG_ESP_VISION_LIBS_LEGACY_YUV422_CHROMA=y`` 重新构建以保留旧颜色。开关影响交错存储的 YUV 图像的像素读取、RGB 转换、渲染及 JPEG 编码。原始字节拷贝、裁剪相位、灰度及单值颜色转换不变。
+
+在 ESP32-P4 上，不缩放、同格式的灰度或 RGB565 最近邻拷贝到分离输出时，支持组合使用 ``HMIRROR``、``VFLIP`` 和 ``TRANSPOSE``。例如 ``img.copy(hint=image.TRANSPOSE, out=dst)`` 要求目标的宽高互换。PPA SRM 为可选项，硬件不可用或对齐不满足时使用软件实现。
+
 输入为不缩放的灰度图或二值图时，``to_rgb565(color_palette=palette, out=destination)`` 可以直接写入预分配的 RGB565 目标。调色板须为 256 像素的 RGB565 图像，目标尺寸须匹配所选 ROI，并使用默认通道和透明度。
 
 对于左右边缘均位于源图像内部且不缩放的 Bayer 裁剪，``to_rgb565(roi=roi, out=destination)`` 直接写入按 16 位对齐的 RGB565 目标。请使用最近邻插值、默认通道和透明度，并关闭调色板、镜像和转置。
@@ -108,6 +114,18 @@ RGB565 阈值包含六个 LAB 范围值：``(L_min, L_max, A_min, A_max, B_min, 
    jpg = img.to_jpeg(quality=85, subsampling=image.JPEG_SUBSAMPLING_420)
    jpg.save("/sdcard/snapshot.jpg")
    print("encoded bytes:", jpg.size())
+
+要跨帧复用 JPEG 存储，在采集循环前分配 bytearray。对整帧 GRAYSCALE 或 RGB565 调用 ``to_jpeg()`` 或别名 ``compress()``，将该缓冲或可写字节 memoryview 传给 ``out``。方法返回已编码字节数，保留源图像及目标缓冲未使用的尾部。缓冲必须非空且与源图像分离。容量不足时抛出 ``ValueError``，缓冲内容不变。按应用选择容量并处理溢出，在下次复用前消费有效字节。省略 ``out`` 时沿用原有的原地操作及 ``copy=True`` 行为。
+
+.. code-block:: python
+
+   storage = bytearray(128 * 1024)
+   for _ in range(10):
+       frame = sensor.snapshot()
+       n = frame.to_jpeg(quality=40, out=storage)
+       print(n)
+
+主 VM 任务使用独立于预览的编码暂存区，最多保留 1 MiB DMA 输出和 128 KiB 软件暂存，编码器释放时清理。更大的暂存区在本次调用后释放。
 
 JPEG quality 用于权衡编码体积与图像细节，4:2:0 色度抽样通常可以得到更小的彩色图像。保存图像前，目标文件系统必须已经挂载且可写。
 

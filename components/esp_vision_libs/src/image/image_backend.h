@@ -88,12 +88,25 @@ bool evl_pie_pointwise(math_op_t op, const esp_vision_libs_image_view_t *source,
                        const esp_vision_libs_image_view_t *other,
                        esp_vision_libs_image_buffer_t *destination);
 bool evl_pie_task_allowed(void);
+#if defined(ESP_VISION_LIBS_RISCV_PIE_COPY)
+void evl_pie_copy_row(const uint8_t *src, uint8_t *dst, size_t bytes);
+
+static inline bool evl_pie_copy_allowed(const void *src, const void *dst, size_t src_stride,
+                                        size_t dst_stride, size_t bytes)
+{
+    return bytes >= 128 && !(((uintptr_t)src | (uintptr_t)dst | src_stride | dst_stride | bytes) & 15U) &&
+           evl_pie_task_allowed();
+}
+#endif
 bool evl_xtensa_pie_task_allowed(void);
 /* Aligned buffers and a positive multiple of 16 bytes. Exact in-place is allowed. */
 void evl_xtensa_pie_invert_blocks(const uint8_t *in, uint8_t *out, size_t bytes);
 bool evl_xtensa_pie_bitwise(math_op_t op, const esp_vision_libs_image_view_t *source,
                             const esp_vision_libs_image_view_t *other,
                             esp_vision_libs_image_buffer_t *destination);
+/* Aligned GRAY8 spans, exact in-place or separate, a positive multiple of 16 pixels. */
+void evl_pie_threshold_gray8(const uint8_t *source, uint8_t *out, size_t pixels,
+                             unsigned low, unsigned high, bool invert);
 /* Aligned source, positive multiple of 16 pixels, and two byte stores per block. */
 void evl_pie_threshold_blocks(const uint8_t *source, uint8_t *out, size_t pixels,
                               unsigned low, unsigned high, bool invert);
@@ -118,6 +131,9 @@ esp_vision_libs_status_t evl_image_pointwise_binary(
     const esp_vision_libs_rect_t *roi, const esp_vision_libs_binary_config_t *config,
     esp_vision_libs_image_buffer_t *destination);
 /* Draw a validated and clipped eligible unit-scale composite directly. */
+/* After geometry validation. A query (render=false) never touches pixels. */
+bool evl_image_draw_indexed(const esp_vision_libs_operand_t *operand, const esp_vision_libs_math_config_t *config,
+                            esp_vision_libs_image_buffer_t *dst, bool render);
 esp_vision_libs_status_t evl_image_draw_composite(
     esp_vision_libs_context_t context, const esp_vision_libs_operand_t *operand,
     const esp_vision_libs_math_config_t *config, esp_vision_libs_image_buffer_t *destination,

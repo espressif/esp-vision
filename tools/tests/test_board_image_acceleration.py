@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 RISCV = frozenset({"RGB565_PIE", "CONVERSION_PIE", "MEDIAN_PIE", "MORPHOLOGY_PIE"})
-S3 = frozenset({"S3_BITWISE_PIE", "S3_PIXEL_PIE", "S3_MEDIAN_PIE", "S3_MORPHOLOGY_PIE"})
+S3 = frozenset({"S3_BITWISE_PIE", "S3_INVERT_PIE", "S3_PIXEL_PIE", "S3_MEDIAN_PIE", "S3_MORPHOLOGY_PIE"})
 EXPECTED = {
     "ESP32_P4X_EYE": RISCV,
     "ESP32_S31_MOSAICO": RISCV,

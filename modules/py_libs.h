@@ -5,6 +5,7 @@
 extern "C" {
 #endif
 #include "py/mpconfig.h"
+#include "py/obj.h"
 #include "esp_vision_libs/image/transform.h"
 #include "esp_vision_libs/image/filter.h"
 #include "esp_vision_libs/image/draw.h"
@@ -60,6 +61,7 @@ void py_libs_draw_ellipse(struct image *image, int x, int y, int rx, int ry, int
 
 void py_libs_render(struct image *destination, const struct image *source, const struct rectangle *roi,
                     const esp_vision_libs_transform_config_t *config);
+mp_obj_t py_libs_jpeg_into(const struct image *source, int quality, int subsampling, mp_obj_t out);
 // Return the GC allocation size for callers that release encoded->_raw.
 size_t py_libs_encode(const struct image *source, struct image *encoded, const struct rectangle *roi,
                       const esp_vision_libs_transform_config_t *transform, int quality, int subsampling);

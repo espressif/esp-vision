@@ -58,6 +58,28 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Add opt-in board-specific UVC mode tables and an optional VM callback for negotiated host modes.
 - Add UVC examples for direct camera streaming, a fixed color chart, and app-controlled camera sizing after USB mode negotiation.
 
+- Validate the standalone `espressif/esp_vision_libs` package in GitLab CI. GitHub Actions checks pull requests with a registry dry run and publishes new manifest versions when Libs changes reach `espressif/esp-vision` on `master`.
+
+- Accept reusable Image outputs for unscaled YUV422 conversion and writable byte buffers for full-frame GRAYSCALE and RGB565 JPEG encoding in Python. JPEG `out=` returns a byte count and preserves the source.
+
+- Use PIE for the aligned interior of ESP32-P4 and ESP32-S31 GRAY8, RGB565 and YUV422 conversion rows at least 64 pixels wide when both buffers can be aligned at the same pixel. Preserve YUV chroma pairs and use software for incompatible offsets. On P4, unroll scalar YUV422 luma extraction and check the yield timer every eight rows for packed nearest-neighbor outputs narrower than 64 pixels.
+
+- Accelerate single-range GRAY8 bitmap packing on ESP32-S31 for shifted rows at least 64 pixels wide. Preserve unused output bits and the existing opt-in for in-place packing. Skip vector dispatch for masked GRAY8 median and morphology runs shorter than 16 pixels on ESP32-S31.
+
+- Add an optional ESP32-S3 vector profile to the image example and ESP32-S3-EYE A/B tests for standalone Libs and MicroPython firmware with completed CP3 call counts, pixel checks, heap layout variations and camera stress tests.
+
+- Add standalone P4 resource and row-copy benchmarks, a firmware comparison with ELF verification, and P4X-EYE camera, display and garbage collection checks.
+
+- Add an opt-in, reusable ESP32-P4 and ESP32-S31 JPEG encoder to native Libs for packed GRAY8 and RGB565_LE with fixed caller output and software fallback.
+
+- Tune P4 fill and opaque copy dispatch for CPU-written PSRAM. Use PIE on eligible RGB565 rows and aligned interiors of clipped fills and reserve PPA for larger transfers or operations that rearrange pixels.
+
+- Support unscaled right-angle transforms into separate GRAYSCALE or RGB565 outputs on ESP32-P4.
+
+- Accelerate eligible scalar operations and single-range GRAY8 binary images with ESP32-P4 PIE. Include an optional vector configuration for the native example.
+
+- Extend the P4 operator tests with paired native and Python measurements, completed backend counters, fallback checks and decode comparisons.
+
 ### Changed
 
 - Share Python model arena capacity across loaded ESP-DL and TFLite models and NanoTrack graphs. Check both total and contiguous internal DMA headroom for P4X-EYE image workspace fallback. Document the per-call ceiling on the temporary NanoTrack template arena.
@@ -84,7 +106,15 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Cap buffered compatibility file I/O at 4 KiB per active stream and report end-of-file correctly across chunks.
 
+- Introduce ESP Vision Libs with “From Pixels to Perception” and show how a single ESP-IDF component supports image processing, inference and tracking. Move performance results to the end of the English and Chinese Libs and Runtime READMEs. Use editable Mermaid charts alongside the Libs timing tables for P4, S3 and S31.
+
+- Use the aligned interior of ESP32-S3 GRAY8 bitmap rows with odd strides, including safe in-place compaction. Speed up halfword-aligned bitwise and grayscale-to-RGB565 software fallbacks in S3 vector builds. Skip vector dispatch for misaligned image pairs and single rows shorter than eight pixels. Enable CP3 inversion on ESP32-S3-EYE, including matching offsets modulo 16. Keep standalone Libs opt-in.
+
+- Composite eligible GRAY8 images with color and alpha palettes directly into RGB565 rows in native Libs, eliminating the staging workspace for nearest-neighbor draws.
+
 ### Fixed
+
+- Prevent a false ESP-DL `Fail to load model` error when Libs constructs an empty graph before loading the verified model.
 
 - Do not expose `WIFI_AUTH_UNKNOWN` on ESP-IDF 6.0, where the native Wi-Fi enum does not define it (`WIFI_AUTH_MAX` remains 17). Enable it from ESP-IDF 6.1, where the constant exists.
 
@@ -154,6 +184,18 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Keep host regression fixtures aligned with the UVC publication epoch and EV-MUX bootstrap changes.
 - Verify that P4 software fallback produces 4:2:2 color JPEGs and grayscale JPEGs.
 - Use the host's temporary directory for the native UVC logo test, align the English and Chinese UVC examples, and correct the English UVC page heading for strict documentation builds.
+
+- Reserve space for the JPEG header during firmware hardware encoding so that ESP-IDF drivers which start DMA after the header cannot write past the output buffer.
+
+- Correct Cb/Cr interpretation in packed YUYV and YVYU pixel reads, RGB conversion, PIE, rendering and JPEG encoding. Set `CONFIG_ESP_VISION_LIBS_LEGACY_YUV422_CHROMA=y` to retain the previous reversed colors.
+
+- Keep ESP32-S3 median and morphology workspace bases aligned to 16 bytes so eligible CP3 filters stay active across heap layouts. Both initial and deferred reservations fit the previous allocation budget. Skip S3 vector dispatch for masked GRAY8 runs shorter than 16 pixels.
+
+- Handle matching unaligned GRAY8 input and output rows in P4 PIE thresholding. Process the scalar prefix and tail without reading or writing outside the region.
+
+- Reduce P4 rectangle-fill overhead when PPA declines a request. Keep the validated context for the CPU fallback and use aligned PIE spans inside pixel-aligned buffers, including buffers that start two bytes past a vector boundary.
+
+- Skip upstream ZXing submodule documentation in the Markdown link check while continuing to validate links from ESP-VISION documentation.
 
 ## [2026.11.14]
 

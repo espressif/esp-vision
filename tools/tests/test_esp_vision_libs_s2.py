@@ -72,6 +72,7 @@ class EspVisionLibsImageTests(unittest.TestCase):
                                    UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1")
         cls.optimization = "-O1" if cls.sanitizers else "-O2"
         cls.objects = []
+        cls.object_by_source = {}
         for i, source in enumerate(dict.fromkeys(sources)):
             obj = cls.build / f"source-{i}.o"
             warnings = [] if "third_party" in source.parts else ["-Wall", "-Wextra", "-Werror"]
@@ -80,6 +81,7 @@ class EspVisionLibsImageTests(unittest.TestCase):
                          "-pthread", *cls.sanitizers, *forced, *warnings, *cls.definitions, *cls.includes,
                          "-MMD", "-MF", str(obj.with_suffix(".d")), "-c", str(source), "-o", str(obj)])
             cls.objects.append(obj)
+            cls.object_by_source[source] = obj
         cls.linker = cls.cc
         cls.extra_libraries = []
         if getattr(cls, "with_png", False):

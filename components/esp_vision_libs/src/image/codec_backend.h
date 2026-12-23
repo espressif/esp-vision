@@ -9,6 +9,18 @@
 extern "C" {
 #endif
 
+static inline bool evl_jpeg_dma_size_valid(size_t bytes)
+{
+    // DMA2D has a 28-bit output length. Allow for cache line rounding.
+    return bytes >= 1024 && bytes <= (1U << 28) - 128;
+}
+
+#if CONFIG_ESP_VISION_LIBS_P4_JPEG_ENCODER
+esp_vision_libs_status_t evl_p4_jpeg_encode(
+    esp_vision_libs_jpeg_encoder_t encoder, const esp_vision_libs_image_view_t *image,
+    int quality, esp_vision_libs_subsampling_t subsampling, esp_vision_libs_bytes_buffer_t *out);
+#endif
+
 esp_vision_libs_status_t evl_codec_probe(esp_vision_libs_bytes_view_t encoded, bool geometry_only, esp_vision_libs_encoded_info_t *out);
 esp_vision_libs_status_t evl_imlib_decode(esp_vision_libs_context_t context, esp_vision_libs_bytes_view_t encoded, esp_vision_libs_codec_t codec, esp_vision_libs_image_buffer_t *destination);
 esp_vision_libs_status_t evl_imlib_encode(esp_vision_libs_context_t context, const esp_vision_libs_image_view_t *image, const esp_vision_libs_encode_config_t *config, esp_vision_libs_bytes_buffer_t *out);

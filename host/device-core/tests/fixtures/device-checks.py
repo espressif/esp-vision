@@ -603,6 +603,8 @@ def board_pie_probe(opts):
         sample('gray_erode', lambda: gray.erode(1, threshold=3))
         sample('gray_dilate', lambda: gray.dilate(1, threshold=3))
         if s3:
+            sample('s3_gray_invert', lambda: gray.invert())
+            sample('s3_rgb_invert', lambda: rgb.invert())
             sample('s3_gray_logic', lambda: gray.b_and(gray_other))
             sample('s3_rgb_logic', lambda: rgb.b_and(other))
             sample('s3_gray_threshold', lambda: gray.binary([(30, 100)], to_bitmap=True, copy=True))

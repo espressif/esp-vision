@@ -1,12 +1,23 @@
 # ESP-VISION Runtime
 
-[中文说明](README.zh_CN.md)
+[中文说明](README.zh_CN.md) · [All-in-one example](examples/all_in_one/README.md) · [API reference](https://docs.espressif.com/projects/esp-vision/en/latest/esp32p4/native-framework/runtime/reference.html)
 
-`esp_vision_runtime` is an optional asynchronous model/task consumer for native C/C++ ESP-IDF applications. Its C scheduler, FreeRTOS bridge and built-in model adapter use a single worker per instance and the synchronous public C APIs of `esp_vision_libs`. Python and direct Libs applications are independent consumers.
+`esp_vision_runtime` is an optional asynchronous inference scheduler for ESP-IDF applications built on `esp_vision_libs`. A camera application can keep acquiring frames while a FreeRTOS worker runs detection, then apply a second model to selected regions. The goal is to let applications control which frames matter, how much memory to reserve and when to reuse buffers without writing a new scheduler for each model.
+
+## When to add Runtime to Libs
+
+[ESP Vision Libs](https://docs.espressif.com/projects/esp-vision/en/latest/esp32p4/native-framework/libs/index.html) provides synchronous image operations, inference and tracking. Runtime calls those APIs on one worker per instance. Applications that already schedule their own work can call Libs directly. The ESP-VISION MicroPython firmware is one example of this approach. It calls Libs directly through Python bindings for interactive prototyping.
+
+| Application need | Runtime API and behavior |
+| --- | --- |
+| Inspect every accepted item | `esp_vision_runtime_submit()` queues a job with a request ID and a caller cookie. Handle backpressure when the queue or result slots fill. |
+| Keep a live preview current | `esp_vision_runtime_offer()` keeps one pending frame. A newer frame replaces the waiting one and releases its input. A running model call finishes normally. |
+| Detect, then classify or track | Build a plan with a root model and follow-up stages that select regions from earlier detections. Bound the number of targets and model calls. |
+| Switch models or data sources | Stop the current plan, select another and restart. A new epoch rejects frames from the previous source. Dispatch results on the application's own task. |
 
 ## Install and configure
 
-Declare the Runtime dependency in `main/idf_component.yml`:
+Once the Runtime version is published, declare its dependency in `main/idf_component.yml`:
 
 ```yaml
 dependencies:
@@ -44,3 +55,28 @@ The component example [examples/all_in_one](examples/all_in_one/README.md) uses 
 ## Component documentation
 
 See the [component guide](https://docs.espressif.com/projects/esp-vision/en/latest/esp32p4/native-framework/runtime/index.html) and [API reference](https://docs.espressif.com/projects/esp-vision/en/latest/esp32p4/native-framework/runtime/reference.html) in the ESP-VISION Programming Guide.
+
+## Performance and memory
+
+### Per-frame C loop and latest-frame scheduling
+
+In a host test of the C scheduler, four distinguishable 4×4 GRAY8 inputs arrived before the worker could run. Each path used the same single-stage C test callback. The queue and completion pool each had four slots.
+
+| Input policy | Model calls | Frames processed | Inputs returned |
+| --- | ---: | --- | ---: |
+| Direct synchronous C loop | 4 | 1, 2, 3, 4 | 4 |
+| Runtime `submit` | 4 | 1, 2, 3, 4 | 4 |
+| Runtime `offer` | 1 | 4 | 4 |
+
+The latest-frame policy avoided **75% of model calls** in this burst by dropping three stale inputs. Use it only when those intermediate results can be discarded. With a worker that keeps up, all four frames may run. This test counted work and buffer returns. It measured neither inference latency nor device FPS. Individual operators use the same Libs backends as a direct C call.
+
+### Sizing one instance
+
+| Resource | Limit or allocation |
+| --- | --- |
+| FreeRTOS worker | One task with an 8 KiB stack in internal RAM |
+| Models and execution plan | Up to 16 registered models, 8 stages per plan and 64 model calls per input |
+| Queued jobs and completions | `1 ≤ queue_depth ≤ completion_count ≤ 64`, plus one pending latest frame |
+| Result payloads and model state | `completion_count × result_bytes + 2 × state_bytes` reserved at creation, plus call records and queue metadata |
+
+The [all-in-one example](examples/all_in_one/README.md) reserves four 128 KiB result blocks and two 16 KiB state buffers, or **544 KiB** before the worker stack, metadata, model arenas and input images. Size these buffers for the largest result and state your plan needs. For live video, measure capture-to-result latency and count replaced frames alongside throughput.

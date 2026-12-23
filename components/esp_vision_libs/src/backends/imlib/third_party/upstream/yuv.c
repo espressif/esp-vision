@@ -24,6 +24,9 @@
  * Deyuv Functions
  */
 #include "imlib.h"
+#ifdef ESP_VISION_IMLIB_NATIVE
+#include "evl_yuv422.h"
+#endif
 #include <string.h>
 
 pixformat_t imlib_yuv_shift(pixformat_t pixfmt, int x) {
@@ -35,7 +38,11 @@ pixformat_t imlib_yuv_shift(pixformat_t pixfmt, int x) {
 }
 
 void imlib_deyuv_line(int x_start, int x_end, int y_row, void *dst_row_ptr, pixformat_t pixfmt, image_t *src) {
+    #ifdef ESP_VISION_IMLIB_NATIVE
+    int shift = EVL_YUV422_CB_FIRST(src->pixfmt == PIXFORMAT_YUV422) ? 0 : 16;
+    #else
     int shift = (src->pixfmt == PIXFORMAT_YUV422) ? 16 : 0;
+    #endif
     int src_w = src->w, w_limit = src_w - 1;
 
     const uint8_t *rowptr_yuv = src->data + (2U * y_row * src_w);

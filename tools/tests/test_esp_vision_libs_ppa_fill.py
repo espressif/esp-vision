@@ -114,9 +114,13 @@ FIXTURE = r'''
 #include "ppa_idf_mock.h"
 #include "evl_ppa.h"
 
+#if CONFIG_IDF_TARGET_ESP32P4
+enum { WIDTH = 800, HEIGHT = 640, ALIGN = 128 };
+#else
 enum { WIDTH = 320, HEIGHT = 240, ALIGN = 64 };
+#endif
 _Alignas(ALIGN) static uint8_t storage[2 * WIDTH * HEIGHT + ALIGN];
-enum { SOURCE_W = 352, SOURCE_H = 272 };
+enum { SOURCE_W = WIDTH + 32, SOURCE_H = HEIGHT + 32 };
 _Alignas(ALIGN) static uint8_t source_pixels[2 * SOURCE_W * SOURCE_H];
 static struct mock_ppa_client { bool live; int operation; } driver;
 static unsigned registrations, unregistrations, fills, srms, blends, syncs, accounting;
@@ -216,7 +220,7 @@ esp_err_t ppa_do_fill(ppa_client_handle_t client, const ppa_fill_oper_config_t *
                            ((config->fill_argb_color.g >> 2) << 5) |
                            (config->fill_argb_color.b >> 3) :
                            config->fill_gray8_color.gray;
-    assert(config->out.buffer_size == WIDTH * HEIGHT * step);
+    assert(config->out.buffer_size == config->out.pic_w * config->out.pic_h * step);
     fills++;
     atomic_store(&entered_dma, true);
     while (atomic_load(&hold_dma)) {
@@ -357,6 +361,49 @@ static void *start_camera(void *unused)
 
 int main(void)
 {
+#if CONFIG_IDF_TARGET_ESP32P4
+    esp_vision_libs_image_buffer_t g = {storage, WIDTH * HEIGHT, WIDTH, HEIGHT, WIDTH, ESP_VISION_LIBS_GRAY8};
+    esp_vision_libs_image_buffer_t r = {storage, 2 * WIDTH * HEIGHT, WIDTH, HEIGHT, WIDTH * 2, ESP_VISION_LIBS_RGB565_LE};
+    esp_vision_libs_image_view_t src = {source_pixels, r.capacity_bytes, WIDTH, HEIGHT, WIDTH * 2, r.format};
+    const esp_vision_libs_rect_t small_fill = {0, 0, 320, 240};
+    const esp_vision_libs_rect_t odd = {1, 0, WIDTH - 2, HEIGHT};
+    const esp_vision_libs_rect_t window = {2, 3, WIDTH - 4, HEIGHT - 5};
+    assert(evl_ppa_try_fill(context, &r, &small_fill, 7) == ESP_VISION_LIBS_UNSUPPORTED);
+    assert(evl_ppa_try_fill(context, &g, &odd, 7) == ESP_VISION_LIBS_UNSUPPORTED);
+    assert(evl_ppa_try_blend(context, &src, &r, 0, 0, 0, 0, 320, 240) == ESP_VISION_LIBS_UNSUPPORTED);
+    esp_vision_libs_image_buffer_t qvga = {storage, 320 * 240 * 2, 320, 240, 640, r.format};
+    assert(evl_ppa_try_blend(context, &src, &qvga, 0, 0, 0, 0, 320, 240) == ESP_VISION_LIBS_UNSUPPORTED);
+    assert(!registrations);
+    const esp_vision_libs_rect_t below = {0, 0, 638, 512};
+    const esp_vision_libs_rect_t threshold = {0, 0, 640, 512};
+    assert(evl_ppa_try_fill(context, &g, &below, 7) == ESP_VISION_LIBS_UNSUPPORTED);
+    assert(evl_ppa_try_fill(context, &g, &threshold, 7) == ESP_VISION_LIBS_OK);
+    memset(storage, 0x5a, sizeof(storage));
+    for (unsigned color = 0; color < 256; ++color) {
+        assert(evl_ppa_try_fill(context, &g, &window, color) == ESP_VISION_LIBS_OK);
+        assert(storage[3 * WIDTH + 1] == 0x5a && storage[4 * WIDTH - 2] == 0x5a);
+        assert(storage[3 * WIDTH + 2] == color && storage[3 * WIDTH + 3] == color);
+        assert(storage[(HEIGHT - 2) * WIDTH - 3] == color && storage[(HEIGHT - 2) * WIDTH] == 0x5a);
+    }
+    memset(source_pixels, 0x36, sizeof(source_pixels));
+    assert(evl_ppa_try_blend(context, &src, &r, 0, 0, 0, 0, WIDTH, HEIGHT) == ESP_VISION_LIBS_OK);
+    assert(srms == 1 && !blends && !memcmp(storage, source_pixels, r.capacity_bytes));
+    memset(storage, 0x5a, sizeof(storage));
+    assert(evl_ppa_try_blend(context, &src, &r, 0, 0, 8, 1, WIDTH - 16, HEIGHT - 2) == ESP_VISION_LIBS_OK);
+    assert(srms == 1 && blends == 1 && storage[WIDTH * 2 + 15] == 0x5a && storage[WIDTH * 2 + 16] == 0x36);
+    assert(evl_ppa_try_blend(context, &src, &r, 8, 4, 16, 3, 448, 472) == ESP_VISION_LIBS_OK);
+    assert(blends == 2);
+    const esp_vision_libs_transform_config_t flip = {.mirror_y = true};
+#if CONFIG_SPIRAM_SPEED == 250
+    assert(evl_ppa_try_srm(context, &src, &small_fill, &flip, &qvga) == ESP_VISION_LIBS_OK);
+    assert(srms == 2);
+#else
+    assert(evl_ppa_try_srm(context, &src, &small_fill, &flip, &qvga) == ESP_VISION_LIBS_UNSUPPORTED);
+    assert(srms == 1);
+#endif
+    assert(syncs == fills + blends + srms);
+    return 0;
+#endif
     esp_vision_libs_image_buffer_t gray = {
         .data = storage, .capacity_bytes = WIDTH * HEIGHT, .width = WIDTH, .height = HEIGHT,
         .stride_bytes = WIDTH, .format = ESP_VISION_LIBS_GRAY8,
@@ -433,7 +480,15 @@ int main(void)
 
 
 class PpaFillTests(unittest.TestCase):
+    def test_p4_cache_policy_and_paired_gray_fill(self):
+        for speed in (200, 250):
+            with self.subTest(psram_mhz=speed):
+                self._run_fixture(['-DCONFIG_IDF_TARGET_ESP32P4=1', f'-DCONFIG_SPIRAM_SPEED={speed}'])
+
     def test_fill_geometry_driver_failures_and_camera_priority(self):
+        self._run_fixture([])
+
+    def _run_fixture(self, definitions):
         compiler = shutil.which('cc')
         if not compiler:
             self.skipTest('native C compiler unavailable')
@@ -451,7 +506,7 @@ class PpaFillTests(unittest.TestCase):
             executable = temporary / 'fixture'
             fixture.write_text(FIXTURE)
             result = subprocess.run([
-                compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-pthread',
+                compiler, *definitions, '-std=c11', '-Wall', '-Wextra', '-Werror', '-pthread',
                 '-DCONFIG_ESP_VISION_LIBS_PPA_FILL=1', '-DCONFIG_ESP_VISION_LIBS_PPA_SRM=1',
                 '-DCONFIG_ESP_VISION_LIBS_PPA_BLEND=1',
                 '-I', str(temporary), '-I', str(LIBS / 'include'), '-I', str(BACKEND),

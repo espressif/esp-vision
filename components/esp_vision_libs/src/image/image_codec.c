@@ -265,7 +265,7 @@ static bool evl_api_jpeg_encode_into(const esp_vision_libs_image_view_t *image, 
            !evl_api_overlap(out->data, out->capacity_bytes, image->data, image->size_bytes);
 }
 
-esp_vision_libs_status_t esp_vision_libs_jpeg_encode_into(
+static esp_vision_libs_status_t jpeg_prepare_output(
     const esp_vision_libs_image_view_t *image, int quality,
     esp_vision_libs_subsampling_t subsampling, esp_vision_libs_bytes_buffer_t *out)
 {
@@ -283,7 +283,46 @@ esp_vision_libs_status_t esp_vision_libs_jpeg_encode_into(
     if (!out->capacity_bytes) {
         return ESP_VISION_LIBS_BUFFER_TOO_SMALL;
     }
-    return evl_imlib_jpeg_encode_into(image, quality, subsampling, out);
+    return ESP_VISION_LIBS_OK;
+}
+
+esp_vision_libs_status_t esp_vision_libs_jpeg_encode_into(
+    const esp_vision_libs_image_view_t *image, int quality,
+    esp_vision_libs_subsampling_t subsampling, esp_vision_libs_bytes_buffer_t *out)
+{
+    esp_vision_libs_status_t status = jpeg_prepare_output(image, quality, subsampling, out);
+    return status == ESP_VISION_LIBS_OK ? evl_imlib_jpeg_encode_into(image, quality, subsampling, out) : status;
+}
+
+#if !CONFIG_ESP_VISION_LIBS_P4_JPEG_ENCODER
+esp_vision_libs_status_t esp_vision_libs_jpeg_encoder_create(size_t dma_bytes, esp_vision_libs_jpeg_encoder_t *out)
+{
+    if (!out) {
+        return ESP_VISION_LIBS_INVALID_ARGUMENT;
+    }
+    *out = NULL;
+    return evl_jpeg_dma_size_valid(dma_bytes) ? ESP_VISION_LIBS_UNSUPPORTED : ESP_VISION_LIBS_INVALID_ARGUMENT;
+}
+
+esp_vision_libs_status_t esp_vision_libs_jpeg_encoder_destroy(esp_vision_libs_jpeg_encoder_t *encoder)
+{
+    return encoder && !*encoder ? ESP_VISION_LIBS_OK : ESP_VISION_LIBS_INVALID_ARGUMENT;
+}
+#endif
+
+esp_vision_libs_status_t esp_vision_libs_jpeg_encoder_encode_into(
+    esp_vision_libs_jpeg_encoder_t encoder, const esp_vision_libs_image_view_t *image,
+    int quality, esp_vision_libs_subsampling_t subsampling, esp_vision_libs_bytes_buffer_t *out)
+{
+    if (!encoder) {
+        return esp_vision_libs_jpeg_encode_into(image, quality, subsampling, out);
+    }
+#if CONFIG_ESP_VISION_LIBS_P4_JPEG_ENCODER
+    esp_vision_libs_status_t status = jpeg_prepare_output(image, quality, subsampling, out);
+    return status == ESP_VISION_LIBS_OK ? evl_p4_jpeg_encode(encoder, image, quality, subsampling, out) : status;
+#else
+    return ESP_VISION_LIBS_INVALID_ARGUMENT;
+#endif
 }
 
 static void *allocate_pixels(size_t bytes)

@@ -15,3 +15,7 @@ idf.py -B "$ESP_VISION_WORK_DIR/image-build" \
 ```
 
 Configure flash parameters for the actual board and flash using its documented partition layout. Expected console output is `ESP_VISION_LIBS_IMAGE_PROCESSING PASS operation=0 cleanup=0`. An unavailable image backend or incorrect output prints FAIL. This small example demonstrates ownership and API use, not a performance benchmark.
+
+For larger P4 workloads, append `-D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.p4-vector"` when configuring a fresh build. Use a task pinned to a core, 16-byte-aligned rows and a separate aligned output for conversions. The optional profile enables experimental PIE kernels including half-scale GRAY8 AREA and exhaustive template dot products. The eight-pixel example itself remains a functional check. Select PPA and JPEG separately according to the application buffer and ownership requirements.
+
+For ESP32-S3, use a fresh configuration with `-D IDF_TARGET=esp32s3 -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.s3-vector"`. The optional profile enables CP3 for eligible bitwise, pixel, median and morphology operations. Inversion stays on C. On dual-core builds pin the calling task to either core. Align row starts and strides to 16 bytes, including after cropping, and supply a separate aligned destination for color conversion. A tightly packed odd-width grayscale bitmap threshold can use CP3 on only a fraction of the rows. Measure the application workload before changing the layout.

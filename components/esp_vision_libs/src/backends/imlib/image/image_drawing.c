@@ -1,7 +1,11 @@
 /* SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
  * SPDX-License-Identifier: Apache-2.0 */
+#include "evl_fill.h"
 #include "image_backend.h"
 #include "evl_image_internal.h"
+#if defined(ESP_VISION_LIBS_RISCV_PIE_DRAW_FILL)
+#include "sdkconfig.h"
+#endif
 
 #if defined(ESP_VISION_LIBS_RISCV_PIE_DRAW_FILL)
 void evl_pie_fill_bytes(uint8_t *out, size_t bytes, uint32_t word);
@@ -283,30 +287,55 @@ static void apply_shape_mask(image_t *image, image_t *mask, esp_vision_libs_pixe
     }
 }
 
-static void fill_rectangle(esp_vision_libs_image_buffer_t *image, const esp_vision_libs_rect_t *rect,
-                           uint32_t color)
+static void EVL_FILL_HOT fill_rectangle(esp_vision_libs_image_buffer_t *image, const esp_vision_libs_rect_t *rect,
+                                        uint32_t color)
 {
     const int64_t right = (int64_t)rect->x + rect->width - 1;
     const int64_t bottom = (int64_t)rect->y + rect->height - 1;
     const int left = IM_MAX(rect->x, 0), top = IM_MAX(rect->y, 0);
-    const int x2 = IM_MIN(right, (int)image->width - 1), y2 = IM_MIN(bottom, (int)image->height - 1);
+    int x2 = IM_MIN(right, (int)image->width - 1);
+    int y2 = IM_MIN(bottom, (int)image->height - 1);
     if (x2 >= left) {
 #if defined(ESP_VISION_LIBS_RISCV_PIE_DRAW_FILL)
         const unsigned pixel_bytes = image->format == ESP_VISION_LIBS_RGB565_LE ? 2 : 1;
-        const unsigned bytes = (x2 + 1 - left) * pixel_bytes;
+        unsigned bytes = (x2 + 1 - left) * pixel_bytes;
         const uint32_t word = pixel_bytes == 2 ? (uint16_t)color * UINT32_C(0x00010001) :
                               (uint8_t)color * UINT32_C(0x01010101);
         const bool pie = y2 >= top && image->format != ESP_VISION_LIBS_GRAY1 &&
                          bytes >= 64 && evl_pie_task_allowed();
+#if CONFIG_IDF_TARGET_ESP32P4
+        /* A tight full-width write has no row gaps. Peel once, or issue
+         * one scalar fill for short rows. Decide PIE eligibility above
+         * using the original row width, never the flattened size. */
+        const uintptr_t base = (uintptr_t)image->data;
+        if (y2 >= top && image->format != ESP_VISION_LIBS_GRAY1 && !left &&
+                bytes == image->stride_bytes && (base & 15U) &&
+                !(base & (pixel_bytes - 1U)) && (unsigned)(y2 - top + 1) <= INT32_MAX / bytes) {
+            bytes *= (unsigned)(y2 - top + 1);
+            x2 = (int)(bytes / pixel_bytes) - 1;
+            y2 = top;
+        }
+#endif
 #endif
         for (int y = top; y <= y2; ++y) {
             uint8_t *row = (uint8_t *)image->data + (size_t)y * image->stride_bytes;
 #if defined(ESP_VISION_LIBS_RISCV_PIE_DRAW_FILL)
             const size_t left_bytes = (size_t)left * pixel_bytes;
-            if (pie && !(((uintptr_t)row + left_bytes) & 15U)) {
-                const unsigned vector_bytes = bytes & ~15U;
-                evl_pie_fill_bytes(row + left_bytes, vector_bytes, word);
-                const unsigned after = left + vector_bytes / pixel_bytes;
+            unsigned prefix = 0;
+#if CONFIG_IDF_TARGET_ESP32P4
+            /* Peel whole pixels up to the first vector inside this span.
+             * Recompute per row because a stride may change the alignment. */
+            if (pie && !((uintptr_t)row & (pixel_bytes - 1U))) {
+                prefix = (16U - (((uintptr_t)row + left_bytes) & 15U)) & 15U;
+            }
+#endif
+            if (pie && !(((uintptr_t)row + left_bytes + prefix) & 15U)) {
+                const unsigned vector_bytes = (bytes - prefix) & ~15U;
+                if (prefix) {
+                    fill_row(row, image->format, left, left + prefix / pixel_bytes, color);
+                }
+                evl_pie_fill_bytes(row + left_bytes + prefix, vector_bytes, word);
+                const unsigned after = left + (prefix + vector_bytes) / pixel_bytes;
                 if (after <= (unsigned)x2) {
                     fill_row(row, image->format, after, x2 + 1, color);
                 }
@@ -316,6 +345,20 @@ static void fill_rectangle(esp_vision_libs_image_buffer_t *image, const esp_visi
             fill_row(row, image->format, left, x2 + 1, color);
         }
     }
+}
+
+esp_vision_libs_status_t EVL_FILL_HOT evl_image_backend_fill_locked(esp_vision_libs_image_buffer_t *image,
+                                                                    const esp_vision_libs_rect_t *rect, uint32_t pixel)
+{
+    /* Keep the usual context -> imlib lock order and busy result. The
+     * bounded stores below cannot allocate or unwind through imlib. */
+    if (!evl_imlib_try_lock()) {
+        return ESP_VISION_LIBS_BUSY;
+    }
+    const esp_vision_libs_rect_t full = {0, 0, image->width, image->height};
+    fill_rectangle(image, rect ? rect : &full, pixel);
+    evl_imlib_unlock();
+    return ESP_VISION_LIBS_OK;
 }
 
 static void rectangle(image_t *image, const esp_vision_libs_rect_t *r, int color, uint32_t thickness, bool fill)
@@ -461,6 +504,13 @@ static esp_vision_libs_status_t draw_execute(evl_imlib_scope_t *scope, void *arg
                         !evl_context_overlaps(evl_imlib_context(scope), r->image->data, r->image->capacity_bytes);
     if (r->op == DRAW_DRAW_CLEAR && direct) {
         const esp_vision_libs_image_view_t *mask = ((const esp_vision_libs_mask_config_t *)r->config)->mask;
+#if defined(ESP_VISION_LIBS_RISCV_PIE_DRAW_FILL) && defined(CONFIG_IDF_TARGET_ESP32P4)
+        if (!mask && r->image->format != ESP_VISION_LIBS_GRAY1) {
+            const esp_vision_libs_rect_t all = {0, 0, r->image->width, r->image->height};
+            fill_rectangle(r->image, &all, evl_image_color(r->image->format, r->color));
+            return ESP_VISION_LIBS_OK;
+        }
+#endif
         clear_pixels(r->image, mask, evl_image_color(r->image->format, r->color));
         return ESP_VISION_LIBS_OK;
     }

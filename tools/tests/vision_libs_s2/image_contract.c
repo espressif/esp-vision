@@ -1,6 +1,9 @@
 /* SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
  * SPDX-License-Identifier: Apache-2.0 */
 #include "image_contract.h"
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 #include "image_fixture_memory.h"
 #include "esp_vision_libs/image/transform.h"
 #include "esp_vision_libs/image/filter.h"
@@ -102,11 +105,14 @@ static int colors_and_phases(esp_vision_libs_context_t context)
     OK(esp_vision_libs_color_convert(&gray, ESP_VISION_LIBS_COLOR_RGB, &converted));
     CHECK(converted.channels[0] == 123 && converted.channels[1] == 121 && converted.channels[2] == 123);
 
-    /* Canonical imlib's U/V channel convention is intentionally retained. The
-     * final odd pixel takes its own first chroma and the preceding pair's other
+    /* The final odd pixel takes its own first chroma and the preceding pair's other
      * chroma. Explicit expected colors also catch swapped phase mappings. */
     const uint8_t yuv[] = {100, 160, 110, 96, 120, 200};
+#ifdef CONFIG_ESP_VISION_LIBS_LEGACY_YUV422_CHROMA
     const esp_vision_libs_color_t expected[] = {{148, 89, 41}, {156, 97, 49}, {222, 81, 57}};
+#else
+    const esp_vision_libs_color_t expected[] = {{49, 113, 156}, {66, 121, 165}, {74, 117, 247}};
+#endif
     esp_vision_libs_image_view_t view = {yuv, 6, 3, 1, 6, ESP_VISION_LIBS_YUYV422};
     for (int x = 0; x < 3; ++x) {
         esp_vision_libs_pixel_t pixel = {0};

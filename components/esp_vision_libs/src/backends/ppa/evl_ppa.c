@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
  * SPDX-License-Identifier: Apache-2.0 */
+#include "evl_fill.h"
 #include "evl_ppa.h"
 #include "evl_resource.h"
 
@@ -21,10 +22,37 @@ enum {
     PPA_ACTIVE = 1U << 0,
     CAMERA_RESERVED = 1U << 1,
     CAMERA_UNCERTAIN = 1U << 2,
-    /* Start with QVGA-class work. Tune per target using same-buffer timings. */
     MIN_PPA_BYTES = 64 * 1024,
+    P4_FILL_MIN = 384 * 1024,
+    P4_GRAY_PAIR_MIN = 320 * 1024,
+    P4_BLEND_MIN = 384 * 1024,
+    P4_OPAQUE_COPY_MIN = 256 * 1024,
+    /* P4X-EYE firmware with 250 MHz PSRAM still benefits from QVGA
+     * SRM row copies. The 200 MHz native profile favors PIE there. */
+#if CONFIG_SPIRAM_SPEED == 250
+    P4_ROW_COPY_MIN = 128 * 1024,
+#else
+    P4_ROW_COPY_MIN = 256 * 1024,
+#endif
     MAX_PICTURE_DIMENSION = (1U << 14) - 1,
 };
+
+/* Blocking DMA must also hand the destination back to the CPU. On P4X-EYE
+ * small fills and straight row copies lose to cache-resident CPU stores.
+ * Mirroring across columns and transposition still benefit at QVGA. */
+static bool ppa_p4_policy(void)
+{
+#if CONFIG_IDF_TARGET_ESP32P4
+    return true;
+#else
+    return false;
+#endif
+}
+
+static bool ppa_large_enough(size_t bytes, size_t p4_min)
+{
+    return bytes >= (ppa_p4_policy() ? p4_min : MIN_PPA_BYTES);
+}
 
 static atomic_uint s_users;
 /* Only the active operation keeps a driver client. Both active transactions
@@ -155,7 +183,7 @@ static bool fill_config(const esp_vision_libs_image_buffer_t *image,
     if (image->format != ESP_VISION_LIBS_GRAY8 && image->format != ESP_VISION_LIBS_RGB565_LE) {
         return false;
     }
-    const bool rgb565 = image->format == ESP_VISION_LIBS_RGB565_LE;
+    bool rgb565 = image->format == ESP_VISION_LIBS_RGB565_LE;
     const size_t pixel_bytes = rgb565 ? 2 : 1;
     if (!dma_picture(image->data, image->capacity_bytes, image->width, image->height,
                      image->stride_bytes, pixel_bytes)) {
@@ -169,10 +197,23 @@ static bool fill_config(const esp_vision_libs_image_buffer_t *image,
     const int64_t x_end = right < image->width ? right : image->width;
     const int64_t y_end = bottom < image->height ? bottom : image->height;
     if (x_end <= left || y_end <= top ||
-            (size_t)(x_end - left) * (size_t)(y_end - top) * pixel_bytes < MIN_PPA_BYTES) {
+            !ppa_large_enough((size_t)(x_end - left) * (size_t)(y_end - top) * pixel_bytes,
+                              rgb565 ? P4_FILL_MIN : P4_GRAY_PAIR_MIN)) {
         return false;
     }
 
+    /* A uniform pair of gray bytes is exactly one RGB565 word. Halving
+     * the PPA pixel count keeps the byte stride and cache window unchanged.
+     * Never widen a clipped edge to cover a neighboring pixel. */
+    const bool pairs = ppa_p4_policy() && !rgb565;
+    if (pairs) {
+        if ((image->width | left | x_end) & 1) {
+            return false;
+        }
+        pixel = (uint8_t)pixel * UINT32_C(0x0101);
+        rgb565 = true;
+    }
+    const unsigned divisor = pairs ? 2 : 1;
     const size_t picture_bytes = image->stride_bytes * image->height;
     if (!aligned_output(image, alignment)) {
         return false;
@@ -182,13 +223,13 @@ static bool fill_config(const esp_vision_libs_image_buffer_t *image,
         .out = {
             .buffer = image->data,
             .buffer_size = picture_bytes,
-            .pic_w = image->width,
+            .pic_w = image->width / divisor,
             .pic_h = image->height,
-            .block_offset_x = left,
+            .block_offset_x = left / divisor,
             .block_offset_y = top,
             .fill_cm = rgb565 ? PPA_FILL_COLOR_MODE_RGB565 : PPA_FILL_COLOR_MODE_GRAY8,
         },
-        .fill_block_w = x_end - left,
+        .fill_block_w = (x_end - left) / divisor,
         .fill_block_h = y_end - top,
         .mode = PPA_TRANS_MODE_BLOCKING,
     };
@@ -208,10 +249,15 @@ static bool fill_config(const esp_vision_libs_image_buffer_t *image,
     return true;
 }
 
-esp_vision_libs_status_t evl_ppa_try_fill(esp_vision_libs_context_t context,
-                                          esp_vision_libs_image_buffer_t *image,
-                                          const esp_vision_libs_rect_t *rect, uint32_t pixel)
+esp_vision_libs_status_t EVL_FILL_HOT evl_ppa_try_fill(esp_vision_libs_context_t context,
+                                                       esp_vision_libs_image_buffer_t *image,
+                                                       const esp_vision_libs_rect_t *rect, uint32_t pixel)
 {
+    /* The clipped write cannot exceed the entire destination. */
+    const size_t minimum = image->format == ESP_VISION_LIBS_RGB565_LE ? P4_FILL_MIN : P4_GRAY_PAIR_MIN;
+    if (ppa_p4_policy() && image->capacity_bytes < minimum) {
+        return ESP_VISION_LIBS_UNSUPPORTED;
+    }
     ppa_fill_oper_config_t config;
     size_t alignment;
     if (!ppa_available() || !fill_config(image, rect, pixel, &config, &alignment)) {
@@ -244,7 +290,8 @@ esp_vision_libs_status_t evl_ppa_try_srm(
     const uint32_t height = roi ? (uint32_t)roi->height : source->height;
     const uint32_t x = roi ? (uint32_t)roi->x : 0, y = roi ? (uint32_t)roi->y : 0;
     size_t alignment;
-    if ((size_t)width * height * pixel_bytes < MIN_PPA_BYTES ||
+    const bool row_copy = !orientation || (!orientation->mirror_x && !orientation->transpose);
+    if (!ppa_large_enough((size_t)width * height * pixel_bytes, row_copy ? P4_ROW_COPY_MIN : MIN_PPA_BYTES) ||
             !dma_picture(source->data, source->size_bytes, source->width, source->height,
                          source->stride_bytes, pixel_bytes) ||
             !dma_picture(destination->data, destination->capacity_bytes, destination->width,
@@ -303,11 +350,25 @@ esp_vision_libs_status_t evl_ppa_try_blend(
     esp_vision_libs_image_buffer_t *destination, uint32_t source_x, uint32_t source_y,
     uint32_t destination_x, uint32_t destination_y, uint32_t width, uint32_t height)
 {
+#if CONFIG_ESP_VISION_LIBS_PPA_SRM
+    /* Full opaque copies do not need a background read. Never use SRM for
+     * partial output: its pre-DMA invalidation covers complete rows. */
+    if (ppa_p4_policy() && !destination_x && !destination_y &&
+            destination->width == width && destination->height == height &&
+            source->format == ESP_VISION_LIBS_RGB565_LE && !efuse_hal_flash_encryption_enabled()) {
+        /* At QVGA the contiguous PIE copy also beats SRM on 250 MHz PSRAM. */
+        if ((size_t)width * height * 2 < P4_OPAQUE_COPY_MIN) {
+            return ESP_VISION_LIBS_UNSUPPORTED;
+        }
+        const esp_vision_libs_rect_t roi = {source_x, source_y, width, height};
+        return evl_ppa_try_srm(context, source, &roi, NULL, destination);
+    }
+#endif
     const size_t pixel_bytes = 2;
     size_t alignment;
     if (!ppa_available() || source->format != ESP_VISION_LIBS_RGB565_LE ||
             destination->format != ESP_VISION_LIBS_RGB565_LE ||
-            (size_t)width * height * pixel_bytes < MIN_PPA_BYTES ||
+            !ppa_large_enough((size_t)width * height * pixel_bytes, P4_BLEND_MIN) ||
             !dma_picture(source->data, source->size_bytes, source->width, source->height,
                          source->stride_bytes, pixel_bytes) ||
             !dma_picture(destination->data, destination->capacity_bytes, destination->width,

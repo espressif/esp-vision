@@ -535,10 +535,14 @@ class Image:
         copy: bool = False,
         out: Image | None = None,
     ) -> Image: ...
-    #: Compress the image to JPEG in place (alias of to_jpeg).
+    #: Encode as JPEG in place by default (alias of to_jpeg).
     #: quality: JPEG quality from 1 to 100.
     #: subsampling: one of the JPEG_SUBSAMPLING_* constants.
-    def compress(self, *, quality: int = 90, subsampling: int = ..., roi: RectLike | None = None) -> Image: ...
+    #: out: Write a full GRAYSCALE or RGB565 frame to a separate writable byte buffer and return the JPEG length.
+    @overload
+    def compress(self, *, quality: int = 90, subsampling: int = ..., copy: bool = False, roi: RectLike | None = None, out: None = None) -> Image: ...
+    @overload
+    def compress(self, *, quality: int = 90, subsampling: int = ..., copy: bool = False, out: bytearray | memoryview) -> int: ...
     #: Convert to a 1-bpp bitmap.
     def to_bitmap(self, *, copy: bool = False, roi: RectLike | None = None) -> Image: ...
     #: Convert to grayscale.
@@ -567,7 +571,11 @@ class Image:
     #: Encode to JPEG.
     #: quality: JPEG quality from 1 to 100.
     #: subsampling: one of the JPEG_SUBSAMPLING_* constants.
-    def to_jpeg(self, *, quality: int = 90, subsampling: int = ..., copy: bool = False) -> Image: ...
+    #: out: Write a full GRAYSCALE or RGB565 frame to a separate writable byte buffer and return the JPEG length.
+    @overload
+    def to_jpeg(self, *, quality: int = 90, subsampling: int = ..., copy: bool = False, roi: RectLike | None = None, out: None = None) -> Image: ...
+    @overload
+    def to_jpeg(self, *, quality: int = 90, subsampling: int = ..., copy: bool = False, out: bytearray | memoryview) -> int: ...
     #: Encode to PNG (not enabled in current firmware).
     def to_png(self, *, copy: bool = False) -> Image: ...
 

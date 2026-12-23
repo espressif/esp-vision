@@ -26,6 +26,9 @@
  * DCT implementation is based on Arai, Agui, and Nakajima's algorithm for scaled DCT.
  */
 #include "imlib.h"
+#ifdef ESP_VISION_IMLIB_NATIVE
+#include "evl_yuv422.h"
+#endif
 #include "file_utils.h"
 #include <limits.h>
 #ifdef ESP_PLATFORM
@@ -236,7 +239,11 @@ static void jpeg_get_mcu_rows(image_t *src, size_t stride, int x_offset, int y_o
                 memset(CR, 0, JPEG_444_GS_MCU_SIZE);
             }
 
+            #ifdef ESP_VISION_IMLIB_NATIVE
+            int shift = EVL_YUV422_CB_FIRST(src->pixfmt == PIXFORMAT_YUV422) ? 8 : 24;
+            #else
             int shift = (src->pixfmt == PIXFORMAT_YUV422) ? 24 : 8;
+            #endif
 
             for (int y = y_offset, yy = y + dy, index = 0; y < yy; y++) {
                 const uint16_t *rp = IMAGE_COMPUTE_YUV_PIXEL_ROW_PTR(src, y) + x_offset;
