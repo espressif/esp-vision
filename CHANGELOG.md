@@ -126,6 +126,10 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Prevent large EV-MUX previews from being replaced repeatedly during CRC calculation. Use ROM CRC32 and resume USB output on transfer completion. EV-MUX previews omit payload CRC32 by default on all transports, including TCP observers. Set `ESP_VISION_PREVIEW_CRC32_ENABLE` to `1` in `boards/<BOARD>/boardconfig.h` to restore checksums for all previews on that board.
 
+- Adapt ESP32_S3_DEVKITC_UVC camera pixel formats and JPEG decoding to Vision Libs and release the decoder workspace on deinitialization.
+
+- Keep the S3 USB device configuration out of the P4 and S31 auto-download host builds.
+
 - Report unmounted USB MSC slots as not ready for load and eject while preserving writer state. Report disk capacity only for ready media, preserve active board-side storage leases during host requests, and scope EV-MUX session invalidation to leases.
 
 - Fill the ESP32-P4 high-speed UVC transmit FIFO during endpoint scheduling when a complete packet fits, avoiding a second interrupt before the next microframe.

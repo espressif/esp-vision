@@ -16,7 +16,9 @@
 #else
 #include "soc/rtc_cntl_reg.h"
 #endif
+#if CONFIG_IDF_TARGET_ESP32S3
 #include "py/mpconfig.h"
+#endif
 #include "soc/soc.h"
 #include "usb.h"
 
