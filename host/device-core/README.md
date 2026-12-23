@@ -120,7 +120,9 @@ UART connections start at 115200 bps. With compatible firmware and a transport e
 
 The browser subpath exports a passive `serialTransport({ port, signals?, allowReopenRetune?, bufferSize? })` adapter. Request and authorize the selected `SerialPort` in the UI click handler, then pass it to this adapter. Core manages opening, internal retuning and closing; internal reopen preserves subscriptions and permission. The default stream buffer is 256 KiB. An unexpected board reset still requires protocol recovery; reopening a port alone does not establish a session.
 
-Default modem-control lines follow `port.getInfo().usbVendorId`: Espressif native USB (`0x303a`) keeps `{ dataTerminalReady: true, requestToSend: false }`; external USB-UART bridges keep both lines deasserted so the classic auto-download circuit cannot enter ROM download. Those same external bridges omit `setBaudRate` by default, because Web Serial can only retune by `close()` then `open()`, and Windows/macOS drivers pulse RTS/DTR during that reopen. Native USB still exposes retune (no UART baud there). Node serial still retunes in place. Pass `allowReopenRetune: true` only when the wiring cannot reset the board.
+For a USB vendor ID other than Espressif's `0x303a`, the adapter releases RTS first and DTR second in separate calls on every open. If both lines start asserted, this order avoids pulling EN low on the ESP32-S3-DevKitC-1 auto-download circuit. The driver may change the lines before `open()` returns. Even if a cancelled open finishes late, the adapter still releases RTS and then DTR before closing. A port without a USB vendor ID follows the bridge policy when the connection role is `uart`. Espressif native USB and other unidentified ports retain `{ dataTerminalReady: true, requestToSend: false }`. Explicit `signals` are passed through in a single call.
+
+UART speed negotiation is enabled by default. Set `allowReopenRetune: false` on a bridge that resets the board when reopened. On an external bridge, the first `BufferOverrunError` before any write can be recovered if Web Serial supplies a new readable stream. Core discards any incomplete startup frame and emits `serial.startup_overrun_recovered`. The port and writer stay open. A repeated overrun, a read error after writing, or an unavailable replacement stream fails with `SERIAL_READ` and the original error in `cause`.
 
 ### Immutable release snapshots and a single firmware BIN
 
@@ -174,6 +176,10 @@ Core owns downloads, chip/revision/security and partition/capacity checks, write
 ### Official Node adapters
 
 The public Node entry also exports `inventory`, `listSerial`, `filterSerialPorts`, `serialEntry` and `transportFor`. Enumeration is passive unless `inventory({ probe: true })` is explicitly requested; cancellation is supported. Core 0.8 removes `defaultPython`, `nodeAdapterAssets` and the Python helper assets. Node bundlers must preserve the native npm dependencies and their prebuilt binaries; the standalone CLI build demonstrates this packaging.
+
+For a Node runtime UART connection, specify `role: 'uart'` at connection time or use a UART inventory entry. With a path alone, the adapter checks the selected port’s USB vendor ID by passive enumeration. If the descriptor is unavailable, supply the role explicitly. The adapter keeps both lines released on external bridges and changes speed in place. Native USB keeps its existing line settings. The driver may change control lines before the adapter obtains the port.
+
+On either backend, a failed default bridge release stops the connection with `SERIAL_SIGNALS` and preserves the original error in `cause`. Core does not reopen at another speed after this error.
 
 The Node-only `@esp-vision/device-core/node` subpath exports `tcpTransport({ host, port })` and `serialTransport({ serial })`. Constructors are passive; Core opens/closes the link during `connect()`/`disconnect()`. Serial uses `@serialport/bindings-cpp@13.0.0`, with a Koffi 2.16.3 Linux USJ modem-control fallback, and role `usj`, `usb` or `uart`. The root/browser entry points do not load Node native dependencies.
 

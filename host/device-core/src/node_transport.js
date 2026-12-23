@@ -64,11 +64,11 @@ export function serialTransport(options, dependencies = {}) {
       signal?.throwIfAborted()
       opening = true
       const active = ++generation
-      const current = port = new NodeSerialPort({ path: options.serial }, { ...dependencies, signals: { dtr: true, rts: false } })
+      const current = port = new NodeSerialPort({ path: options.serial }, dependencies)
       const abort = () => { ++generation; connected = false; void current.close().catch(() => {}) }
       signal?.addEventListener('abort', abort, { once: true })
       try {
-        await boundedSerial(() => current.open(), { signal, timeout: 10000 })
+        await boundedSerial(() => current.open({ runtime: true }), { signal, timeout: 10000 })
         signal?.throwIfAborted()
         if (active !== generation) throw fail('SERIAL_CLOSED', 'Serial connection cancelled')
         connected = true; baudRate = 115200; lastError = null
@@ -113,6 +113,8 @@ export function serialTransport(options, dependencies = {}) {
       if (!Number.isSafeInteger(speed) || speed <= 0) return Promise.reject(new RangeError('baudRate must be a positive integer'))
       return ordered(async (current, active) => {
         assertConnected()
+        signal?.throwIfAborted()
+        if (speed === baudRate) return
         try {
           await boundedSerial(() => current.setBaudRate(speed), { signal, timeout: 2000 })
           if (active === generation) baudRate = speed

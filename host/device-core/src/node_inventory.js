@@ -57,7 +57,7 @@ export function serialEntry(port) {
 }
 export function transportFor(entry, options = {}) {
   return entry.interface === 'tcp' ? tcpTransport({ host: entry.host, port: entry.port })
-    : serialTransport({ serial: entry.address, role: entry.interface })
+    : serialTransport({ serial: entry.address })
 }
 export async function inventory(options = {}, dependencies = {}) {
   const { signal, timeout = 3000, probe = false, interfaces = ['all'] } = options

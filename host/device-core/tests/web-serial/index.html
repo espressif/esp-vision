@@ -1,0 +1,37 @@
+<!doctype html>
+<!-- SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP-VISION · UART continuity check</title>
+<style>
+  body { background: #f4f7fb; color: #132845; font: 16px/1.6 system-ui, sans-serif; max-width: 1040px; margin: 6vh auto; padding: 16px }
+  h1 { margin: 6px 0 15px; font-size: 31px }
+  small { font-weight: 650; color: #176458; letter-spacing: .05em }
+  button { background: #056856; color: white; border: none; padding: 12px 19px; font: inherit; border-radius: 8px; margin: 5px 7px 5px 0; cursor: pointer }
+  button:disabled { color: #566789; background: #e1e7f0; cursor: default }
+  #cancel:enabled { background: #a6412e }
+  #status { padding: 13px 18px; background: #e2f4ec; border-radius: 8px }
+  section { overflow: auto }
+  table { width: 100%; text-align: left; border-collapse: collapse; background: white; font-variant-numeric: tabular-nums }
+  td, th { padding: 10px; border-bottom: 1px solid #d9e1ec; white-space: nowrap; font-size: 14px }
+  footer { font-size: 14px; color: #455d77; margin-top: 16px }
+</style>
+<small>ESP-VISION · DEVICE CORE · <span id="build"></span></small>
+<h1>UART continuity across Web Serial opens</h1>
+<p>Use a CP210x development board with 2 Mbps support. Opening the port can reset the board. Close other serial tools, keep the board powered, and leave this tab in the foreground.</p>
+<p>After 15 seconds idle, the test runs two baseline connections, one automatic retune and a final baseline check, with 10 seconds between connections. It skips the Python probe and stops on suspected resets or a failed retune.</p>
+<button id="start" disabled>Select CP210x and start</button>
+<button id="cancel" disabled>Stop</button>
+<button id="save" disabled>Export JSON</button>
+<p id="status" role="status">Open the built HTML file in desktop Chrome.</p>
+<section>
+  <table>
+    <thead><tr><th>Run</th><th>Mode</th><th>Opens</th><th>Hello (ms)</th><th>VM epoch</th><th>Commit (ms)</th><th>Release (ms)</th><th>Result</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</section>
+<footer>Times in the table are device uptime. JSON includes host timestamps and control-line events. A discontinuity warrants investigation and does not prove a hardware reset.</footer>
+<!-- bundle -->
+</html>

@@ -1294,7 +1294,7 @@ Core 0.8 移除 ``defaultPython``、``nodeAdapterAssets`` 与 Python 辅助文�
     返回被动构造的 Node TCP 字节适配器。由 Core 在 ``device.connect({ role: 'tcp' })`` 时打开。
 
 ``serialTransport({ serial })``
-    返回 npm 原生串口字节适配器。显式指定端口及 ``usj``、``usb`` 或 ``uart`` 角色，由 Core 打开、关闭并管理设备会话。
+    返回 npm 原生串口字节适配器。Core 直接打开指定路径并管理设备会话。UART、USB-OTG 和 USB-Serial-JTAG 运行态连接默认均释放 RTS 和 DTR。按路径打开时无需枚举串口或查询 USB 厂商 ID。调速使用已打开的句柄，目标速率与当前相同时跳过设置。
 
 
 ``openNodeRom({ port, signal?, logger?, baudRate?, onStatus? })``

@@ -694,6 +694,13 @@ export class DeviceSession {
     this.startupDrainWait?.check()
   }
 
+  startupReadGap() {
+    // Bytes on opposite sides of a receive overrun cannot form a valid frame.
+    this.parser.reset()
+    this.startupDrainWait?.check()
+    this._diagnostic('serial.startup_overrun_recovered')
+  }
+
   feedText(text) {
     this.parser.feedText(text)
   }
@@ -970,6 +977,8 @@ export class DeviceSession {
       } catch (error) {
         if (signal?.aborted) throw abortError(signal)
         this._diagnostic('uart.baud.failed', { baudRate, code: error.code ?? 'SERIAL_ERROR' })
+        // A failed control-line release is unsafe to repeat at any speed.
+        if (error.code === 'SERIAL_SIGNALS') throw error
         // A reopen can reset a board, or a damaged ACK can hide a successful
         // device-side switch. Release if possible, then wait for the firmware's
         // independent rollback before reacquiring at the baseline.

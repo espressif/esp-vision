@@ -34,7 +34,7 @@ Node 主机基线是 Node.js 22。浏览器需要打包器或 import map 解析�
 
 每个设备连接创建一个 ``createDevice({ transport })`` 对象；根入口只导出这个工厂函数。Core 负责解析、关联请求、会话、保活、REPL 协调和操作生命周期。应用负责设备选择、展示与业务策略；传输适配器负责打开连接及可靠收发原始字节，不获取 EV-MUX 所有权、不重编码协议。
 
-传输契约只有两个必需方法：``writeBytes(Uint8Array): Promise`` 在全部字节被宿主连接接受后完成，失败时 reject；``subscribe({ data, error, close })`` 转发原始字节、错误与断线，且必须同步返回取消订阅函数。可选 ``connect({ signal })`` / ``disconnect()`` 打开、关闭物理连接。Core 先订阅再连接、握手；已打开的连接可以省略 ``connect``。短写或 WOULD_BLOCK 不能当成完整发送，旧连接退订后不能继续输入数据。
+传输契约只有两个必需方法：``writeBytes(Uint8Array): Promise`` 在全部字节被宿主连接接受后完成，失败时 reject；``subscribe({ data, error, close })`` 转发原始字节、错误与断线，且必须同步返回取消订阅函数。可选 ``connect({ role, signal })`` / ``disconnect()`` 打开、关闭物理连接。Core 先订阅再连接、握手；已打开的连接可以省略 ``connect``。短写或 WOULD_BLOCK 不能当成完整发送，旧连接退订后不能继续输入数据。
 
 独立 Node TCP 示例
 ------------------
@@ -88,47 +88,25 @@ Node 主机基线是 Node.js 22。浏览器需要打包器或 import map 解析�
 浏览器 Web Serial 示例
 ----------------------
 
-从用户点击事件调用 ``connectSerial()``；``requestPort`` 需要安全上下文及用户选择。以下示例将 USB CDC 作为 ``role: 'usb'``，USJ 对应 ``'usj'``。先释放 reader/writer 锁，再关闭串口。
+在安全上下文的点击事件中调用 ``connectSerial()``。外置 USB-UART 桥使用 ``role: 'uart'``，USB CDC 使用 ``'usb'``，USB Serial/JTAG 使用 ``'usj'``。
+
+Node 和 Web Serial 在 UART、USB-OTG 和 USB-Serial-JTAG 运行态连接中默认均释放 RTS 和 DTR，无需判断 USB 厂商 ID 或接口角色。Web Serial 先释放 RTS，再释放 DTR，避免合并调用短暂触发复位组合。显式要求同时释放两根线或取消连接后串口才完成打开时，也按此顺序操作。其他显式 ``signals`` 配置按调用方指定的值设置。Web Serial 无法在 ``open()`` 返回前控制初始电平。
+
+只有固件确认当前会话由 UART 持有且支持波特率协商时，Core 才会尝试升速。如果重新打开串口会导致板子复位，可在浏览器适配器中设置 ``allowReopenRetune: false``。首次写入或调速前若发生 ``BufferOverrunError``，浏览器适配器可从替换后的可读流获取新 reader，最多恢复一次。串口保持打开，Core 丢弃未接收完整的启动帧。
+
+若端口没有 ``setSignals`` 方法，或首次释放 RTS 时返回 ``NotSupportedError``，Web Serial 跳过控制线设置。支持控制线的端口若释放失败，Web Serial 和 Node 会关闭端口并返回 ``SERIAL_SIGNALS``，在 ``cause`` 中保留原始错误，不再尝试其他速率。
 
 .. code-block:: javascript
 
    import { createDevice } from '@esp-vision/device-core'
+   import { serialTransport } from '@esp-vision/device-core/browser'
 
    async function connectSerial() {
      const port = await navigator.serial.requestPort()
-     await port.open({ baudRate: 115200 })
-     const reader = port.readable.getReader()
-     const writer = port.writable.getWriter()
-     let listeners = null
-     let reading = null
-     const transport = {
-       subscribe(next) {
-         listeners = next
-         reading = (async () => {
-           try {
-             for (;;) {
-               const { value, done } = await reader.read()
-               if (done) break
-               listeners?.data(value)
-             }
-             listeners?.close()
-           } catch (error) { listeners?.error(error) }
-           finally { reader.releaseLock() }
-         })()
-         return () => { listeners = null }
-       },
-       writeBytes: bytes => writer.write(bytes),
-       async disconnect() {
-         await reader.cancel().catch(() => {})
-         await reading
-         writer.releaseLock()
-         await port.close()
-       },
-     }
-     const device = createDevice({ transport })
+     const device = createDevice({ transport: serialTransport({ port }) })
      const unsubscribe = device.on('python.output', text => console.log(text))
      try {
-       await device.connect({ role: 'usb' })
+       await device.connect({ role: 'uart' })
        await device.python.execute({ source: 'print(123)', completion: 'wait' })
      } finally {
        try { await device.disconnect() }

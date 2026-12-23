@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { readFile, realpath } from 'node:fs/promises'
 import { basename, dirname } from 'node:path'
+import { signalFailure } from './serial_policy.js'
 import { setSerialSignals } from './node_signals.js'
 
 export const serialError = (code, message, cause) => Object.assign(new Error(message, { cause }), { code })
@@ -72,16 +73,23 @@ export class NodeSerialPort {
     this.readable = null; this.writable = null; this.handle = null; this.opening = false; this.generation = 0
   }
   getInfo() { return { usbVendorId: this.info.vendorId ?? undefined, usbProductId: this.info.productId ?? undefined } }
-  async open({ baudRate = 115200 } = {}) {
+  async open({ baudRate = 115200, runtime = false } = {}) {
     if (this.handle || this.opening) throw serialError('SERIAL_BUSY', 'Serial port is already open')
     this.opening = true
     const generation = ++this.generation
     try {
       const binding = await this.getBinding()
+      if (generation !== this.generation) throw serialError('SERIAL_CLOSED', 'Serial open cancelled')
+      // With bindings-cpp on Windows these options disable DTR and RTS in
+      // the initial DCB. Keep both released through retunes and close.
       const handle = await binding.open({ path: this.info.path, baudRate, lock: true, hupcl: false, rtscts: false })
-      if (generation !== this.generation) { await handle.close(); throw serialError('SERIAL_CLOSED', 'Serial open cancelled') }
-      this.handle = handle
-      await setSerialSignals(handle, this.signals)
+      // Do not let cancellation close the descriptor underneath the release.
+      // A late runtime open still needs cleanup, but must never start a reader.
+      try {
+        if (runtime || generation === this.generation) await setSerialSignals(handle, this.signals)
+      } catch (cause) {
+        throw runtime ? signalFailure('RTS/DTR', cause) : cause
+      } finally { this.handle = handle }
       if (generation !== this.generation) throw serialError('SERIAL_CLOSED', 'Serial open cancelled')
       this.readable = new ReadableStream({
         pull: async controller => {

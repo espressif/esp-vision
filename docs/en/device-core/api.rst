@@ -65,8 +65,8 @@ Creation and byte transport
      - Required; accepts Uint8Array, returns a Promise after all bytes are accepted by the host connection. Reject short/failed writes.
    * - ``subscribe({ data, error, close })``
      - Required; synchronously returns an unsubscribe function. data receives original Uint8Array chunks.
-   * - ``connect({ signal })``
-     - Optional; opens the connection after Core subscribes.
+   * - ``connect({ role, signal })``
+     - Optional. Opens the connection after Core subscribes. The role hints at the interface before the handshake. Firmware determines the actual session owner.
    * - ``disconnect()``
      - Optional; closes the physical connection and releases reader/writer resources.
 

@@ -18,8 +18,13 @@ Device Core uses independent npm versions. Unreleased entries describe the next 
 
 ### Fixed
 
-- Keep Espressif native USB (`usbVendorId` `0x303a`) at `{ dataTerminalReady: true, requestToSend: false }`, while defaulting external USB-UART bridges (`CP210x`, `CH343`, FTDI, Prolific) to `{ dataTerminalReady: false, requestToSend: false }` so Web Serial cannot assert DTR and latch the auto-download circuit.
-- Skip Web Serial `close()`/`open()` UART retune on those external bridges by default. Browser drivers pulse RTS/DTR on reopen, which hard-resets ESP auto-download wiring and stalls at `115200` after four failed 2 Mbps / 1.5 Mbps / 921600 / 460800 attempts. Native USB and Node in-place `setBaudRate` still negotiate. Pass `allowReopenRetune: true` only when the wiring cannot reset the board.
+- Release RTS and DTR by default on runtime UART, USB-OTG and USB-Serial-JTAG connections. Web Serial releases RTS first on each open, including explicit requests to clear both lines. UART speed negotiation remains enabled by default. Set `allowReopenRetune: false` to disable baud changes that require reopening the port.
+
+- Open the selected Node port without a USB vendor lookup or an extra serial inventory scan. Skip redundant baud updates. Finish releasing the lines even if a cancelled open completes late. A failed default release stops the connection with `SERIAL_SIGNALS`.
+
+- Recover one Web Serial `BufferOverrunError` before the first write or speed change by replacing only the reader and discarding incomplete startup data. Preserve the underlying cause on `SERIAL_READ` failures.
+
+- Forward `SERIAL_READ` with its original cause or `close` when the new Web Serial reader fails or ends immediately during a baud rate change. Ignore cancellation of the previous reader.
 
 ## 0.8.1
 

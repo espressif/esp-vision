@@ -1294,7 +1294,7 @@ Core 0.8 removes ``defaultPython``, ``nodeAdapterAssets`` and the Python helper 
     Return a passive Node TCP byte adapter. Core opens it during ``device.connect({ role: 'tcp' })``.
 
 ``serialTransport({ serial })``
-    Return the npm native serial byte adapter. Use an explicit path and role ``usj``, ``usb`` or ``uart``. Core opens/closes it and owns the device session.
+    Return the npm native serial byte adapter. Core opens the selected path directly and manages the session. Runtime connections release RTS and DTR by default for UART, USB-OTG and USB-Serial-JTAG. Opening a path requires no port enumeration or USB vendor ID. Baud changes use the open handle and skip the current rate.
 
 
 ``openNodeRom({ port, signal?, logger?, baudRate?, onStatus? })``
