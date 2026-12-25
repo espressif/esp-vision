@@ -22,6 +22,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Explain native image processing, codecs, and classical vision in the Libs component guide.
 
+- Add a Web Serial hardware check for unexpected resets across baseline connections and automatic UART speed changes on CP210x boards.
+
 - Run USB Serial/JTAG burst and reconnect acceptance on the P4 Vision target runner.
 
 - Compare board PIE settings with fixed image inputs and same-board A1/B1/B2/A2 timing evidence. Match both logs to the built app and verify that only the expected PIE options changed.
@@ -167,6 +169,12 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Read the full embedded ELF identity in Runtime target apps even when IDF caches only a short digest for panic output.
 
 - Fit the native Runtime TFLite arena probe to the available heap while preserving the 16 MiB ceiling.
+
+- Release RTS and DTR by default on runtime UART, USB-OTG and USB-Serial-JTAG connections. Web Serial releases RTS first to avoid resetting the board and can recover one startup receive overrun without reopening the port.
+
+- Open the selected Node serial path directly without enumerating ports to choose control-line settings. Complete the release even after a late cancellation and stop automatic speed retries on control-line failures.
+
+- Report immediate Web Serial read errors and end-of-stream events after a UART speed change so connection attempts can fail promptly.
 
 - Synchronize USB Serial/JTAG receive-ring access across interrupt, transport, and VM consumers.
 - Drain bounded USB Serial/JTAG receive bursts so sustained binary frames can complete while other transports are serviced.

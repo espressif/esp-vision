@@ -18,6 +18,16 @@ Device Core uses independent npm versions. Unreleased entries describe the next 
 
 - Add opt-in `usj_burst` and `usj_reconnect` hardware checks with USB Serial/JTAG descriptor, firmware session owner and VM continuity validation.
 
+### Fixed
+
+- Release RTS and DTR by default on runtime UART, USB-OTG and USB-Serial-JTAG connections. Web Serial releases RTS first on each open, including explicit requests to clear both lines. UART speed negotiation remains enabled by default. Set `allowReopenRetune: false` to disable baud changes that require reopening the port.
+
+- Open the selected Node port without a USB vendor lookup or an extra serial inventory scan. Skip redundant baud updates. Finish releasing the lines even if a cancelled open completes late. A failed default release stops the connection with `SERIAL_SIGNALS`.
+
+- Recover one Web Serial `BufferOverrunError` before the first write or speed change by replacing only the reader and discarding incomplete startup data. Preserve the underlying cause on `SERIAL_READ` failures.
+
+- Forward `SERIAL_READ` with its original cause or `close` when the new Web Serial reader fails or ends immediately during a baud rate change. Ignore cancellation of the previous reader.
+
 ## 0.8.1
 
 ### Added

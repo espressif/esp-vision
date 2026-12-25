@@ -34,7 +34,7 @@ The same SVG is used by the project README and system architecture chapter. Host
 
 Create one ``createDevice({ transport })`` object per device connection. The package root exports only this factory. Core owns parsing, request correlation, sessions, keepalive, REPL coordination and operation lifetimes. Applications own selection, presentation and policy. Transport adapters own physical connections and reliable raw bytes; bridges must neither acquire ownership nor re-encode EV-MUX.
 
-The transport contract has two required methods. ``writeBytes(Uint8Array): Promise`` resolves after all bytes are accepted by the host connection and rejects failures. ``subscribe({ data, error, close })`` forwards raw bytes, errors and closure and must synchronously return an unsubscribe function. Optional ``connect({ signal })`` / ``disconnect()`` open and close the physical link. Core subscribes before connecting or handshaking; omit ``connect`` for an already open link. Short writes and WOULD_BLOCK are not completed writes. Unsubscribed connections must stop delivering data.
+The transport contract has two required methods. ``writeBytes(Uint8Array): Promise`` resolves after all bytes are accepted by the host connection and rejects failures. ``subscribe({ data, error, close })`` forwards raw bytes, errors and closure and must synchronously return an unsubscribe function. Optional ``connect({ role, signal })`` / ``disconnect()`` open and close the physical link. Core subscribes before connecting or handshaking; omit ``connect`` for an already open link. Short writes and WOULD_BLOCK are not completed writes. Unsubscribed connections must stop delivering data.
 
 Standalone Node TCP example
 ---------------------------
@@ -88,47 +88,25 @@ Save the following as ``core-tcp.mjs`` in a project with the package installed a
 Browser Web Serial example
 --------------------------
 
-Call ``connectSerial()`` from a user click; ``requestPort`` requires a secure context and user selection. This example uses ``role: 'usb'`` for USB CDC; use ``'usj'`` for USJ. Release reader/writer locks before closing the port.
+Call ``connectSerial()`` from a click handler in a secure context. Use ``role: 'uart'`` for an external USB-UART bridge, ``'usb'`` for USB CDC or ``'usj'`` for USB Serial/JTAG.
+
+Node and Web Serial release both RTS and DTR by default for runtime UART, USB-OTG and USB-Serial-JTAG connections. This policy is independent of the USB vendor ID and interface role. Web Serial releases RTS first, then DTR, even for an explicit request to clear both lines or an open that completes after cancellation. A combined call can briefly assert the reset combination. Other explicit ``signals`` settings retain their requested values. Web Serial cannot control the initial line states before ``open()`` returns.
+
+The firmware must report UART session ownership and baud negotiation support before Core tries a higher speed. Set ``allowReopenRetune: false`` in the browser adapter if reopening the port resets the board. Before the first write or speed change, the browser adapter can recover one ``BufferOverrunError`` by acquiring a reader from a replacement stream. The port stays open and Core discards any incomplete startup frame.
+
+Web Serial skips line control if the port lacks ``setSignals`` or reports ``NotSupportedError`` on the first RTS request. If a supported port fails to release the lines, Web Serial and Node close it and return ``SERIAL_SIGNALS`` with the original error in ``cause``. Core does not try another speed.
 
 .. code-block:: javascript
 
    import { createDevice } from '@esp-vision/device-core'
+   import { serialTransport } from '@esp-vision/device-core/browser'
 
    async function connectSerial() {
      const port = await navigator.serial.requestPort()
-     await port.open({ baudRate: 115200 })
-     const reader = port.readable.getReader()
-     const writer = port.writable.getWriter()
-     let listeners = null
-     let reading = null
-     const transport = {
-       subscribe(next) {
-         listeners = next
-         reading = (async () => {
-           try {
-             for (;;) {
-               const { value, done } = await reader.read()
-               if (done) break
-               listeners?.data(value)
-             }
-             listeners?.close()
-           } catch (error) { listeners?.error(error) }
-           finally { reader.releaseLock() }
-         })()
-         return () => { listeners = null }
-       },
-       writeBytes: bytes => writer.write(bytes),
-       async disconnect() {
-         await reader.cancel().catch(() => {})
-         await reading
-         writer.releaseLock()
-         await port.close()
-       },
-     }
-     const device = createDevice({ transport })
+     const device = createDevice({ transport: serialTransport({ port }) })
      const unsubscribe = device.on('python.output', text => console.log(text))
      try {
-       await device.connect({ role: 'usb' })
+       await device.connect({ role: 'uart' })
        await device.python.execute({ source: 'print(123)', completion: 'wait' })
      } finally {
        try { await device.disconnect() }

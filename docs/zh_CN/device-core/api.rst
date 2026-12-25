@@ -65,8 +65,8 @@
      - 必需；接收 Uint8Array，全部字节被宿主连接接受后 Promise 才完成。短写或失败必须报错。
    * - ``subscribe({ data, error, close })``
      - 必需；同步返回退订函数，data 接收原始 Uint8Array 字节块。
-   * - ``connect({ signal })``
-     - 可选；Core 完成订阅后打开连接。
+   * - ``connect({ role, signal })``
+     - 可选。Core 完成订阅后打开连接。role 提供握手前的接口提示，实际会话 owner 由固件确认。
    * - ``disconnect()``
      - 可选；关闭物理连接并释放 reader/writer 资源。
 

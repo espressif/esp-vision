@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setImmediate as turn } from 'node:timers/promises'
+import { createDevice } from '../src/index.js'
 import { serialTransport } from '../src/node_transport.js'
 import { NodeSerialPort, serialPortInfo, serialFailure } from '../src/node_serial.js'
 import { serialFixture } from './serial-fixture.mjs'
@@ -21,7 +22,7 @@ test('native runtime transport is passive, exclusive and keeps byte/control orde
   await transport.connect()
   assert.equal(f.events[0][1].lock, true)
   assert.equal(f.events[0][1].hupcl, false)
-  assert.deepEqual(f.events[1], ['signals', { dtr: true, rts: false }])
+  assert.deepEqual(f.events[1], ['signals', { dtr: false, rts: false }])
   f.push(Uint8Array.of(0, 0xc0, 255)); await turn()
   assert.deepEqual(received, [0, 0xc0, 255])
   const data = Uint8Array.of(4, 5)
@@ -32,6 +33,99 @@ test('native runtime transport is passive, exclusive and keeps byte/control orde
   await transport.disconnect()
   assert.equal(f.handle.isOpen, false)
   await assert.rejects(transport.writeBytes(Uint8Array.of(1)), { code: 'SERIAL_CLOSED' })
+})
+
+test('runtime UART leaves both modem lines released, including through an in-place retune', async () => {
+  const f = serialFixture()
+  const transport = serialTransport({ serial: 'COM9', role: 'uart' }, { binding: f.binding })
+  await transport.connect()
+  try {
+    await assert.rejects(transport.setBaudRate(115200, { signal: AbortSignal.abort() }), { name: 'AbortError' })
+    await transport.setBaudRate(115200)
+    await transport.setBaudRate(2000000)
+    await transport.setBaudRate(2000000)
+    assert.deepEqual(f.events.slice(1), [['signals', { dtr: false, rts: false }], ['baud', { baudRate: 2000000 }]])
+  } finally { await transport.disconnect() }
+})
+
+test('runtime opens only the selected path and releases both lines without enumeration', async () => {
+  for (const options of [
+    { serial: 'COM9' }, { serial: '/dev/ttyUSB0' }, { serial: '/dev/ttyACM0' },
+    { serial: 'COM9', role: 'usb', vendorId: 0x303a },
+    { serial: 'COM9', role: 'usj', vendorId: 0x303a },
+    { serial: 'COM9', role: 'uart', vendorId: 0x10c4 },
+    { serial: 'COM9', role: 'serial', vendorId: 0x1234 },
+  ]) {
+    const f = serialFixture(), binding = await f.binding()
+    binding.list = async () => { f.events.push(['list']); return [] }
+    const transport = serialTransport(options, { binding: async () => binding })
+    assert.deepEqual(f.events, [])
+    await transport.connect()
+    await transport.disconnect()
+    assert.deepEqual(f.events, [
+      ['open', { path: options.serial, baudRate: 115200, lock: true, hupcl: false, rtscts: false }],
+      ['signals', { dtr: false, rts: false }], ['close'],
+    ])
+  }
+})
+
+test('cancel while loading the serial backend never opens the selected port', async () => {
+  const f = serialFixture(), controller = new AbortController(), ready = Promise.withResolvers()
+  const transport = serialTransport({ serial: 'COM9' }, { binding: () => ready.promise })
+  const connecting = transport.connect({ signal: controller.signal })
+  await turn()
+  controller.abort()
+  await assert.rejects(connecting)
+  ready.resolve(await f.binding())
+  await turn()
+  assert.deepEqual(f.events, [])
+})
+
+test('a cancelled late native UART open releases the lines before closing', async () => {
+  const f = serialFixture(), controller = new AbortController(), gate = Promise.withResolvers()
+  const transport = serialTransport({ serial: 'COM9', role: 'uart' }, { binding: async () => ({ open: () => gate.promise }) })
+  const connecting = transport.connect({ signal: controller.signal })
+  await turn()
+  controller.abort()
+  await assert.rejects(connecting)
+  gate.resolve(f.handle)
+  await turn()
+  assert.deepEqual(f.events, [['signals', { dtr: false, rts: false }], ['close']])
+})
+
+test('cancelling during native UART release cannot close the descriptor underneath it', async () => {
+  const f = serialFixture(), controller = new AbortController(), gate = Promise.withResolvers()
+  f.handle.set = async () => { await gate.promise; f.events.push(['released']) }
+  const transport = serialTransport({ serial: 'COM9', role: 'uart' }, f)
+  const connecting = transport.connect({ signal: controller.signal })
+  await turn()
+  controller.abort()
+  await assert.rejects(connecting)
+  gate.resolve()
+  await turn()
+  assert.deepEqual(f.events.map(([event]) => event), ['open', 'released', 'close'])
+})
+
+test('a rejected native UART release preserves the failure and closes before I/O', async () => {
+  const f = serialFixture(), cause = new Error('modem control failed')
+  f.handle.set = async () => { throw cause }
+  const transport = serialTransport({ serial: 'COM9', role: 'uart' }, f)
+  await assert.rejects(transport.connect(), { code: 'SERIAL_SIGNALS', cause })
+  assert.deepEqual(f.events.map(([event]) => event), ['open', 'close'])
+})
+
+test('all runtime roles release both lines before the first handshake', async () => {
+  for (const role of ['uart', 'usj', 'usb', 'unknown']) {
+    const f = serialFixture(), controller = new AbortController()
+    const transport = serialTransport({ serial: 'COM9' }, { binding: f.binding })
+    const device = createDevice({ transport })
+    const opening = device.connect({ role, signal: controller.signal })
+    await turn()
+    controller.abort()
+    await assert.rejects(opening, { name: 'AbortError' })
+    await device.disconnect()
+    assert.deepEqual(f.events[1], ['signals', { dtr: false, rts: false }], role)
+  }
 })
 
 test('Web Serial-shaped npm port preserves the other modem signals and changes baud in place', async () => {
@@ -92,7 +186,7 @@ test('cancel during native open closes a late handle without reading or writing'
   await assert.rejects(opening)
   resolveOpen(f.handle); await turn()
   assert.equal(f.handle.isOpen, false)
-  assert.deepEqual(f.events, [['close']])
+  assert.deepEqual(f.events, [['signals', { dtr: false, rts: false }], ['close']])
 })
 
 test('unplug fails pending reader, emits one failure and closes the handle', async () => {

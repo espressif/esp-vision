@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createDevice } from '../src/index.js'
+import { serialTransport } from '../src/browser.js'
 import { DeviceSession, UART_BAUD_CANDIDATES, EV_MUX_DEFAULT_LIMITS, EV_MUX_REQUIRED_CHANNELS, EV_MUX_REQUIRED_FEATURES } from '../src/device_session.js'
 import { EvMuxParser, makeEvMuxFrame } from '../src/evmux.js'
 import { EvRepl } from '../src/evrepl.js'
@@ -154,6 +155,87 @@ test('USB owners, old firmware and transports lacking a retune method keep basel
       assert.deepEqual(p.changed, [])
       assert.ok(!p.requests.some(x => x.method.startsWith('transport.uart.')))
     } finally { p.session.close() }
+  }
+})
+
+function webSerialPort(p, onOpen) {
+  const port = {
+    getInfo: () => ({ usbVendorId: 0x10c4, usbProductId: 0xea60 }),
+    replaceReadable() {
+      this.readable = new ReadableStream({ start: controller => { this.input = controller } })
+    },
+    async open({ baudRate }) {
+      await p.transport.setBaudRate(baudRate)
+      this.replaceReadable()
+      this.writable = new WritableStream({ write: bytes => p.transport.writeBytes(bytes) })
+      onOpen?.(baudRate, this.input)
+    },
+    async setSignals() {},
+    async close() { this.readable = this.writable = null },
+  }
+  p.transport.subscribe({ data: bytes => port.input.enqueue(bytes) })
+  return port
+}
+
+test('a signal fault on Web Serial retune stops without another open or probe', async () => {
+  const p = peer(), port = webSerialPort(p), cause = new Error('RTS failed')
+  port.setSignals = async () => { if (p.changed.length > 1) throw cause }
+  const device = createDevice({ transport: serialTransport({ port }) })
+  try {
+    await assert.rejects(device.connect({ role: 'uart', probeRepl: false, timeout: 3000 }),
+      { code: 'SERIAL_SIGNALS', cause })
+    assert.deepEqual(p.changed, [115200, 2000000])
+    assert.ok(!p.requests.some(x => x.method === 'transport.uart.probe'))
+  } finally {
+    await device.disconnect()
+    p.session.close()
+  }
+})
+
+test('Web Serial reports an immediate retune read failure before sending a probe', async () => {
+  const p = peer()
+  const cause = new DOMException('Buffer overrun', 'BufferOverrunError')
+  const port = webSerialPort(p, (baudRate, input) => {
+    if (baudRate === 2000000) input.error(cause)
+  })
+  const device = createDevice({ transport: serialTransport({ port }) })
+  try {
+    await assert.rejects(device.connect({ role: 'uart', probeRepl: false, timeout: 3000 }), error => {
+      assert.equal(error.code, 'SERIAL_READ')
+      assert.equal(error.cause, cause)
+      return true
+    })
+    assert.deepEqual(p.changed, [115200, 2000000])
+    assert.ok(!p.requests.some(x => x.method === 'transport.uart.probe'))
+  } finally {
+    await device.disconnect()
+    p.session.close()
+  }
+})
+
+test('Web Serial discards a truncated startup frame on overrun and negotiates 2 Mbps', async () => {
+  const p = peer(), events = []
+  const port = webSerialPort(p)
+  const device = createDevice({ transport: serialTransport({ port }) })
+  device.on('diagnostic', ({ event }) => {
+    if (event === 'negotiate.begin') {
+      const frame = makeEvMuxFrame({ channel: 'log.idf', type: 'data', payload: 'boot' })
+      port.input.enqueue(frame.slice(0, -2))
+    }
+    if (event === 'negotiate.startup_frame_wait') {
+      port.input.error(new DOMException('Buffer overrun', 'BufferOverrunError'))
+      port.replaceReadable()
+    }
+    if (['negotiate.startup_frame_wait', 'serial.startup_overrun_recovered', 'uart.baud.selected'].includes(event)) events.push(event)
+  })
+  try {
+    await device.connect({ role: 'uart', probeRepl: false, timeout: 3000 })
+    assert.deepEqual(events, ['negotiate.startup_frame_wait', 'serial.startup_overrun_recovered', 'uart.baud.selected'])
+    assert.deepEqual(p.changed, [115200, 2000000])
+    assert.equal(p.requests.filter(x => x.method === 'transport.uart.commit').length, 1)
+  } finally {
+    await device.disconnect()
+    p.session.close()
   }
 })
 
