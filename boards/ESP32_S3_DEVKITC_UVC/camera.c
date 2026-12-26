@@ -28,7 +28,6 @@
 #define ESP_VISION_UVC_EVT_CONNECTED    BIT0
 #define ESP_VISION_UVC_EVT_DISCONNECTED BIT1
 #define ESP_VISION_UVC_INTERVAL_TO_FPS(interval) ((interval) != 0 ? (10000000.0f / (float)(interval)) : 0.0f)
-#define ESP_VISION_UVC_CAPTURE_RETRY    3
 
 typedef struct {
     bool host_installed;
@@ -518,28 +517,30 @@ static bool esp_vision_uvc_extract_jpeg_slice(const uint8_t *buf,
         return false;
     }
 
-    size_t start = len;
-    for (size_t i = 0; (i + 1) < len; i++) {
-        if ((buf[i] == 0xFF) && (buf[i + 1] == 0xD8)) {
-            start = i;
+    // A UVC buffer can contain multiple padded MJPEG images. Start a new
+    // candidate only after an EOI, so an embedded thumbnail cannot replace
+    // its enclosing image. Keep the last complete pair if the tail is partial.
+    const uint8_t *start = NULL;
+    bool complete = false;
+    *jpeg_ptr = NULL;
+    const uint8_t *limit = buf + len;
+    const uint8_t *p = buf;
+    while (p < limit - 1) {
+        p = memchr(p, 0xFF, (size_t)(limit - 1 - p));
+        if (!p) {
             break;
         }
-    }
-    if (start == len) {
-        return false;
-    }
-
-    size_t end = len;
-    for (size_t i = len; i >= (start + 4); i--) {
-        if ((buf[i - 2] == 0xFF) && (buf[i - 1] == 0xD9)) {
-            end = i;
-            break;
+        if (p[1] == 0xD8 && (!start || complete)) {
+            start = p;
+            complete = false;
+        } else if (p[1] == 0xD9 && start) {
+            complete = true;
+            *jpeg_ptr = start;
+            *jpeg_size = (size_t)(p + 2 - start);
         }
+        ++p;
     }
-
-    *jpeg_ptr = buf + start;
-    *jpeg_size = end - start;
-    return (*jpeg_size >= 4);
+    return *jpeg_ptr != NULL;
 }
 
 static void esp_vision_apply_flip_mirror(uint8_t *pixels,
@@ -829,46 +830,44 @@ esp_err_t esp_vision_camera_capture_into(uint8_t *pixels, size_t pixels_size)
         return ESP_ERR_INVALID_SIZE;
     }
 
-    for (int attempt = 0; attempt < ESP_VISION_UVC_CAPTURE_RETRY; attempt++) {
-        bool have_fresh = false;
-        xSemaphoreTake(s_uvc.jpeg_lock, portMAX_DELAY);
-        have_fresh = (s_uvc.jpeg_len > 0) && (s_uvc.jpeg_seq != s_uvc.consumed_seq);
-        xSemaphoreGive(s_uvc.jpeg_lock);
-
-        if (!have_fresh) {
-            if (xSemaphoreTake(s_uvc.frame_sem, pdMS_TO_TICKS(ESP_VISION_CAMERA_UVC_FRAME_TIMEOUT_MS)) != pdTRUE) {
-                if (!s_uvc.device_present) {
-                    return ESP_ERR_NOT_FOUND;
-                }
-                return ESP_ERR_TIMEOUT;
-            }
+    // The binary semaphore signals a publication or disconnect. Only a new
+    // sequence number identifies a frame. Share one deadline across wakeups
+    // and bad MJPEG frames so neither can extend a snapshot indefinitely.
+    const TickType_t start = xTaskGetTickCount();
+    const TickType_t timeout = pdMS_TO_TICKS(ESP_VISION_CAMERA_UVC_FRAME_TIMEOUT_MS);
+    esp_err_t ret = ESP_ERR_TIMEOUT;
+    for (;;) {
+        TickType_t elapsed = xTaskGetTickCount() - start;
+        if (elapsed >= timeout || xSemaphoreTake(s_uvc.frame_sem, timeout - elapsed) != pdTRUE) {
+            return s_uvc.device_present ? ret : ESP_ERR_NOT_FOUND;
         }
-
         if (!s_uvc.device_present) {
             return ESP_ERR_NOT_FOUND;
         }
 
-        esp_err_t ret = ESP_ERR_INVALID_RESPONSE;
         xSemaphoreTake(s_uvc.jpeg_lock, portMAX_DELAY);
-        if ((s_uvc.jpeg_len > 0) && (s_uvc.jpeg_seq != s_uvc.consumed_seq)) {
-            s_uvc.consumed_seq = s_uvc.jpeg_seq;
-            const uint8_t *jpeg_ptr = NULL;
-            size_t jpeg_size = 0;
-            if (esp_vision_uvc_extract_jpeg_slice(s_uvc.jpeg_buf, s_uvc.jpeg_len, &jpeg_ptr, &jpeg_size)) {
-                esp_vision_libs_bytes_view_t src = {
-                    .data = jpeg_ptr,
-                    .size_bytes = jpeg_size,
-                };
-                esp_vision_libs_image_buffer_t dst = {
-                    .data = pixels,
-                    .capacity_bytes = expected_size,
-                    .width = s_camera.width,
-                    .height = s_camera.height,
-                    .stride_bytes = expected_size / s_camera.height,
-                    .format = s_camera.output_pixfmt,
-                };
-                ret = esp_vision_jpeg_decode(src, &dst);
-            }
+        if (!s_uvc.jpeg_len || s_uvc.jpeg_seq == s_uvc.consumed_seq) {
+            xSemaphoreGive(s_uvc.jpeg_lock);
+            continue;
+        }
+        s_uvc.consumed_seq = s_uvc.jpeg_seq;
+        ret = ESP_ERR_INVALID_RESPONSE;
+        const uint8_t *jpeg_ptr = NULL;
+        size_t jpeg_size = 0;
+        if (esp_vision_uvc_extract_jpeg_slice(s_uvc.jpeg_buf, s_uvc.jpeg_len, &jpeg_ptr, &jpeg_size)) {
+            esp_vision_libs_bytes_view_t src = {
+                .data = jpeg_ptr,
+                .size_bytes = jpeg_size,
+            };
+            esp_vision_libs_image_buffer_t dst = {
+                .data = pixels,
+                .capacity_bytes = expected_size,
+                .width = s_camera.width,
+                .height = s_camera.height,
+                .stride_bytes = expected_size / s_camera.height,
+                .format = s_camera.output_pixfmt,
+            };
+            ret = esp_vision_jpeg_decode(src, &dst);
         }
         xSemaphoreGive(s_uvc.jpeg_lock);
 
@@ -885,8 +884,6 @@ esp_err_t esp_vision_camera_capture_into(uint8_t *pixels, size_t pixels_size)
             return ret;
         }
     }
-
-    return ESP_ERR_INVALID_RESPONSE;
 }
 
 esp_err_t esp_vision_camera_get_status(esp_vision_camera_status_t *status)
