@@ -116,6 +116,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Fixed
 
+- Decode small valid baseline JPEGs with optimized Huffman tables and allow full-size JPEG conversion into reusable grayscale or RGB565 images via `out=`.
+
 - Prevent a false ESP-DL `Fail to load model` error when Libs constructs an empty graph before loading the verified model.
 
 - Do not expose `WIFI_AUTH_UNKNOWN` on ESP-IDF 6.0, where the native Wi-Fi enum does not define it (`WIFI_AUTH_MAX` remains 17). Enable it from ESP-IDF 6.1, where the constant exists.

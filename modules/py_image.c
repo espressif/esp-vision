@@ -1064,6 +1064,9 @@ static mp_obj_t py_image_render_into(mp_obj_t source_obj, mp_obj_t out_obj, cons
                                 source->_cobj.pixfmt == PIXFORMAT_BINARY;
     const bool plain = !transform->color_palette && py_image_is_packed_color(&source->_cobj) &&
                        py_image_is_packed_color(expected);
+    const bool jpeg = source->_cobj.pixfmt == PIXFORMAT_JPEG && py_image_is_packed_color(expected) &&
+                      roi->x == 0 && roi->y == 0 && roi->w == source->_cobj.w && roi->h == source->_cobj.h &&
+                      transform->x_scale == 1 && transform->y_scale == 1 && !transform->color_palette;
     const bool yuv = source->_cobj.is_yuv && py_image_is_packed_color(expected) &&
                      transform->x_scale == 1 && transform->y_scale == 1 && !transform->color_palette;
     const bool colorize = transform->color_palette && source_is_gray && expected->pixfmt == PIXFORMAT_RGB565 &&
@@ -1076,7 +1079,7 @@ static mp_obj_t py_image_render_into(mp_obj_t source_obj, mp_obj_t out_obj, cons
     orientation_ok |= plain && source->_cobj.pixfmt == expected->pixfmt &&
                       transform->x_scale == 1 && transform->y_scale == 1;
     #endif
-    if (!(plain || yuv || colorize || debayer) || !orientation_ok ||
+    if (!(plain || jpeg || yuv || colorize || debayer) || !orientation_ok ||
         transform->interpolation != ESP_VISION_LIBS_NEAREST || transform->rgb_channel != -1 ||
         transform->alpha != 255 || transform->alpha_palette) {
         mp_raise_ValueError(MP_ERROR_TEXT("out requires a supported nearest transform or an unscaled grayscale palette"));
