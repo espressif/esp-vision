@@ -957,8 +957,13 @@ static int JPEGParseInfo(JPEGIMAGE *pPage, int bExtractThumb) {
         (*pPage->pfnSeek) (&pPage->JPEGFile, iFilePos);
     }
     iBytesRead = (*pPage->pfnRead) (&pPage->JPEGFile, s, JPEG_FILE_BUF_SIZE);
+    #ifdef ESP_VISION_IMLIB_NATIVE
+    // Native preflight validates all JPEG segments and the complete scan.
+    // Optimized Huffman tables can make a valid baseline JPEG smaller than 256 bytes.
+    if (iBytesRead < 2) {
+    #else
     if (iBytesRead < 256) {
-        // a JPEG file this tiny? probably bad
+    #endif
         pPage->iError = JPEG_INVALID_FILE;
         return 0;
     }

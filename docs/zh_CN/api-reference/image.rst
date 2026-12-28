@@ -93,6 +93,8 @@ RGB565 阈值包含六个 LAB 范围值：``(L_min, L_max, A_min, A_max, B_min, 
 
 对 ``image.YUV422`` 输入，``to_grayscale(out=gray)`` 和 ``to_rgb565(out=rgb)`` 支持不缩放的最近邻裁剪。使用默认通道和透明度，关闭调色板、镜像和转置。目标图像须独立且尺寸匹配 ROI。
 
+对基线 JPEG 输入，``to_grayscale(out=gray)`` 和 ``to_rgb565(out=rgb)`` 可将整张图像解码到尺寸相同的独立目标图像。请使用默认变换参数，不裁剪、缩放、旋转或镜像，也不使用调色板。
+
 YUYV 按 Y0、Cb、Y1、Cr 存储，YVYU 按 Y0、Cr、Y1、Cb 存储。旧版本颠倒了两个色度通道。升级时请移除应用中用于补偿的 Cb/Cr 交换，或设置 ``CONFIG_ESP_VISION_LIBS_LEGACY_YUV422_CHROMA=y`` 重新构建以保留旧颜色。开关影响交错存储的 YUV 图像的像素读取、RGB 转换、渲染及 JPEG 编码。原始字节拷贝、裁剪相位、灰度及单值颜色转换不变。
 
 在 ESP32-P4 上，不缩放、同格式的灰度或 RGB565 最近邻拷贝到分离输出时，支持组合使用 ``HMIRROR``、``VFLIP`` 和 ``TRANSPOSE``。例如 ``img.copy(hint=image.TRANSPOSE, out=dst)`` 要求目标的宽高互换。PPA SRM 为可选项，硬件不可用或对齐不满足时使用软件实现。

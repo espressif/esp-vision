@@ -174,6 +174,19 @@ static void run_output_case(int scenario) {
         case 3: out._backing=&backing;expected="read-only buffer";break;
         case 4: out._cobj.w=7;expected="out must match the result dimensions and format";break;
         case 5: out._backing=&backing;backing.buf=output_pixels+1;expected="Image backing buffer changed";break;
+        case 12: case 13: case 14: case 15:
+            source._cobj.pixfmt=PIXFORMAT_JPEG;
+            source._cobj.size=159;
+            if(scenario==13)out._cobj.pixfmt=PIXFORMAT_RGB565;
+            if(scenario==14){
+                scale=true;
+                expected="out requires a supported nearest transform or an unscaled grayscale palette";
+            }
+            if(scenario==15){
+                out._cobj.data=pixels+150;
+                expected="out must not overlap the source image";
+            }
+            break;
         case 10: source._cobj.is_yuv=1;break;
         case 11: source._cobj.is_yuv=1;scale=true;
             expected="out requires a supported nearest transform or an unscaled grayscale palette";break;
@@ -340,7 +353,7 @@ class ImageConversionLifetimeTests(unittest.TestCase):
                     self.run_case(7, target=target, copy=copy)
 
     def test_reused_output_never_allocates_or_aliases(self):
-        for scenario in range(12):
+        for scenario in range(16):
             with self.subTest(scenario=scenario):
                 result = subprocess.run([str(self.executable), str(scenario)], capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

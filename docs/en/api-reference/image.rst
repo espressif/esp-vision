@@ -93,6 +93,8 @@ The source and destination must have separate pixel spans. The destination must 
 
 For ``image.YUV422`` input, ``to_grayscale(out=gray)`` and ``to_rgb565(out=rgb)`` accept an unscaled nearest-neighbor ROI with default channel and alpha, no palettes and no rotation or reflection. Use a separate destination image of the ROI size.
 
+For baseline JPEG input, ``to_grayscale(out=gray)`` and ``to_rgb565(out=rgb)`` decode the full image into a separate destination of the same dimensions. Use the default transform settings without cropping, scaling, palettes, rotation or reflection.
+
 Packed YUYV stores Y0, Cb, Y1, Cr. YVYU stores Y0, Cr, Y1, Cb. Older builds interpreted the two chroma channels in reverse. Remove any manual Cb/Cr swap made to compensate, or rebuild with ``CONFIG_ESP_VISION_LIBS_LEGACY_YUV422_CHROMA=y`` to keep the old colors. The option applies to packed image reads, RGB conversion, rendering and JPEG encoding. Raw copies, crop phase, grayscale and single-color conversion are unchanged.
 
 On ESP32-P4, an unscaled nearest-neighbor copy into a separate image of the same packed format also accepts combinations of ``HMIRROR``, ``VFLIP`` and ``TRANSPOSE``. For example, ``img.copy(hint=image.TRANSPOSE, out=dst)`` requires a destination with width and height exchanged. PPA SRM is optional. The software implementation handles unavailable hardware and incompatible alignment.
