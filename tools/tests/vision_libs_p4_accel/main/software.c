@@ -576,7 +576,11 @@ void run_software(void)
         abort();
     }
     memset(f, 0, sizeof(*f));
-    esp_vision_libs_image_view_t initial = prepare(OP_image_copy, f);
+    prepare(OP_image_copy, f);
+    // Use a color JPEG so the two GRAY8 controls exercise software luma extraction.
+    const esp_vision_libs_image_view_t initial = {
+        f->input, 2 * AREA, SIDE, SIDE, 2 * SIDE, ESP_VISION_LIBS_RGB565_LE
+    };
     esp_vision_libs_bytes_buffer_t encoded = {f->jpeg, MAX_DATA, 0, 0};
     evtest_reset(0);
     if (esp_vision_libs_jpeg_encode_into(&initial, 70, ESP_VISION_LIBS_JPEG_AUTO, &encoded)) {

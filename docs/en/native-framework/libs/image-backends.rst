@@ -87,9 +87,12 @@ Hardware available as an option
    * - P4 unscaled RGB565 copies and fills
      - With ``CONFIG_ESP_VISION_LIBS_RGB565_PIE``, row copies can use PIE when both addresses, strides and row length are 16-byte aligned and the span is at least 128 bytes. ``CONFIG_ESP_VISION_LIBS_DRAW_FILL_PIE`` also covers unmasked clears. A visible row span of at least 64 bytes can start at any whole-pixel address. Scalar stores cover both ends and PIE writes only aligned 16-byte blocks. A full-width fill with tight stride and an offset base can combine rows into a single span. Short rows remain scalar even when combined. With PPA fill enabled on P4, the hot fill functions use about 2 KiB of IRAM on P4X-EYE. A rejection before DMA can reuse the validated context. Errors after DMA propagate to the caller.
      - PPA requires DMA-visible PSRAM with an aligned output and size. Dirty cache lines require writeback before DMA, and the CPU must invalidate the output before reuse. Uniform GRAY8 fills can write two identical bytes per RGB565 word only when the picture width and clipped horizontal edges are even.
-   * - P4 JPEG decode peripheral and S3 AHB GDMA
-     - P4 JPEG decode has a private diagnostic build option. S3 AHB GDMA has no public Libs dispatch.
-     - The public decoder follows the software codec's format, output and error contract. S3 has no enabled ownership and cache-handoff contract for general-purpose Libs transfers sharing resources with camera and display.
+   * - P4 and S31 JPEG decode
+     - With PSRAM enabled and flash encryption disabled, P4 and S31 codec builds default to ``CONFIG_ESP_VISION_LIBS_HW_JPEG_DECODER``.
+     - Hardware writes private workspace. The decoder commits pixels only on success and uses software for incompatible layouts or hardware errors. Pixel values can differ from software.
+   * - S3 AHB GDMA
+     - General Libs transfers still use software.
+     - Sharing this resource with the camera and display requires ownership and cache synchronization support.
 
 Software and remaining upstream backends
 ----------------------------------------
@@ -117,7 +120,7 @@ Software and remaining upstream backends
      - Eligible template searches have native C paths and an optional P4/S31 dot product.
      - Other detectors retain private imlib algorithms. P4X-EYE barcode support uses ZXing. Candidate generation, connected components and geometric fitting still run in software. Rectangle compatibility is tracked separately from hardware dispatch.
    * - Codecs
-     - Public image encode/decode uses software JPEG/BMP/PPM. PNG decoding is a separate build option.
+     - BMP and PPM use software codecs. JPEG retains a software fallback. PNG decoding is a separate build option.
      - JPEG/BMP/PPM retain private upstream codecs. Firmware camera/preview/capture may use platform JPEG facilities through separate APIs. Libs codec admission is independent of those paths.
 
 For alignment, workspace and aliasing contracts, see :doc:`usage`. The practical Python rules for caller-owned outputs are in :doc:`../../api-reference/image`.

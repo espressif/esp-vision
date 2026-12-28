@@ -177,6 +177,12 @@ A valid hardware bitstream is copied to the caller's output through EOI. No DMA 
 
 ``esp_vision_libs_image_encode()`` and the growing JPEG API can read GRAY8 and naturally aligned RGB565 rows directly with arbitrary valid row padding. The growing API also reads unscaled crops in those formats directly when no pixel transform is requested. The fixed-buffer API has the packed-layout requirements above.
 
+ESP32-S3 always uses software. On ESP32-P4 and ESP32-S31 with PSRAM enabled and flash encryption disabled, ``esp_vision_libs_image_decode()`` prefers hardware for single-scan baseline JPEGs. Grayscale decodes to GRAY8 and color to RGB565_LE. Dimensions must be below 16384 and span whole blocks of 8×8 for grayscale and 4:4:4, 16×8 for 4:2:2 or 16×16 for 4:2:0. Pixel values can differ from software. Build with ``CONFIG_ESP_VISION_LIBS_HW_JPEG_DECODER=n`` for software reproducibility.
+
+RGB565 output uses full-range JPEG YCbCr. The IDF BT.601 preset expands limited-range luma and clips shadows and highlights in full-range JPEGs. Libs programs the DMA2D conversion matrix for its own color decode before the transfer starts. This uses the DMA2D RX callback registration order in IDF 5.5 and 6.x on P4 and IDF 6.1 on S31. If the callback does not configure the matrix, Libs discards the hardware output and retries in software. Grayscale output bypasses color conversion.
+
+Hardware uses cache-aligned DMA-capable PSRAM in the existing workspace. If input is outside DMA-capable PSRAM or lacks 16-byte alignment, the decoder tries to stage it in the remaining workspace. Incompatible layouts, sampling, format conversions, insufficient scratch and driver errors release the temporary space for software decoding. Only a successful decode writes caller pixels, preserving row padding. Temporary IDF driver resources are outside the context budget, so attempting driver creation marks ``accounting_complete`` false.
+
 After ``esp_vision_libs_image_probe()``, use ``esp_vision_libs_image_decode_workspace()`` to size the workspace for JPEG, PNG when enabled, and BMP or PNM decoded to the probed pixel format. PNG requires zero reserved workspace and uses the context's heap allocation budget instead. The caller supplies the destination pixels separately.
 
 Query version and capabilities before selecting an operation. Enabled APIs return ``ESP_VISION_LIBS_UNSUPPORTED`` for unsupported formats or modes. :download:`Complete C example <../../../../components/esp_vision_libs/examples/image_processing/README.md>`

@@ -177,6 +177,12 @@ ESP32-P4 和 ESP32-S31 可通过 ``CONFIG_ESP_VISION_LIBS_PPA_FILL`` 启用可�
 
 ``esp_vision_libs_image_encode()`` 和可增长的 JPEG 编码接口可直接读取 GRAY8 和自然对齐的 RGB565 图像行，支持合法的行填充。无需像素变换时，可增长接口也直接读取这两种格式的未缩放裁剪区域。固定缓冲区接口沿用上文的紧凑布局要求。
 
+ESP32-S3 始终使用软件解码。在启用 PSRAM 且关闭 Flash 加密的 ESP32-P4 和 ESP32-S31 上，``esp_vision_libs_image_decode()`` 默认优先使用硬件解码单次扫描的基线 JPEG。灰度输出 GRAY8，彩色输出 RGB565_LE。宽高均须小于 16384 且满足完整编码块要求。灰度和 4:4:4 为 8×8，4:2:2 为 16×8，4:2:0 为 16×16。硬解结果可能与软件逐像素不同。需要保持软件结果时，构建时设置 ``CONFIG_ESP_VISION_LIBS_HW_JPEG_DECODER=n``。
+
+RGB565 输出按 JPEG 的全范围 YCbCr 转换。IDF 的 BT.601 预设会扩展有限范围的亮度，使全范围 JPEG 丢失暗部和高光层次。Libs 仅在自己的彩色解码任务启动传输前设置 DMA2D 转换矩阵。该实现依赖 P4（IDF 5.5 和 6.x）和 S31（IDF 6.1）的 DMA2D 接收回调注册顺序。如果回调未能设置矩阵，Libs 丢弃硬件结果并转用软件。灰度输出无需颜色转换。
+
+硬件在现有工作区内使用 DMA 可访问且按缓存行对齐的 PSRAM。若输入不在可用的 PSRAM 中或起始地址未按 16 字节对齐，解码器会尝试用剩余工作区暂存输入。布局、采样或输出格式不兼容、工作区不足或驱动失败时，解码器回收临时空间并尝试软件解码。仅成功后才写入目标图像，保留行填充。IDF 临时驱动资源不计入 context 预算，因此尝试创建驱动后 ``accounting_complete`` 为假。
+
 用 ``esp_vision_libs_image_probe()`` 获取图像信息后，可用 ``esp_vision_libs_image_decode_workspace()`` 查询 JPEG、已启用的 PNG，以及按探测像素格式解码的 BMP 和 PNM 所需工作区。PNG 的预留工作区为零，解码动态分配仍受 context 堆预算约束。目标像素由调用者另外提供。
 
 调用前查询版本及能力。对于不受支持的格式或模式，已启用的接口可返回 ``ESP_VISION_LIBS_UNSUPPORTED``。见 :download:`C 图像处理示例 <../../../../components/esp_vision_libs/examples/image_processing/README.zh_CN.md>`。

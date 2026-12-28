@@ -90,6 +90,16 @@ def instrument(dest):
          'if (!evtest_enabled || operand->kind != ESP_VISION_LIBS_OPERAND_IMAGE || src->format != ESP_VISION_LIBS_GRAY8'),
         ('    uint32_t sy = y.phase;', '    evtest_record(8);\n    uint32_t sy = y.phase;'),
     ], DECL)
+    edit(LIB / 'backends/imlib/codec/image_codec.c', [
+        ('if (a->info.decoded_format == a->destination->format)',
+         'if (evtest_enabled && a->info.decoded_format == a->destination->format)'),
+        ('if (pixels) {', 'if (pixels) { evtest_record(16);'),
+    ], DECL)
+    # Mode 4 keeps the stock IDF limited-range matrix on the same JPEG hardware.
+    edit(LIB / 'backends/hw_jpeg/decoder.c', [
+        ('if (color) {\n        atomic_store(&full_range_engine, engine);',
+         'if (color && evtest_enabled != 4) {\n        atomic_store(&full_range_engine, engine);'),
+    ], DECL)
     edit('platform/jpeg.c', [
         ('    *jpeg_size = out_size;', '    evtest_record(4);\n    *jpeg_size = out_size;'),
         ('    if (!esp_vision_camera_is_vm_task() || (uintptr_t)source->data % 16',
@@ -102,7 +112,7 @@ def instrument(dest):
     edit('modules/py_image.c', [(marker, PY_API + marker + '\n    {MP_ROM_QSTR(MP_QSTR__ab), MP_ROM_PTR(&py_ab_obj)},')])
     for path in ['boards/ESP32_P4X_EYE/port/sdkconfig.p4x_eye', 'tools/tests/vision_libs_p4_accel/sdkconfig.defaults']:
         text = (ROOT / path).read_text()
-        for opt in OPTIONS + (['JPEG_DECODE_DIAGNOSTIC', 'BARCODE'] if 'accel' in path else []):
+        for opt in OPTIONS + (['BARCODE'] if 'accel' in path else []):
             key = 'CONFIG_ESP_VISION_LIBS_' + opt
             if key + '=' not in text:
                 text += key + '=y\n'

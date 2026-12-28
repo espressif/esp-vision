@@ -169,6 +169,11 @@ esp_vision_libs_status_t esp_vision_libs_image_decode_workspace(
  * failure makes the output unusable; after decoding starts it may be partial. */
 /**
  * @brief Decode an in-memory image into caller-owned pixels.
+ * @details With CONFIG_ESP_VISION_LIBS_HW_JPEG_DECODER, compatible baseline JPEGs use
+ *     the ESP32-P4 or ESP32-S31 decoder by default. RGB565 output uses full-range JPEG YCbCr
+ *     conversion. Pixel values can differ from software.
+ *     JPEG output is staged in the context workspace. Hardware failures retry in
+ *     software before committing any pixels. IDF driver allocations are external.
  * @param[in] context Live context; serialize destruction with every user and child object.
  * @param[in] encoded Borrowed encoded bytes, kept readable and unchanged during the call.
  * @param[in] config Required caller-owned configuration, including any nested arrays, borrowed for

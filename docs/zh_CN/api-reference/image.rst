@@ -133,6 +133,8 @@ JPEG quality 用于权衡编码体积与图像细节，4:2:0 色度抽样通常�
 
 ``Image(path)`` 可以将基线和渐进式 JPEG 载入为压缩图像，并保留原始编码字节。需要访问解码像素的操作要求 JPEG 模式受固件解码器支持。``Image.save(path)`` 支持将二值、灰度、RGB565、Bayer 和 YUV422 图像保存为 JPEG。
 
+ESP32-S3 使用软件解码。ESP32-P4 和 ESP32-S31 默认优先对兼容的基线 JPEG 使用硬件解码，包括灰度 JPEG 转灰度和常见彩色 JPEG 转 RGB565。不兼容的图像、彩色转灰度和硬件失败会转用软件解码。两种解码结果可能存在像素差异。需要复现软件像素值时可在编译时关闭 ``CONFIG_ESP_VISION_LIBS_HW_JPEG_DECODER``。
+
 JPEG 转换为灰度或查找调色板时使用 JPEG 解码得到的亮度值。指定 ``rgb_channel`` 时，从解码后的彩色图像中提取相应通道。
 
 大多数原地操作的方法会返回图像本身，因此可以链式调用： ``img.to_grayscale().gaussian(1).binary([(128, 255)])``\ 。

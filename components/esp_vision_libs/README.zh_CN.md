@@ -36,6 +36,7 @@ C11 和 C++17 应用可以直接集成独立的 ESP-IDF 组件 `esp_vision_libs`
 | `ESP_VISION_LIBS_FEATURES` | Blob、线段、二维码、AprilTag 等传统特征 |
 | `ESP_VISION_LIBS_CODEC` | 内存图像探测、解码和编码 |
 | `ESP_VISION_LIBS_P4_JPEG_ENCODER` | P4 和 S31 可选的可复用硬件 JPEG 编码器，依赖 `ESP_VISION_LIBS_CODEC`。向 `esp_vision_libs_jpeg_encoder_encode_into()` 传入编码器句柄，空句柄使用软件编码。 |
+| `ESP_VISION_LIBS_HW_JPEG_DECODER` | 在启用 PSRAM 且未开启 Flash 加密的 P4 和 S31 上，兼容的基线 JPEG 默认优先硬解。其他输入或硬解失败时使用软件。需要复现软件像素值时可关闭该选项。S3 始终使用软件解码。 |
 | `ESP_VISION_LIBS_LEGACY_YUV422_CHROMA` | 恢复旧版反向色度解释。默认 YUYV 为 Y0 Cb Y1 Cr，YVYU 为 Y0 Cr Y1 Cb。 |
 | `ESP_VISION_LIBS_BARCODE` | Code128、EAN/UPC 条码读取 |
 | `ESP_VISION_LIBS_TFLITE` | TFLite Micro 原始推理及分类 |
@@ -133,4 +134,4 @@ xychart-beta horizontal
 - **向量算子** 以纯 C 标量路径为基线。YUYV 使用标准色度顺序、行间无填充。S3 使用单个阈值区间和独立输出缓冲区。小区域、行跨度和地址对齐情况都会影响收益。
 - **测试条件** 为 P4 400 MHz、S3 240 MHz、S31 320 MHz。各路径计时 30 次，S3 为 100 次。JPEG、合成和裁剪使用 ESP-IDF 6.2-dev，P4 色彩转换和 S3 使用 5.5.6，S31 使用 6.1.1。测试未计入相机采集、模型推理、显示和 USB 传输，无法据此推算整机帧率。
 
-原生应用启用硬件 JPEG 时需配置 PSRAM、编解码后端和 `ESP_VISION_LIBS_P4_JPEG_ENCODER`。裁剪、P4/S31 色彩转换、S3 阈值处理分别对应 `ESP_VISION_LIBS_PPA_SRM`、`ESP_VISION_LIBS_CONVERSION_PIE`、`ESP_VISION_LIBS_S3_PIXEL_PIE`。图像示例提供 [P4](examples/image_processing/sdkconfig.p4-vector) 和 [S3](examples/image_processing/sdkconfig.s3-vector) 向量配置。硬件 JPEG 输入需位于支持 DMA 的 PSRAM 中，首地址按 16 字节对齐，图像尺寸满足完整编码块要求。输入不符合条件或硬件编码失败时回退软件，调用方的 JPEG 输出缓冲区无需 DMA 对齐。
+原生应用启用硬件 JPEG 编码时需配置 PSRAM、编解码后端和 `ESP_VISION_LIBS_P4_JPEG_ENCODER`。裁剪、P4/S31 色彩转换、S3 阈值处理分别对应 `ESP_VISION_LIBS_PPA_SRM`、`ESP_VISION_LIBS_CONVERSION_PIE`、`ESP_VISION_LIBS_S3_PIXEL_PIE`。图像示例提供 [P4](examples/image_processing/sdkconfig.p4-vector) 和 [S3](examples/image_processing/sdkconfig.s3-vector) 向量配置。硬件 JPEG 输入需位于支持 DMA 的 PSRAM 中，首地址按 16 字节对齐，图像尺寸满足完整编码块要求。输入不符合条件或硬件编码失败时回退软件，调用方的 JPEG 输出缓冲区无需 DMA 对齐。

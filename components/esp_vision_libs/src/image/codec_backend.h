@@ -15,6 +15,13 @@ static inline bool evl_jpeg_dma_size_valid(size_t bytes)
     return bytes >= 1024 && bytes <= (1U << 28) - 128;
 }
 
+#if CONFIG_ESP_VISION_LIBS_HW_JPEG_DECODER
+/* Called after common JPEG validation under both context and imlib locks.
+ * The returned packed pixels live until the current workspace scope ends. */
+void *evl_hw_jpeg_decode(esp_vision_libs_context_t context, esp_vision_libs_bytes_view_t encoded,
+                         const esp_vision_libs_encoded_info_t *info);
+#endif
+
 #if CONFIG_ESP_VISION_LIBS_P4_JPEG_ENCODER
 esp_vision_libs_status_t evl_p4_jpeg_encode(
     esp_vision_libs_jpeg_encoder_t encoder, const esp_vision_libs_image_view_t *image,

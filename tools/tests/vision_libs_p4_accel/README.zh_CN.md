@@ -30,11 +30,23 @@ idf.py -C tools/tests/vision_libs_p4_accel -B "$ESP_VISION_WORK_DIR/s31-accel" \
 - `DRAW` 使用 320×320 GRAY8 索引图及两张调色板，比较 1 倍和 1.5 倍绘制。通道为 -1 时先提取通道不改变结果，可选中 imlib 暂存路径作为基准。每对调用均逐字节比较完整输出，并报告两种工作区预留量。
 - `SRM` 对比启用和强制关闭 PPA 的单位倍率 RGB565 裁剪，包装函数逐次验证分派。非单位倍率对比 Libs 最近邻缩放与直接调用 IDF SRM 的像素差异。仅单位倍率要求完全一致。
 
+## P4 和 S31 JPEG 解码
+
+使用新的构建目录，在上方任一构建命令中追加 `-D VISION_HW_JPEG_DECODE=1` 可单独运行原生解码测试。两组都调用 `esp_vision_libs_image_decode()`，按接口查询结果分配工作区。软件组通过链接包装函数跳过硬件后端。`DECODE_DISPATCH` 记录 IDF 驱动的提交与完整完成次数。计时包括驱动创建、销毁与最终像素复制。`DECODE` 按通道量化级比较固定渐变图与软件输出。`DECODE_PSNR` 以质量 75 编码前的渐变图为基准，按上文 RGB565 的扩展方式逐像素计算两路输出的峰值信噪比。`DECODE_SOAK` 对每种格式追加 1000 次解码，检查堆完整性并记录 DMA 堆水位。`DECODE_CONTRACT` 覆盖非完整 MCU 行、截断码流、模拟 DMA 部分写入后工作区足够及不足的两种情况、输入偏移和输出行填充。
+
+在专用 Korvo CI 测试板上，设置 `ESP_VISION_TEST_BOARD=ESP32_S31_KORVO`、`ESP_VISION_TEST_IDF_IMAGE=release-v6.1`、`ESP_VISION_TEST_HARDWARE=1` 和 `ESP_VISION_TEST_JPEG_DECODE=1` 可运行仅写应用分区的原生测试。原生测试与正式固件验收共用同一块板的互斥锁。测量结果见 `native_jpeg_test_s31` 日志。
+
+在 P4 或 S31 默认固件以及 P4 插桩固件上执行 `python_decode.py`，末尾追加 `run_decode()`。每组输出测试分组、完成次数（仅插桩版计数）、微秒单位的 P50/P95、相对于原始色条或灰度渐变的采样 PSNR 和 SHA-256 摘要。比较默认结果与第 1 组的摘要。确认出现 `FALLBACK_OK`，交替解码 1000 次后出现 `DECODE_PASS`。硬件计数只在插桩版校验。
+
+`DECODE_RANGE` 检查跳过矩阵设置时的软件回退，以及独立 IDF 解码器是否保留自身的颜色转换。`run_decode()` 还会检查彩色 JPEG 的 32 级中性灰阶在绿色通道中是否仍然可区分。
+
+接入摄像头后可单独调用 `run_camera()`。预热 3 帧后采集 30 帧 QVGA RGB565，每帧按质量 85、4:2:0 采样编码一次。插桩版对同一 JPEG 轮换执行软件解码（0）、IDF 有限范围硬解（4）和全范围硬解（1）。`CAM` 给出帧号、组别、压缩字节数、解码耗时（微秒）和相对于原始帧的 PSNR。默认在计时外逐像素计算，可能需要数分钟。可用 `run_camera(10, 37)` 快速采样。结果与场景有关。
+
 ## P4X-EYE 扩展诊断
 
-准备两份同版本、已初始化子模块的检出。将 `DIAG` 指向可丢弃且未修改的副本，从源码检出运行 `python tools/tests/vision_libs_p4_accel/instrument.py "$DIAG"`。仅在诊断副本构建，使用全新的配置和构建目录。独立测试在上方命令追加 `-D VISION_P4_DIAGNOSTIC=1`。固件使用仓库的 `--board ESP32_P4X_EYE` 命令，保持正常的组件管理器设置。诊断配置启用可选内核，独立应用还启用条码与私有硬解诊断。两个插桩镜像都不得发布。
+准备两份同版本、已初始化子模块的检出。将 `DIAG` 指向可丢弃且未修改的副本，从源码检出运行 `python tools/tests/vision_libs_p4_accel/instrument.py "$DIAG"`。仅在诊断副本构建，使用全新的配置和构建目录。独立测试在上方命令追加 `-D VISION_P4_DIAGNOSTIC=1`。固件使用仓库的 `--board ESP32_P4X_EYE` 命令，保持正常的组件管理器设置。诊断配置启用可选内核，独立应用还启用条码。两个插桩镜像都不得发布。
 
-只运行单个前台任务。A 禁用候选分派，B 允许分派。PIE 在汇编返回处计数，PPA 和固件 JPEG 在成功处计数，索引图合成记录 CPU 分支。掩码 1、2、4、8 分别代表 PIE、PPA、JPEG、索引 CPU。计数单位是内部调用，复合算子可能仅部分阶段加速。`OP`、`SW` 使用微秒，`HELP` 每批运行 64 次并折算单次纳秒。`complete=0` 表示内存统计不完整。相机保留测试只操作所有权状态，未启动传感器。模拟停止失败后，PPA 在重启前保持关闭。
+只运行单个前台任务。A 禁用候选分派，B 允许分派。PIE 在汇编返回处计数，PPA 和固件 JPEG 在成功处计数，索引图合成记录 CPU 分支。掩码 1、2、4、8、16 分别代表 PIE、PPA、JPEG 编码、索引 CPU、JPEG 解码。计数单位是内部调用，复合算子可能仅部分阶段加速。`OP`、`SW` 使用微秒，`HELP` 每批运行 64 次并折算单次纳秒。`complete=0` 表示内存统计不完整。相机保留测试只操作所有权状态，未启动传感器。模拟停止失败后，PPA 在重启前保持关闭。
 
 固件实测时依次拼接 `python_ab.py`、`python_sw.py`、`python_extra.py`，每次在末尾追加一个调用，通过已连接的 EV-MUX 会话执行。先执行 `run('all', 30)`，再分别执行 `sw`、`extra`、`orient` 和 `edges` 组。主机释放测试文件系统后，使用 `run('file', 30, path='/unique.jpg')` 和 `run('io', 30, path='/unique.bmp')` 测 JPG、BMP、PGM、PPM，逐次更换后缀。脚本拒绝覆盖已有文件。flush 用例要求预览队列可用，只检查编码。此配置预期内置调色板和 PNG 新编码不可用。
 
