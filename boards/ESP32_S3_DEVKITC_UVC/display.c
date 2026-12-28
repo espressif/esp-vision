@@ -180,6 +180,10 @@ esp_err_t esp_vision_board_display_init_panel(uint32_t width,
     *io_handle = NULL;
     *panel_handle = NULL;
 
+    if (s_spi_bus_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_lcd_panel_handle_t panel = NULL;
     size_t bounce_bytes = sizeof(s_dma_bounce_buf);
 
     const spi_bus_config_t buscfg = {
@@ -220,39 +224,46 @@ esp_err_t esp_vision_board_display_init_panel(uint32_t width,
         .bits_per_pixel = ESP_VISION_LCD_BPP,
     };
 
-    esp_lcd_panel_handle_t panel = NULL;
     ret = esp_lcd_new_panel_st7789(io, &panel_config, &panel);
+    if (ret != ESP_OK) {
+        goto fail;
+    }
+
+    ret = esp_lcd_panel_reset(panel);
+    if (ret != ESP_OK) {
+        goto fail;
+    }
+    ret = esp_lcd_panel_init(panel);
+    if (ret != ESP_OK) {
+        goto fail;
+    }
+    ret = esp_lcd_panel_invert_color(panel, ESP_VISION_LCD_INVERT_COLOR != 0);
+    if (ret != ESP_OK) {
+        goto fail;
+    }
+    ret = esp_lcd_panel_swap_xy(panel, ESP_VISION_LCD_SWAP_XY != 0);
+    if (ret != ESP_OK) {
+        goto fail;
+    }
+    ret = esp_lcd_panel_mirror(panel, ESP_VISION_LCD_MIRROR_X != 0, ESP_VISION_LCD_MIRROR_Y != 0);
+    if (ret != ESP_OK) {
+        goto fail;
+    }
+    ret = esp_lcd_panel_disp_on_off(panel, true);
     if (ret != ESP_OK) {
         goto fail;
     }
 
     s_st7789_draw_bitmap = panel->draw_bitmap;
     panel->draw_bitmap = esp_vision_st7789_draw_bitmap_chunked;
-
-    ret = esp_lcd_panel_reset(panel);
-    if (ret != ESP_OK) {
-        (void)esp_lcd_panel_del(panel);
-        goto fail;
-    }
-
-    ret = esp_lcd_panel_init(panel);
-    if (ret != ESP_OK) {
-        (void)esp_lcd_panel_del(panel);
-        goto fail;
-    }
-
-    (void)esp_lcd_panel_invert_color(panel, ESP_VISION_LCD_INVERT_COLOR != 0);
-    (void)esp_lcd_panel_swap_xy(panel, ESP_VISION_LCD_SWAP_XY != 0);
-    (void)esp_lcd_panel_mirror(panel,
-                               ESP_VISION_LCD_MIRROR_X != 0,
-                               ESP_VISION_LCD_MIRROR_Y != 0);
-    (void)esp_lcd_panel_disp_on_off(panel, true);
-
     *io_handle = io;
     *panel_handle = panel;
     return ESP_OK;
 
 fail:
+    if (panel != NULL) {
+        (void)esp_lcd_panel_del(panel);
+    }
     if (s_io_handle != NULL) {
         (void)esp_lcd_panel_io_del(s_io_handle);
         s_io_handle = NULL;

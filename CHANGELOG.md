@@ -128,6 +128,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 - Select the latest complete MJPEG image in a coalesced S3 DevKitC UVC buffer. Ignore stale wakeups and retry invalid frames within one snapshot timeout.
 
+- Recover ESP32_S3_DEVKITC_UVC camera streams after reconnects and failed mode changes. Preserve handles on close errors, release stream buffers on shutdown, isolate USB Host startup and rollback from VM notifications, and surface ST7789 setup failures.
+
 - Adapt ESP32_S3_DEVKITC_UVC camera pixel formats and JPEG decoding to Vision Libs and release the decoder workspace on deinitialization.
 
 - Keep the S3 USB device configuration out of the P4 and S31 auto-download host builds.

@@ -28,7 +28,7 @@ enum { ESP_OK, ESP_ERR_INVALID_STATE, ESP_ERR_INVALID_SIZE, ESP_ERR_NOT_FOUND,
 #define pdMS_TO_TICKS(ms) (ms)
 #define ESP_VISION_CAMERA_UVC_FRAME_TIMEOUT_MS 6
 #define esp_vision_camera_is_vm_task() true
-#define esp_vision_camera_is_ready() true
+#define esp_vision_camera_is_ready() (s_uvc.device_present)
 #define esp_vision_camera_frame_size() 8
 #define esp_vision_apply_flip_mirror(...) ((void)0)
 static struct {int width, height, output_pixfmt;} s_camera = {2, 2, 1};
