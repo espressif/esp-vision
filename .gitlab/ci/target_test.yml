@@ -162,3 +162,42 @@ target_test_p4x_vision_owner_reload_idf5.5.6:
         --require-all --verify-flash \
         --junit "logs/$BOARD-$IDF_LABEL-owner-reload-target-test.xml" \
         --log "logs/$BOARD-$IDF_LABEL-owner-reload-target-test.log"
+
+# Native codec timing needs a quiet CPU and driver wrappers. This opt-in
+# pair runs on the same factory-layout Korvo as the firmware acceptance job.
+native_jpeg_build_s31:
+  stage: build
+  needs: []
+  tags: [build]
+  rules: &native_jpeg_s31_rules
+    - if: '$ESP_VISION_TEST_JPEG_DECODE == "1" && $ESP_VISION_TEST_HARDWARE == "1" && $ESP_VISION_TEST_BOARD == "ESP32_S31_KORVO" && $ESP_VISION_TEST_IDF_IMAGE == "release-v6.1" && $ESP_VISION_DEVICE_CORE_ONLY != "1" && $ESP_VISION_IRISFW_ONLY != "1"'
+  image:
+    name: espressif/idf:release-v6.1
+    entrypoint: [""]
+  script:
+    - . /opt/esp/idf/export.sh
+    - |
+      export IDF_COMPONENT_MANAGER=0
+      out="$CI_PROJECT_DIR/build/native-jpeg"
+      idf.py -C tools/tests/vision_libs_p4_accel -B "$out" \
+        -D SDKCONFIG="$out/sdkconfig" -D SDKCONFIG_DEFAULTS=sdkconfig.s31 \
+        -D IDF_TARGET=esp32s31 -D VISION_HW_JPEG_DECODE=1 app
+  artifacts:
+    expire_in: 1 week
+    paths:
+      - build/native-jpeg/flash_app_args
+      - build/native-jpeg/vision_libs_p4_accel.bin
+      - build/native-jpeg/sdkconfig
+
+native_jpeg_test_s31:
+  extends: .target_test_s31_korvo
+  rules: *native_jpeg_s31_rules
+  needs: [native_jpeg_build_s31]
+  before_script:
+    - ': "${ESPPORT:?Configure ESPPORT for the Korvo runner UART device}"'
+  script:
+    - cd build/native-jpeg
+    - grep -qx '0x10000 vision_libs_p4_accel.bin' flash_app_args
+    - python3 -m esptool --chip esp32s31 --port "$ESPPORT" --baud "$ESPBAUD" write-flash @flash_app_args
+    - python3 -u "$CI_PROJECT_DIR/tools/tests/vision_libs_p4_accel/check_uart.py" "$ESPPORT"
+  artifacts: null

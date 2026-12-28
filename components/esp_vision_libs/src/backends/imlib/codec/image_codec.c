@@ -4,9 +4,6 @@
 #include "evl_image_internal.h"
 #include "file_utils.h"
 #include "validation_core.h"
-#ifdef ESP_VISION_LIBS_P4_JPEG_DECODE_DIAGNOSTIC
-#include "decode_diagnostic.h"
-#endif
 #include <limits.h>
 
 bool evl_native_jpeg_compress_rows(image_t *source, size_t stride, image_t *encoded,
@@ -48,42 +45,6 @@ static esp_vision_libs_status_t decode_preflight(codec_args_t *a)
     return evl_image_capacity(a->destination) ? ESP_VISION_LIBS_OK : ESP_VISION_LIBS_BUFFER_TOO_SMALL;
 }
 
-#ifdef ESP_VISION_LIBS_P4_JPEG_DECODE_DIAGNOSTIC
-typedef struct {
-    codec_args_t codec;
-    jpeg_decoder_handle_t engine;
-} jpeg_diagnostic_args_t;
-
-static esp_vision_libs_status_t decode_diagnostic(evl_imlib_scope_t *scope, void *opaque)
-{
-    (void)scope;
-    jpeg_diagnostic_args_t *args = opaque;
-    codec_args_t *a = &args->codec;
-    const esp_vision_libs_status_t status = decode_preflight(a);
-    return status == ESP_VISION_LIBS_OK ?
-           evl_jpeg_p4_decode_validated(args->engine, a->encoded, &a->info, a->destination) : status;
-}
-
-esp_vision_libs_status_t evl_jpeg_p4_decode_diagnostic(
-    esp_vision_libs_context_t context, jpeg_decoder_handle_t engine,
-    esp_vision_libs_bytes_view_t encoded, esp_vision_libs_image_buffer_t *destination)
-{
-    if (!context || !engine || !encoded.size_bytes || encoded.size_bytes > INT_MAX ||
-            !evl_api_array(encoded.data, encoded.size_bytes, 1) || !evl_api_destination(destination) ||
-            evl_image_readonly_alias(destination, encoded.data, encoded.size_bytes)) {
-        return ESP_VISION_LIBS_INVALID_ARGUMENT;
-    }
-    if (destination->format != ESP_VISION_LIBS_GRAY8 && destination->format != ESP_VISION_LIBS_RGB565_LE) {
-        return ESP_VISION_LIBS_UNSUPPORTED;
-    }
-    jpeg_diagnostic_args_t args = {
-        .codec = {.encoded = encoded, .destination = destination, .decode_codec = ESP_VISION_LIBS_CODEC_JPEG},
-        .engine = engine,
-    };
-    return evl_native_execute(context, decode_diagnostic, &args);
-}
-#endif
-
 static esp_vision_libs_status_t decode_execute(evl_imlib_scope_t *scope, void *opaque)
 {
     (void)scope;
@@ -95,7 +56,25 @@ static esp_vision_libs_status_t decode_execute(evl_imlib_scope_t *scope, void *o
     const pixformat_t destination_format = evl_image_pixformat(a->destination->format);
     image_t decoded;
     if (a->info.codec == ESP_VISION_LIBS_CODEC_JPEG) {
-        // The decoder initializes its output and can write the requested format directly.
+#if CONFIG_ESP_VISION_LIBS_HW_JPEG_DECODER
+        // Keep direct luma extraction and format conversion on the software path.
+        if (a->info.decoded_format == a->destination->format) {
+            esp_vision_libs_context_t context = evl_imlib_context(scope);
+            const evl_workspace_mark_t mark = evl_workspace_mark(context);
+            void *pixels = evl_hw_jpeg_decode(context, a->encoded, &a->info);
+            if (pixels) {
+                decoded = (image_t) {
+                    .w = a->info.width, .h = a->info.height, .pixfmt = destination_format, .data = pixels,
+                };
+                evl_image_commit(&decoded, a->destination, NULL);
+                return ESP_VISION_LIBS_OK;
+            }
+            // Reuse the same workspace even after a partially completed DMA.
+            if (evl_workspace_restore(context, mark) != ESP_VISION_LIBS_OK) {
+                return ESP_VISION_LIBS_BACKEND_ERROR;
+            }
+        }
+#endif
         decoded = image_allocate(a->info.width, a->info.height, destination_format, false);
         image_t encoded = {.w = decoded.w, .h = decoded.h, .pixfmt = PIXFORMAT_JPEG, .size = (uint32_t)a->encoded.size_bytes, .data = (void *)a->encoded.data};
         jpeg_decompress(&decoded, &encoded);

@@ -194,14 +194,15 @@ config ESP_VISION_LIBS_P4_JPEG_ENCODER
     help
         Allow explicit encoder handles with a reusable PSRAM output buffer.
         The fixed-buffer jpeg_encode_into function remains software-only.
-config ESP_VISION_LIBS_JPEG_DECODE_DIAGNOSTIC
-    bool "Build the ESP32-P4 JPEG hardware decode diagnostic"
-    default n
-    depends on IDF_TARGET_ESP32P4 && SOC_JPEG_DECODE_SUPPORTED && ESP_VISION_LIBS_CODEC
+config ESP_VISION_LIBS_HW_JPEG_DECODER
+    bool "Prefer hardware JPEG decoding on ESP32-P4 and ESP32-S31"
+    default y
+    depends on (IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S31) && SOC_JPEG_DECODE_SUPPORTED && ESP_VISION_LIBS_CODEC
     depends on SPIRAM && !SECURE_FLASH_ENC_ENABLED
     help
-        Build a private entry point for testing direct JPEG decode to
-        caller-owned DMA buffers. The public codec uses the software decoder.
+        Decode compatible baseline JPEGs into private PSRAM workspace.
+        Unsupported inputs or driver failures use the software decoder.
+        Disable for pixel-identical results with the software decoder.
 config ESP_VISION_LIBS_PNG_DECODE
     bool "PNG decoding"
     default n

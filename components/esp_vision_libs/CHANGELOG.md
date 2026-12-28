@@ -2,6 +2,10 @@
 
 Component versions are independent of the ESP-VISION firmware version. Entries describe source/package changes; registry availability is determined by the published version listing.
 
+## Unreleased
+
+- Prefer hardware JPEG decoding on ESP32-P4 and ESP32-S31 for compatible baseline images in Libs and MicroPython. ESP32-S3 continues to use software. Convert JPEG YCbCr to RGB565 at full range in the same DMA transfer to preserve shadows and highlights. Stage output in the existing workspace and retry in software when hardware cannot complete the decode.
+
 ## 0.1.0
 
 - Avoid a spurious ESP-DL model load error while constructing the empty Libs graph before loading the verified asset.

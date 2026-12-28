@@ -97,6 +97,8 @@ def software_cases(case, frame):
     expected = 'ESP-VISION S2'
     case('find_qrcodes', qr, lambda a: a.find_qrcodes(), 0, extract=code_check)
 
+    # Keep these software controls on partial MCUs. python_decode.py covers hardware.
+    r = frame(rgb, 158, 94)
     encoded = r.im.to_jpeg(quality=75, copy=True)
     case('jpeg.decode.rgb', r, lambda a: encoded.to_rgb565(copy=True), 0)
     case('jpeg.decode.gray', r, lambda a: encoded.to_grayscale(copy=True), 0)
