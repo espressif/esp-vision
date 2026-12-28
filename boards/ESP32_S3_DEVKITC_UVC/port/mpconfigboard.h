@@ -1,0 +1,36 @@
+#ifndef MICROPY_HW_BOARD_NAME
+#define MICROPY_HW_BOARD_NAME "ESP32-S3-DevKitC-1-UVC"
+#endif
+
+#ifndef MICROPY_HW_MCU_NAME
+#define MICROPY_HW_MCU_NAME "ESP32S3"
+#endif
+
+#define MICROPY_HW_USB_MANUFACTURER_STRING "ESP-VISION"
+#define MICROPY_HW_USB_PRODUCT_FS_STRING "ESP-VISION " MICROPY_HW_BOARD_NAME
+
+/*
+ * Native USB OTG (GPIO19 D-, GPIO20 D+) is dedicated to USB Host UVC camera.
+ * Host PC connects exclusively to the onboard UART0 Type-C bridge port.
+ */
+#define MICROPY_HW_ENABLE_USBDEV (0)
+#define MICROPY_HW_USB_CDC (0)
+#define MICROPY_HW_USB_MSC (0)
+#define MICROPY_HW_ESP_USB_SERIAL_JTAG (0)
+#define MICROPY_HW_ENABLE_USB_RUNTIME_DEVICE (0)
+#define MICROPY_HW_ENABLE_UART_REPL (1)
+
+#define MICROPY_PY_ESPNOW (0)
+#define MICROPY_HW_ENABLE_SDCARD (0)
+#define MICROPY_PY_BLUETOOTH (0)
+
+#ifndef MICROPY_PY_NETWORK_WLAN
+#define MICROPY_PY_NETWORK_WLAN (1)
+#endif
+
+#define MICROPY_HW_I2C0_SCL (9)
+#define MICROPY_HW_I2C0_SDA (8)
+
+#ifndef traceISR_EXIT_TO_SCHEDULER
+#define traceISR_EXIT_TO_SCHEDULER()
+#endif

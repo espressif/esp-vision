@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+# SPDX-License-Identifier: Apache-2.0
+
+dependencies:
+  espressif/usb_host_uvc:
+    version: "^2.5.1"
+    require: public
+  espressif/esp_new_jpeg:
+    version: "^1.0.0"
+    require: public

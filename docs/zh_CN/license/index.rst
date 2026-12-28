@@ -116,6 +116,10 @@ ESP-VISION 自有代码（``platform/``、大部分 ``modules/``、``boards/`` �
      - Component Registry
      - 相机驱动
      - Apache-2.0
+   * - `usb_host_uvc <https://github.com/espressif/esp-usb/tree/master/host/class/uvc/usb_host_uvc>`__
+     - Component Registry
+     - USB Host 摄像头驱动，用于 ``ESP32_S3_DEVKITC_UVC``
+     - Apache-2.0
    * - `ESP-IDF <https://github.com/espressif/esp-idf>`__
      - 外部 SDK
      - 构建系统、驱动和媒体组件

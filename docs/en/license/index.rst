@@ -116,6 +116,10 @@ The following table lists the direct dependencies most relevant to redistributio
      - Component Registry
      - Camera driver
      - Apache-2.0
+   * - `usb_host_uvc <https://github.com/espressif/esp-usb/tree/master/host/class/uvc/usb_host_uvc>`__
+     - Component Registry
+     - USB Host camera driver for ``ESP32_S3_DEVKITC_UVC``
+     - Apache-2.0
    * - `ESP-IDF <https://github.com/espressif/esp-idf>`__
      - External SDK
      - Build system, drivers, and media components

@@ -6,6 +6,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Added
 
+- Add `ESP32_S3_DEVKITC_UVC` for ESP32-S3-DevKitC-1 N16R8 with USB Host UVC camera, ST7789 SPI LCD and UART EV-MUX. Include it in the v5.5.6 firmware matrix and launchpad packaging job. Show the ST7789 and UVC breadboard wiring with labeled pins and standard USB wire colors in the docs and website hardware matrix.
+
 - Extend the existing preview check with optional fixed-window SDK timing at a selected frame size. Report the board, route, pixel format and mean JPEG size. Record UVC packet checksums, empty buffers, timestamp gaps and strict decode failures, with optional direct and concurrent camera tests.
 
 - Add firmware, online flashing and a board gallery entry for EQUES-EQ5M (`EQUES_EQ5M`), the ESP32-P4X camera module for the ESP-Vision AI Camera at CES 2027.
@@ -123,6 +125,14 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Do not expose `WIFI_AUTH_UNKNOWN` on ESP-IDF 6.0, where the native Wi-Fi enum does not define it (`WIFI_AUTH_MAX` remains 17). Enable it from ESP-IDF 6.1, where the constant exists.
 
 - Prevent large EV-MUX previews from being replaced repeatedly during CRC calculation. Use ROM CRC32 and resume USB output on transfer completion. EV-MUX previews omit payload CRC32 by default on all transports, including TCP observers. Set `ESP_VISION_PREVIEW_CRC32_ENABLE` to `1` in `boards/<BOARD>/boardconfig.h` to restore checksums for all previews on that board.
+
+- Select the latest complete MJPEG image in a coalesced S3 DevKitC UVC buffer. Ignore stale wakeups and retry invalid frames within one snapshot timeout.
+
+- Recover ESP32_S3_DEVKITC_UVC camera streams after reconnects and failed mode changes. Preserve handles on close errors, release stream buffers on shutdown, isolate USB Host startup and rollback from VM notifications, and surface ST7789 setup failures.
+
+- Adapt ESP32_S3_DEVKITC_UVC camera pixel formats and JPEG decoding to Vision Libs and release the decoder workspace on deinitialization.
+
+- Keep the S3 USB device configuration out of the P4 and S31 auto-download host builds.
 
 - Report unmounted USB MSC slots as not ready for load and eject while preserving writer state. Report disk capacity only for ready media, preserve active board-side storage leases during host requests, and scope EV-MUX session invalidation to leases.
 
