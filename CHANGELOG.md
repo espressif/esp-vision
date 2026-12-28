@@ -6,7 +6,7 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Added
 
-- Add `ESP32_S3_DEVKITC_UVC` for ESP32-S3-DevKitC-1 N16R8 with USB Host UVC camera, ST7789 SPI LCD and UART EV-MUX. Include it in the v5.5.6 firmware matrix and launchpad packaging job, and show the board image in docs and the website hardware matrix.
+- Add `ESP32_S3_DEVKITC_UVC` for ESP32-S3-DevKitC-1 N16R8 with USB Host UVC camera, ST7789 SPI LCD and UART EV-MUX. Include it in the v5.5.6 firmware matrix and launchpad packaging job. Show the ST7789 and UVC breadboard wiring with labeled pins and standard USB wire colors in the docs and website hardware matrix.
 
 - Extend the existing preview check with optional fixed-window SDK timing at a selected frame size. Report the board, route, pixel format and mean JPEG size. Record UVC packet checksums, empty buffers, timestamp gaps and strict decode failures, with optional direct and concurrent camera tests.
 
