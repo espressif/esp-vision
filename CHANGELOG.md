@@ -120,6 +120,10 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Fixed
 
+- Honor JPEG save regions in Python and preserve the original bytes when saving a complete JPEG. Prefer PSRAM for reusable software output on P4 builds with RTC memory in the heap.
+
+- Keep the hardware JPEG callback wrapper linked when a P4 or S31 application only uses PPA.
+
 - Decode small valid baseline JPEGs with optimized Huffman tables and allow full-size JPEG conversion into reusable grayscale or RGB565 images via `out=`.
 
 - Prevent a false ESP-DL `Fail to load model` error when Libs constructs an empty graph before loading the verified model.

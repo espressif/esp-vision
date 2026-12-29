@@ -133,6 +133,8 @@ JPEG quality trades encoded size for detail, and 4:2:0 chroma subsampling usuall
 
 ``Image(path)`` can load baseline and progressive JPEGs as compressed images. Loading preserves the encoded bytes. Operations that need decoded pixels require a JPEG mode supported by the firmware decoder. ``Image.save(path)`` accepts binary, grayscale, RGB565, Bayer and YUV422 images when saving to JPEG.
 
+When saving to JPEG, ``roi=(x, y, w, h)`` selects the region to encode. A full-image JPEG save copies the original bytes. Cropping an existing JPEG requires decoding and re-encoding it at the requested quality. If decoding fails, the destination file is left untouched.
+
 ESP32-S3 uses software decoding. ESP32-P4 and ESP32-S31 prefer hardware decoding for compatible baseline JPEGs, including grayscale to grayscale and common color inputs to RGB565. Incompatible inputs, color-to-grayscale conversion and driver failures use software. Pixel values can differ between decoders. Disable ``CONFIG_ESP_VISION_LIBS_HW_JPEG_DECODER`` at build time for reproducible software output.
 
 JPEG grayscale conversion and palette lookup use the decoded JPEG luma. Supplying ``rgb_channel`` selects a channel from the decoded color image.

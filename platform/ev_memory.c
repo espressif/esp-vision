@@ -172,6 +172,12 @@ void *esp_vision_memory_aligned_calloc(size_t alignment,
 
 void *esp_vision_memory_realloc(void *ptr, size_t size, uint32_t required_caps)
 {
+    return esp_vision_memory_realloc_preferred(ptr, size, required_caps, ESP_VISION_MEMORY_AUTO);
+}
+
+void *esp_vision_memory_realloc_preferred(void *ptr, size_t size, uint32_t required_caps,
+                                          esp_vision_memory_preference_t preference)
+{
     if (size == 0) {
         heap_caps_free(ptr);
         return NULL;
@@ -180,7 +186,7 @@ void *esp_vision_memory_realloc(void *ptr, size_t size, uint32_t required_caps)
     uint32_t caps[2];
     size_t count_caps = esp_vision_memory_get_caps_order(size,
                                                          required_caps,
-                                                         ESP_VISION_MEMORY_AUTO,
+                                                         preference,
                                                          caps);
     for (size_t i = 0; i < count_caps; ++i) {
         void *new_ptr = heap_caps_realloc(ptr, size, caps[i]);

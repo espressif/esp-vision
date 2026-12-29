@@ -31,6 +31,7 @@ REQUIRED = {
     "src/evl_utf8.c", "src/evl_utf8.h",
     "src/image/image.cmake", "src/evl_fill.h", "src/image/evl_yuv422.h",
     "src/backends/p4_jpeg/encoder.c",
+    "src/backends/hw_jpeg/decoder.c",
     "src/image/image_backend.h", "src/image/image_layout.c",
     "src/backends/imlib/image/image_color.c",
     "src/image/codec_backend.h", "src/image/image_codec.c", "src/image/jpeg_validate.c",

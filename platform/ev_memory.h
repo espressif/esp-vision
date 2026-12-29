@@ -36,6 +36,8 @@ void *esp_vision_memory_aligned_calloc(size_t alignment,
                                        size_t size,
                                        uint32_t required_caps);
 void *esp_vision_memory_realloc(void *ptr, size_t size, uint32_t required_caps);
+void *esp_vision_memory_realloc_preferred(void *ptr, size_t size, uint32_t required_caps,
+                                          esp_vision_memory_preference_t preference);
 
 /* Admission snapshot for discretionary allocations. Uncalibrated boards have no floor. */
 typedef enum {

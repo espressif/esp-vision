@@ -80,6 +80,9 @@ def check_jpeg(data, src, sampling):
     assert data[i + 9] == (1 if src.fmt == G else 3), 'channels'
     assert data[i + 11] == sampling, 'sampling'
     encoded = image.Image(src.w, src.h, image.JPEG, buffer=data)
+    # Both encoders must be scored with the same decoder. The timed
+    # operation's counters have already been captured by case().
+    image._ab(0)
     out = encoded.to_grayscale(copy=True) if src.fmt == G else encoded.to_rgb565(copy=True)
     pixels = out.bytearray()
     error = 0
@@ -106,7 +109,7 @@ def run(group='all', n=30, only='', path=None, raw=True):
     print('PYBEGIN', group, machine.freq(), n, only)
     totals = [0, 0]
 
-    def case(name, src, fn, expect, others=(), sampling=0, out=None, extract=None):
+    def case(name, src, fn, expect, others=(), sampling=0, out=None, extract=None, reference=None):
         if only and only not in name:
             return
         gc.collect()
@@ -169,7 +172,7 @@ def run(group='all', n=30, only='', path=None, raw=True):
                     if signatures[arm] is None:
                         signatures[arm] = sig
                         if sampling:
-                            metrics[arm] = check_jpeg(data, src, sampling)
+                            metrics[arm] = check_jpeg(data, reference or src, sampling)
                     assert sig == signatures[arm], 'unstable output'
                     result = data = arg = None
 
@@ -361,15 +364,20 @@ def run(group='all', n=30, only='', path=None, raw=True):
                 ext = path[-3:]
                 src = frame(G if ext == 'pgm' else R, 80, 64)
                 src.im.save(path)
-                case('save.' + ext, src, lambda a: a.save(path), 0)
+                # Saving renders into a temporary image first. The 160-byte
+                # RGB565 rows use PIE. The BMP/PNM codecs themselves use C.
+                case('save.' + ext, src, lambda a: a.save(path), PIE if src.fmt == R else 0)
                 case('load.' + ext, src, lambda a: image.Image(path), 0)
             else:
                 r = rgb_chart(frame(R, 240, 320))
                 case('save.full', r, lambda a: a.save(path, quality=40), JPEG, sampling=33)
-                case('save.roi', r, lambda a: a.save(path, quality=40, roi=(16, 16, 160, 160)), JPEG, sampling=33)
+                crop = frame(R, 160, 160)
+                crop.initial = b''.join(r.initial[2 * (y * r.w + 16):2 * (y * r.w + 176)] for y in range(16, 176))
+                case('save.roi', r, lambda a: a.save(path, quality=40, roi=(16, 16, 160, 160)),
+                     0, sampling=33, reference=crop)
                 encoded = r.im.to_jpeg(quality=40, copy=True)
                 saved = bytes(encoded.bytearray())
-                case('save.passthrough', r, lambda a: encoded.save(path, roi=(16, 16, 160, 160)), 0,
+                case('save.passthrough', r, lambda a: encoded.save(path), 0,
                      sampling=33, extract=lambda result: saved)
                 encoded.save(path)
                 case('load.jpg', r, lambda a: image.Image(path), 0, extract=lambda result: bytes(result.bytearray()))

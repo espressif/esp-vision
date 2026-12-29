@@ -845,7 +845,14 @@ static esp_vision_libs_status_t reserve_cpu_jpeg(void *user, size_t minimum, voi
 {
     esp_vision_libs_bytes_buffer_t *scratch = user;
     if (scratch->capacity_bytes < minimum) {
+#if defined(CONFIG_IDF_TARGET_ESP32P4) && CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP
+        // Small buffers can land in LP SRAM on P4. Byte-wise JPEG writes and
+        // publishing the result are slow there. Keep internal RAM as fallback.
+        void *larger = esp_vision_memory_realloc_preferred(scratch->data, minimum, MALLOC_CAP_8BIT,
+                                                           ESP_VISION_MEMORY_PREFER_SPIRAM);
+#else
         void *larger = esp_vision_memory_realloc(scratch->data, minimum, MALLOC_CAP_8BIT);
+#endif
         if (!larger) {
             return ESP_VISION_LIBS_NO_MEMORY;
         }

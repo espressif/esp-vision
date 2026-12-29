@@ -488,6 +488,7 @@ class Image:
     #: Save the image to a file; the format is inferred from the extension. PNG encoding is not enabled in current firmware.
     #: path: destination path.
     #: roi: optional source rectangle (x, y, w, h).
+    #: Cropping a JPEG decodes and re-encodes it. Full-image JPEG saves preserve the encoded bytes.
     #: quality: JPEG quality from 1 to 100 when saving as JPEG.
     def save(self, path: str, *, roi: RectLike | None = None, quality: int = 50) -> Image: ...
 

@@ -191,7 +191,11 @@ idf_component_register(
 )
 target_compile_features(${COMPONENT_LIB} PRIVATE c_std_11 cxx_std_17)
 if(CONFIG_ESP_VISION_LIBS_HW_JPEG_DECODER)
-    target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=dma2d_register_rx_event_callbacks")
+    # A PPA-only consumer can introduce its DMA2D reference after the Libs archive was scanned.
+    # Pull in the wrapper even when no JPEG decode symbol is otherwise referenced.
+    target_link_options(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=dma2d_register_rx_event_callbacks"
+        "-Wl,--undefined=__wrap_dma2d_register_rx_event_callbacks")
 endif()
 if(CONFIG_ESP_VISION_LIBS_TFLITE)
     include("${CMAKE_CURRENT_LIST_DIR}/cmake/tflite_oom.cmake")

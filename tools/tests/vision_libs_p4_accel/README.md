@@ -2,6 +2,8 @@
 
 This standalone ESP-IDF test uses synthetic PSRAM images. It needs an ESP32-P4 with PSRAM, flash encryption disabled and USB Serial/JTAG. It does not use a camera, display or application frame loop.
 
+On a normal MicroPython firmware build, execute `python_save.py` and call `run_save("crop-test.jpg")` with an unused filename on a writable volume. It checks grayscale, RGB565 and JPEG crops, edge clipping, source integrity and full JPEG passthrough. Expect `SAVE_ROI_PASS`. The test removes its own output.
+
 From the repository root with ESP-IDF active, select an external build directory and build only the test application.
 
 ```sh
@@ -50,7 +52,7 @@ Use a single foreground task. Arm A suppresses candidate dispatch and arm B perm
 
 For the Python image, concatenate `python_ab.py`, `python_sw.py` and `python_extra.py` in that order, then append one invocation per run. Run through a connected EV-MUX session. Use `run('all', 30)`, then repeat with `sw`, `extra`, `orient` and `edges`. Use `run('file', 30, path='/unique.jpg')` and `run('io', 30, path='/unique.bmp')` with fresh paths for JPG, BMP, PGM and PPM. The host must release the test filesystem first. Existing files are refused. The flush case requires preview capacity and checks encoding only. This profile expects disabled built-in palettes and PNG encoding.
 
-Check every `PYEND` and individual `PYAB` record. Compare digests, guards, hit masks, median and P95. JPEG `review` requires checking decoded dimensions, sampling, size and quality. PSNR samples 512 pixels. Python heap deltas exclude native allocations. Results describe this configuration only. Separate default builds are required to evaluate changes to shipping settings.
+Check every `PYEND` and individual `PYAB` record. Compare digests, guards, hit masks, median and P95. JPEG `review` requires checking decoded dimensions, sampling, size and quality. Use the same software decoder for both encoders and sample 512 pixels for PSNR. Saving RGB565 to BMP or PPM can count PIE rows during the intermediate render. The file codec itself runs on the CPU. Python heap deltas exclude native allocations. Results describe this configuration only. Separate default builds are required to evaluate changes to shipping settings.
 
 Run `soak()` separately to check 1,000 threshold and 1,000 grayscale encoding calls. The flush test waits 130 ms outside each timed invocation to let preview slots drain.
 

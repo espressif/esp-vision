@@ -2,6 +2,8 @@
 
 该独立 ESP-IDF 测试使用 PSRAM 中的合成图像，需要带 PSRAM 的 ESP32-P4、关闭 Flash 加密并使用 USB Serial/JTAG。测试不依赖摄像头、显示屏或应用帧循环。
 
+在无插桩的 MicroPython 固件上执行 `python_save.py`，在可写卷上选用不存在的文件名调用 `run_save("crop-test.jpg")`。测试覆盖灰度、RGB565 和 JPEG 裁剪、越界截取、源图不变及整图 JPEG 透传。成功时输出 `SAVE_ROI_PASS`，测试会清理自己创建的文件。
+
 激活 ESP-IDF 环境后，在仓库根目录指定外部构建目录，仅构建测试应用。
 
 ```sh
@@ -50,7 +52,7 @@ idf.py -C tools/tests/vision_libs_p4_accel -B "$ESP_VISION_WORK_DIR/s31-accel" \
 
 固件实测时依次拼接 `python_ab.py`、`python_sw.py`、`python_extra.py`，每次在末尾追加一个调用，通过已连接的 EV-MUX 会话执行。先执行 `run('all', 30)`，再分别执行 `sw`、`extra`、`orient` 和 `edges` 组。主机释放测试文件系统后，使用 `run('file', 30, path='/unique.jpg')` 和 `run('io', 30, path='/unique.bmp')` 测 JPG、BMP、PGM、PPM，逐次更换后缀。脚本拒绝覆盖已有文件。flush 用例要求预览队列可用，只检查编码。此配置预期内置调色板和 PNG 新编码不可用。
 
-逐项核查 `PYEND` 和 `PYAB`，对照摘要、保护字节、命中掩码、中位数与 P95。JPEG 标记 `review` 时另查解码尺寸、采样、字节数和质量。PSNR 抽取 512 点。Python 堆差值不含原生分配。结果仅代表当前配置，变更发布默认值前须另测默认构建。
+逐项核查 `PYEND` 和 `PYAB`，对照摘要、保护字节、命中掩码、中位数与 P95。JPEG 标记 `review` 时另查解码尺寸、采样、字节数和质量。两组编码结果均使用软件解码，抽取 512 点计算 PSNR。保存 RGB565 到 BMP 或 PPM 时，中间渲染步骤可命中 PIE 行拷贝，文件编码本身使用 CPU。Python 堆差值不含原生分配。结果仅代表当前配置，变更发布默认值前须另测默认构建。
 
 单独执行 `soak()` 可检查 1,000 次阈值和 1,000 次灰度编码。flush 测试在每次计时前等待 130 ms，给预览队列留出传输时间。
 

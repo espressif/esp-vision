@@ -291,7 +291,7 @@ static bool measure(const example_t *test, unsigned offset, uint8_t *const *buff
 {
     const bool boundary = test->op == BINARY && test->parameter > 1;
     const bool qvga = test->op == ORIENT || test->op == CLEAR ||
-                      (test->op == RECTANGLE && test->parameter == 320) ||
+                      ((test->op == RECTANGLE || test->op == CONVERT) && test->parameter == 320) ||
                       (test->op == COMPOSITE && test->input == RGB);
     unsigned width = qvga ? 320 : 160;
     if (boundary) {
@@ -305,7 +305,10 @@ static bool measure(const example_t *test, unsigned offset, uint8_t *const *buff
     }
     unsigned expected = offset ? 0 : test->backend;
     const bool gray_threshold = (test->op == BINARY || test->op == COMPACT) && test->output == G8;
-    if (offset && (test->op == CLEAR || test->op == RECTANGLE || gray_threshold)) {
+    // The +4 B YUV and RGB rows have a common aligned body after six scalar pixels.
+    const bool yuv_rgb = test->op == CONVERT && test->output == RGB &&
+                         (test->input == ESP_VISION_LIBS_YUYV422 || test->input == ESP_VISION_LIBS_YVYU422);
+    if (offset && (test->op == CLEAR || test->op == RECTANGLE || gray_threshold || yuv_rgb)) {
         expected = PIE;
     }
 #if CONFIG_SPIRAM_SPEED == 250
@@ -495,6 +498,16 @@ void run_operators(void)
     reserved.backend = 0;
     failed += !measure(&reserved, 0, buffers);
     total += 3;
+    // Match the packed 320x240 YUYV benchmark in the component README.
+    static const example_t yuv[] = {
+        {"yuyv.qvga.rgb", CONVERT, ESP_VISION_LIBS_YUYV422, RGB, PIE, 320, NULL},
+        {"yvyu.qvga.rgb", CONVERT, ESP_VISION_LIBS_YVYU422, RGB, PIE, 320, NULL},
+    };
+    for (unsigned i = 0; i < sizeof(yuv) / sizeof(yuv[0]); ++i) {
+        failed += !measure(&yuv[i], 0, buffers);
+        failed += !measure(&yuv[i], 4, buffers);
+        total += 2;
+    }
 cleanup:
     evtest_reset(1);
     while (allocated) {

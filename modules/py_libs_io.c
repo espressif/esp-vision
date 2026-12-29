@@ -106,11 +106,17 @@ void py_libs_save_image(image_t *image, const char *path, const rectangle_t *roi
         return;
     }
     if (jpeg) {
-        image_t encoded = *image;
-        if (image->pixfmt != PIXFORMAT_JPEG) {
-            encoded.pixfmt = PIXFORMAT_JPEG;
-            py_libs_encode(image, &encoded, NULL, NULL, quality, JPEG_SUBSAMPLING_AUTO);
+        const bool crop = roi->x || roi->y || roi->w != image->w || roi->h != image->h;
+        if (!crop && image->pixfmt == PIXFORMAT_JPEG) {
+            write_bytes(path, image->data, image->size);
+            return;
         }
+        image_t encoded = {.w = roi->w, .h = roi->h, .pixfmt = PIXFORMAT_JPEG};
+        esp_vision_libs_transform_config_t transform;
+        if (crop) {
+            transform = py_libs_transform(IMAGE_HINT_BLACK_BACKGROUND, 1, 1, -1, 255, NULL, NULL);
+        }
+        py_libs_encode(image, &encoded, crop ? roi : NULL, crop ? &transform : NULL, quality, JPEG_SUBSAMPLING_AUTO);
         write_bytes(path, encoded.data, encoded.size);
         return;
     }
