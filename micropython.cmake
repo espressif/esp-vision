@@ -54,6 +54,7 @@ endif()
 if(CONFIG_ESP_VISION_LIBS_ESPDL)
     list(APPEND ESP_VISION_MODULE_SOURCES
         ${ESP_VISION_ROOT}/modules/py_espdl.cpp
+        ${ESP_VISION_ROOT}/platform/pose_worker.cpp
     )
 endif()
 

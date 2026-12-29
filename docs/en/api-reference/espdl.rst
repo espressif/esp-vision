@@ -122,6 +122,10 @@ Pose Estimation
 
 Each pose result contains 17 COCO keypoints. A point with confidence below 0.5 is returned as ``(0, 0)`` and should be skipped before drawing or computing joint geometry.
 
+On dual-core ESP32-P4 builds with external task stacks enabled, ``pose.detect_while(img, service)`` returns the same results as ``detect(img)``. It copies the input before starting native inference on the other core. The VM calls ``service()`` with no arguments while it waits. Keep the callback short. Its return value is ignored and the number of calls is not guaranteed. The callback may reuse the original image buffer. A 320×240 RGB565 snapshot takes 153,600 bytes plus result storage. The model reuses this PSRAM until ``deinit()``. The shared worker retains its 16 KiB stack for later calls.
+
+Call from the main VM task. Only one serviced detection can run at a time. Calling ``detect()``, ``set_thresholds()`` or ``deinit()`` on the active detector raises ``RuntimeError``. A callback exception or interrupt propagates after the native job finishes. If snapshot allocation fails, ``MemoryError`` is raised before any callback. Use ``hasattr(pose, "detect_while")`` to check availability and call ``pose.detect(img)`` on other targets.
+
 Adjust Thresholds at Runtime
 ----------------------------
 

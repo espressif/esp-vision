@@ -26,6 +26,7 @@ class PythonEspdlTaskTests(unittest.TestCase):
             "static esp_vision_libs_pose_task_config_t pose_config(",
             "static esp_vision_libs_classifier_config_t classifier_config(",
             "static mp_obj_t detection_tuple(",
+            "static void append_poses(",
             "static mp_obj_t espdl_detect(",
             "static mp_obj_t espdl_classify(",
         ))

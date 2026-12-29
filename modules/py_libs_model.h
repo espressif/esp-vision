@@ -15,6 +15,8 @@ typedef struct py_libs_owner {
     esp_vision_libs_tracker_t tracker;
     uint8_t *assets[3];
     size_t asset_sizes[3];
+    uint8_t *pose_storage;
+    size_t pose_capacity;
 } py_libs_owner_t;
 typedef struct {
     nlr_jump_callback_node_t callback;

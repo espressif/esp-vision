@@ -96,6 +96,7 @@ esp_vision_libs_status_t py_libs_owner_close(py_libs_owner_t **address)
         entry = &(*entry)->next;
     }
     *entry = owner->next;
+    free(owner->pose_storage);
     free(owner);
     *address = NULL;
     return ESP_VISION_LIBS_OK;

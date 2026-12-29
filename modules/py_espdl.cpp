@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include "py_libs.h"
+#include "pose_worker.h"
 #include "py_libs_model.h"
 #include "esp_vision_libs/task/detection.h"
 #include "esp_vision_libs/task/pose.h"
@@ -39,9 +40,25 @@ extern const mp_obj_type_t espdl_yolo11n_pose_type;
 typedef espdl_object_t espdl_imagenet_cls_obj_t;
 extern const mp_obj_type_t espdl_imagenet_cls_type;
 
+#if ESP_VISION_POSE_WORKER
+// Protected by the VM lock. The owner stays busy even if the worker finishes
+// before the current service callback returns.
+static py_libs_owner_t *pose_owner;
+
+static void check_pose_owner(const py_libs_owner_t *owner)
+{
+    if (pose_owner && pose_owner == owner) {
+        py_libs_check(ESP_VISION_LIBS_BUSY);
+    }
+}
+#endif
+
 // Keep the ESP-DL Python lifecycle contract independent of generic Libs errors.
 static void espdl_ensure_active(const py_libs_owner_t *owner)
 {
+#if ESP_VISION_POSE_WORKER
+    check_pose_owner(owner);
+#endif
     if (!owner || (!owner->model && !owner->tracker)) {
         mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("Model is deinitialized"));
     }
@@ -142,6 +159,9 @@ static esp_vision_libs_classifier_config_t classifier_config(const espdl_object_
 static mp_obj_t espdl_deinit(mp_obj_t self_in)
 {
     auto *self = (espdl_object_t *)MP_OBJ_TO_PTR(self_in);
+#if ESP_VISION_POSE_WORKER
+    check_pose_owner(self->owner);
+#endif
     py_libs_check(py_libs_owner_close(&self->owner));
     return mp_const_none;
 }
@@ -525,6 +545,76 @@ static mp_obj_t detection_tuple(const esp_vision_libs_detection_t &value, mp_obj
                         };
     return mp_obj_new_tuple(keypoints == MP_OBJ_NULL ? 6 : 7, items);
 }
+static void append_poses(mp_obj_t results, const esp_vision_libs_pose_buffer_t &poses,
+                         const esp_vision_libs_keypoint_buffer_t &points)
+{
+    for (size_t i = 0; i < poses.count; ++i) {
+        mp_obj_t keypoints = mp_obj_new_list(0, nullptr);
+        auto range = poses.items[i].keypoints;
+        for (size_t j = 0; j < range.count; ++j) {
+            auto &point = points.items[range.offset + j];
+            mp_obj_t xy[2] = {mp_obj_new_int(int(point.x)), mp_obj_new_int(int(point.y))};
+            mp_obj_list_append(keypoints, mp_obj_new_tuple(2, xy));
+        }
+        mp_obj_list_append(results, detection_tuple(poses.items[i].detection, keypoints));
+    }
+}
+
+#if ESP_VISION_POSE_WORKER
+static void finish_pose(void *)
+{
+    // Also runs during non-local exits (callback exceptions and Ctrl-C).
+    // Do not enter Python again while draining the job on the VM stack.
+    while (esp_vision_pose_pending()) {
+        esp_vision_pose_wait_tick();
+    }
+    pose_owner = nullptr;
+}
+
+static mp_obj_t espdl_detect_while(mp_obj_t self_in, mp_obj_t image_in, mp_obj_t service)
+{
+    if (!mp_obj_is_type(self_in, &espdl_yolo11n_pose_type)) {
+        mp_raise_TypeError(MP_ERROR_TEXT("expected YOLO11nPose"));
+    }
+    auto *self = static_cast<espdl_object_t *>(MP_OBJ_TO_PTR(self_in));
+    espdl_ensure_active(self->owner);
+    if (pose_owner) {
+        py_libs_check(ESP_VISION_LIBS_BUSY);
+    }
+    if (!mp_obj_is_callable(service)) {
+        mp_raise_TypeError(MP_ERROR_TEXT("expected callable service"));
+    }
+    auto image = py_libs_image(espdl_get_image(image_in));
+    if (image.format != ESP_VISION_LIBS_RGB565_LE && image.format != ESP_VISION_LIBS_GRAY8) {
+        py_libs_check(ESP_VISION_LIBS_UNSUPPORTED);
+    }
+    esp_vision_pose_job_t job = {
+        self->owner->model, image, pose_config(self),
+        {self->score_thr, self->nms_thr, 0.5f, size_t(self->topk)}, {}, {}, ESP_VISION_LIBS_BUSY
+    };
+    // Keep the finalisable wrapper rooted across arbitrary Python callbacks.
+    volatile mp_obj_t root = self_in;
+    py_libs_check(esp_vision_pose_start(&job, &self->owner->pose_storage, &self->owner->pose_capacity));
+    pose_owner = self->owner;
+    nlr_jump_callback_node_t cleanup;
+    nlr_push_jump_callback(&cleanup, finish_pose);
+    while (esp_vision_pose_pending()) {
+        mp_handle_pending(MP_HANDLE_PENDING_CALLBACKS_AND_EXCEPTIONS);
+        mp_call_function_0(service);
+        if (esp_vision_pose_pending()) {
+            esp_vision_pose_wait_tick();
+        }
+    }
+    py_libs_check(job.status);
+    mp_obj_t results = mp_obj_new_list(0, nullptr);
+    append_poses(results, job.poses, job.points);
+    nlr_pop_jump_callback(true);
+    (void)root;
+    return results;
+}
+static MP_DEFINE_CONST_FUN_OBJ_3(espdl_detect_while_obj, espdl_detect_while);
+#endif
+
 static mp_obj_t espdl_detect(mp_obj_t self_in, mp_obj_t image_in)
 {
     auto *self = (espdl_object_t *)MP_OBJ_TO_PTR(self_in); espdl_ensure_active(self->owner);
@@ -536,16 +626,7 @@ static mp_obj_t espdl_detect(mp_obj_t self_in, mp_obj_t image_in)
         esp_vision_libs_pose_buffer_t poses = {m_new(esp_vision_libs_pose_t, self->topk), size_t(self->topk), 0, 0};
         esp_vision_libs_keypoint_buffer_t points = {m_new(esp_vision_libs_keypoint_t, self->topk * 17), size_t(self->topk) * 17, 0, 0};
         py_libs_check(esp_vision_libs_pose_task_run(self->owner->model, &image, &config, &options, &poses, &points));
-        for (size_t i = 0; i < poses.count; ++i) {
-            mp_obj_t keypoints = mp_obj_new_list(0, nullptr);
-            auto range = poses.items[i].keypoints;
-            for (size_t j = 0; j < range.count; ++j) {
-                auto &point = points.items[range.offset + j];
-                mp_obj_t xy[2] = {mp_obj_new_int(int(point.x)), mp_obj_new_int(int(point.y))};
-                mp_obj_list_append(keypoints, mp_obj_new_tuple(2, xy));
-            }
-            mp_obj_list_append(results, detection_tuple(poses.items[i].detection, keypoints));
-        }
+        append_poses(results, poses, points);
     } else {
         auto config = detector_config(self);
         esp_vision_libs_detect_config_t options = {self->score_thr, self->nms_thr, size_t(self->topk)};
@@ -810,6 +891,9 @@ static const mp_rom_map_elem_t espdl_yolo11n_pose_locals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&espdl_deinit_obj)},
     {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&espdl_deinit_obj)},
     {MP_ROM_QSTR(MP_QSTR_detect), MP_ROM_PTR(&espdl_detect_obj)},
+#if ESP_VISION_POSE_WORKER
+    {MP_ROM_QSTR(MP_QSTR_detect_while), MP_ROM_PTR(&espdl_detect_while_obj)},
+#endif
     {MP_ROM_QSTR(MP_QSTR_set_thresholds), MP_ROM_PTR(&espdl_yolo11n_pose_set_thresholds_obj)},
 };
 static MP_DEFINE_CONST_DICT(espdl_yolo11n_pose_locals_dict, espdl_yolo11n_pose_locals_dict_table);

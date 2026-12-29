@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Callable, Sequence
 
 from image import Image
 
@@ -191,6 +191,8 @@ class YOLO11nPose:
     #: image: RGB565 or grayscale image.
     #: Returns 17 COCO keypoints for each person.
     def detect(self, image: Image) -> list[PoseDetection]: ...
+    #: Dual-core ESP32-P4 with external task stacks only. Run service() on the VM while detecting a snapshot.
+    def detect_while(self, image: Image, service: Callable[[], object], /) -> list[PoseDetection]: ...
     #: Update detector thresholds.
     #: score: new confidence threshold, or None to keep current value.
     #: nms: new NMS threshold, or None to keep current value.
