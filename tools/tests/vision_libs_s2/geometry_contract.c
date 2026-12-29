@@ -66,6 +66,36 @@ int vision_libs_s2_geometry_contract(void)
         text, 1
     }, &font));
     CHECK(lit(pixels, sizeof(pixels)) > 0 && pixels[31 * 32 + 31] == 0);
+    // Compare every printable ASCII glyph against the mirrored scalar path.
+    // Left/top clipping and zoom four also cover the last visible row.
+    for (unsigned zoom = 1; zoom <= 4; ++zoom) {
+        esp_vision_libs_text_config_t style = font;
+        style.scale = (float)zoom;
+        for (uint8_t ch = 32; ch <= 126; ++ch) {
+            uint8_t ordinary[32 * 40], mirrored[32 * 40];
+            memset(ordinary, 37, sizeof(ordinary));
+            memset(mirrored, 37, sizeof(mirrored));
+            esp_vision_libs_image_buffer_t target = {ordinary, sizeof(ordinary), 32, 40, 32, ESP_VISION_LIBS_GRAY8};
+            const esp_vision_libs_bytes_view_t label = {&ch, 1};
+            style.char_hmirror = false;
+            OK(esp_vision_libs_draw_text(context, &target, (esp_vision_libs_point_t) {
+                -1, -2
+            }, label, &style));
+            target.data = mirrored;
+            style.char_hmirror = true;
+            OK(esp_vision_libs_draw_text(context, &target, (esp_vision_libs_point_t) {
+                0, 0
+            }, label, &style));
+            for (int y = 0; y < 40; ++y) {
+                for (int x = 0; x < 32; ++x) {
+                    const int mx = (int)(8 * zoom) - 2 - x;
+                    const int my = y + 2;
+                    const int expected = mx >= 0 && my < 40 ? mirrored[my * 32 + mx] : 37;
+                    CHECK(ordinary[y * 32 + x] == expected);
+                }
+            }
+        }
+    }
     memcpy(filtered, pixels, sizeof(pixels));
     const esp_vision_libs_point_t origin = {0, 0};
     const esp_vision_libs_bytes_view_t empty = {NULL, 0};

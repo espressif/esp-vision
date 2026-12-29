@@ -615,10 +615,12 @@ static esp_vision_libs_status_t gray8_histeq(esp_vision_libs_context_t context,
         // The legacy operation measures the entire frame and only commits ROI.
         evl_image_gray8_counts(source, NULL, NULL, map);
         const float scale = 255 / (float)(source->width * source->height);
+        // Pack the byte lookup into consumed counts, leaving future counts untouched.
+        uint8_t *lut = memory;
         uint32_t sum = 0;
         for (size_t i = 0; i < 256; ++i) {
             sum += map[i];
-            map[i] = (uint32_t)(scale * sum);
+            lut[i] = (uint8_t)(uint32_t)(scale * sum);
         }
         const size_t width = source->width, height = source->height;
         const size_t x0 = roi ? (size_t)roi->x : 0, y0 = roi ? (size_t)roi->y : 0;
@@ -634,8 +636,17 @@ static esp_vision_libs_status_t gray8_histeq(esp_vision_libs_context_t context,
                     memcpy(output, input, x0);
                     memcpy(output + x1, input + x1, width - x1);
                 }
-                for (size_t x = x0; x < x1; ++x) {
-                    output[x] = map[input[x]];
+                size_t x = x0;
+                for (; x1 - x >= 4; x += 4) {
+                    const uint8_t a = lut[input[x]], b = lut[input[x + 1]];
+                    const uint8_t c = lut[input[x + 2]], d = lut[input[x + 3]];
+                    output[x] = a;
+                    output[x + 1] = b;
+                    output[x + 2] = c;
+                    output[x + 3] = d;
+                }
+                for (; x < x1; ++x) {
+                    output[x] = lut[input[x]];
                 }
             } else if (!in_place) {
                 memcpy(output, input, width);
@@ -1059,7 +1070,7 @@ static uint8_t canny_direction(int vx, int vy)
     return degrees < 112.0f ? 2 : 3;
 }
 
-static void canny_gradient_row(const uint8_t *center, size_t stride, size_t width, canny_gradient_t *output)
+static void canny_gradient_row(const uint8_t *center, size_t stride, size_t width, int low_squared, canny_gradient_t *output)
 {
     const uint8_t *top = center - stride, *bottom = center + stride;
     output[0].magnitude = 0;
@@ -1067,7 +1078,14 @@ static void canny_gradient_row(const uint8_t *center, size_t stride, size_t widt
         const int tl = top[x - 1], tr = top[x + 1], bl = bottom[x - 1], br = bottom[x + 1];
         const int vx = (tl - tr) + 2 * (center[x - 1] - center[x + 1]) + (bl - br);
         const int vy = (tl + 2 * top[x] + tr) - (bl + 2 * bottom[x] + br);
-        output[x].magnitude = (uint16_t)sqrtf(vx * vx + vy * vy);
+        const int squared = vx * vx + vy * vy;
+        // A gradient below low cannot survive suppression or support a weak
+        // neighbor. Every retained center strictly exceeds it. Keep ties.
+        if (squared < low_squared) {
+            output[x].magnitude = 0;
+            continue;
+        }
+        output[x].magnitude = (uint16_t)sqrtf(squared);
         output[x].direction = canny_direction(vx, vy);
     }
     output[width - 1].magnitude = 0;
@@ -1124,13 +1142,14 @@ static void canny_gray8(const esp_vision_libs_image_view_t *source, const esp_vi
     canny_gradient_t *prev = gradient, *center = gradient + width, *next = gradient + 2 * width;
     const size_t row_bytes = width * sizeof(*gradient);
     memset(prev, 0, row_bytes);
-    canny_gradient_row(pixels + stride, stride, width, center);
+    const int low_squared = config->low_threshold * config->low_threshold;
+    canny_gradient_row(pixels + stride, stride, width, low_squared, center);
     memset(pixels, 0, width);
     uint64_t last_yield = evl_port_now_us();
     for (size_t y = 1; y + 1 < height; ++y) {
         uint8_t *row = pixels + y * stride;
         if (y + 2 < height) {
-            canny_gradient_row(row + stride, stride, width, next);
+            canny_gradient_row(row + stride, stride, width, low_squared, next);
         } else {
             memset(next, 0, row_bytes);
         }

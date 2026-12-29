@@ -236,6 +236,21 @@ static void gray3_row_c(const uint8_t *top, const uint8_t *center, const uint8_t
     const bool morphology = erode || dilate;
     unsigned left = gray3_column(top, center, bottom, begin ? begin - 1 : begin, morphology);
     unsigned middle = gray3_column(top, center, bottom, begin, morphology);
+    if (filter.op == FILTER_MEAN && !filter.threshold) {
+        // Reuse each vertical sum for three outputs. Leave the last pixel
+        // to the common loop so the right border is replicated exactly once.
+        const unsigned multiplier = 65536 / 9;
+        for (; end - begin > 3; begin += 3) {
+            const unsigned a = gray3_column(top, center, bottom, begin + 1, false);
+            const unsigned b = gray3_column(top, center, bottom, begin + 2, false);
+            const unsigned c = gray3_column(top, center, bottom, begin + 3, false);
+            out[begin] = ((left + middle + a) * multiplier) >> 16;
+            out[begin + 1] = ((middle + a + b) * multiplier) >> 16;
+            out[begin + 2] = ((a + b + c) * multiplier) >> 16;
+            left = b;
+            middle = c;
+        }
+    }
     for (size_t x = begin; x < end; ++x) {
         const unsigned right = gray3_column(top, center, bottom, x + (x + 1 < width), morphology);
         const int sum = left + middle + right;

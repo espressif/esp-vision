@@ -201,7 +201,17 @@ static uint32_t read_mask_bits(const uint8_t *row, esp_vision_libs_pixel_format_
     uint32_t bits = 0;
     if (format == ESP_VISION_LIBS_GRAY8) {
         const uint8_t *mask = row + start;
-        for (unsigned i = 0; i < count; ++i) {
+        unsigned i = 0;
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        // The high bit of each byte selects a pixel. Gather four such bits
+        // into the top nibble without reading across the end of the mask.
+        for (; i + 4 <= count; i += 4) {
+            uint32_t word;
+            memcpy(&word, mask + i, sizeof(word));
+            bits |= (((word & UINT32_C(0x80808080)) * UINT32_C(0x00204081)) >> 28) << i;
+        }
+#endif
+        for (; i < count; ++i) {
             bits |= (uint32_t)(mask[i] >> 7) << i;
         }
     } else {

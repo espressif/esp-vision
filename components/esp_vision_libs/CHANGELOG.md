@@ -4,6 +4,10 @@ Component versions are independent of the ESP-VISION firmware version. Entries d
 
 ## Unreleased
 
+- Batch grayscale histogram updates and 3×3 means, reuse histogram storage for equalization and skip Canny gradients below the low threshold.
+
+- Clip solid shape spans and integer-scale glyph runs before drawing. Gather grayscale mask bits four at a time.
+
 - Borrow model-sized RGB565 lines that need no rotation during OCR inference. Reuse repeated INT8 exponentials within each CTC decode while preserving summation order.
 
 - Extract YUYV and YVYU luma in aligned 16-pixel blocks with S3 CP3 when pixel acceleration is enabled.
