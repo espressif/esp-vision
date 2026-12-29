@@ -39,7 +39,7 @@ mp_state_ctx_t mp_state_ctx;
 static _Alignas(64) unsigned char heap[128 * 1024];
 
 static unsigned collections, splits;
-static size_t available;
+static size_t available, expected_split;
 static bool deny_split;
 
 size_t gc_get_max_new_split(void) {
@@ -48,7 +48,7 @@ size_t gc_get_max_new_split(void) {
 
 void *test_split(size_t size) {
     ++splits;
-    assert(size == 66 * 1024);
+    assert(size == expected_split);
     return deny_split ? NULL : malloc(size);
 }
 
@@ -102,6 +102,7 @@ int main(void) {
     // opt-in policy can grow before GC, but must recover if growth fails.
     for (unsigned mode = 0; mode < 3; ++mode) {
         gc_init(heap, heap + 24 * 1024);
+        expected_split = 66 * 1024;
         collections = splits = 0;
         available = mode == 1 ? 128 * 1024 : 256 * 1024;
         deny_split = mode == 2;
@@ -118,6 +119,61 @@ int main(void) {
         gc_collect();
         assert(MP_STATE_MEM(area).next == NULL);
     }
+    // Only the medium-frame profile may grow before collection for a
+    // second 160x120 RGB565 thumbnail. Exercise low memory, allocation
+    // failure, and an explicitly configured threshold as well.
+    for (unsigned mode = 0; mode < 4; ++mode) {
+        gc_init(heap, heap + 48 * 1024);
+        const size_t bytes = 160 * 120 * 2;
+        expected_split = 128 * 1024 + 128 * 1024 / 512 * 13;
+        available = mode == 1 ? 2 * expected_split - 1 : 2 * expected_split;
+        deny_split = mode == 2;
+        collections = splits = 0;
+        unsigned char *first = gc_alloc_esp_vision_frame(bytes, 32);
+        assert(first && ((uintptr_t)first % 32) == 0);
+        memset(first, 0x3c, bytes);
+        if (mode == 3) {
+            MP_STATE_MEM(gc_alloc_threshold) = 1;
+        }
+        void *second = gc_alloc_esp_vision_frame(bytes, 32);
+        assert(second && ((uintptr_t)second % 32) == 0 && gc_nbytes(second) == bytes);
+        #if ESP_VISION_GC_MEDIUM_FRAMES
+        assert(splits == (mode == 0 || mode == 2));
+        assert(collections == (mode != 0));
+        if (mode == 0) {
+            assert(first != second);
+            for (size_t i = 0; i < bytes; ++i) {
+                assert(first[i] == 0x3c);
+            }
+        }
+        #else
+        assert(splits == 0 && collections == 1);
+        #endif
+        gc_collect();
+        assert(MP_STATE_MEM(area).next == NULL);
+    }
+    // Cross both ways between the initial pool and a non-contiguous split.
+    gc_init(heap, heap + 12 * 1024);
+    void **root = gc_alloc(2 * block, 0);
+    void **last = gc_alloc(block, 0);
+    void *extra = malloc(64 * 1024);
+    assert(extra);
+    gc_add(extra, (byte *)extra + 64 * 1024);
+    void **child = gc_alloc(32 * 1024, 0);
+    assert(root && last && child);
+    memset(child, 0, 32 * 1024);
+    root[0] = child;
+    root[1] = (void *)(uintptr_t)0xf800f800;
+    child[0] = (void *)(uintptr_t)0x07e007e0;
+    child[32 * 1024 / sizeof(void *) - 1] = last;
+    last[0] = root;
+    void *roots[] = {root};
+    gc_collect_start();
+    gc_collect_root(roots, 1);
+    gc_collect_end();
+    assert(gc_nbytes(child) == 32 * 1024 && gc_nbytes(last) == block);
+    gc_collect();
+    assert(MP_STATE_MEM(area).next == NULL);
     return 0;
 }
 """
@@ -140,9 +196,9 @@ class FrameGCTests(unittest.TestCase):
             (work / "genhdr/root_pointers.h").touch()
             (work / "mpconfigport.h").write_text(CONFIG)
             (work / "frames.c").write_text(CASES)
-            for enabled in (False, True):
-                with self.subTest(enabled=enabled):
-                    flags = ["-DESP_VISION_GC_BULK_TAILS=1", "-DESP_VISION_GC_SMALL_FRAMES=1"] if enabled else []
+            for profile in (None, "SMALL", "MEDIUM"):
+                with self.subTest(profile=profile):
+                    flags = ["-DESP_VISION_GC_BULK_TAILS=1", f"-DESP_VISION_GC_{profile}_FRAMES=1"] if profile else []
                     subprocess.run([
                         compiler, "-std=gnu11", "-O2", "-Wall", "-Werror", *flags,
                         "-ffunction-sections", "-Wl,--gc-sections",

@@ -6,6 +6,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Added
 
+- Provide a P4 mixed-load benchmark for half-size RGB565 copies, garbage collection and hardware H.264 encoding.
+
 - Add a standalone ESP32-P4X-EYE Libs validation application with eleven image contracts and two pinned TFLite fixtures.
 
 - Restore display lifecycle and segment benchmarks. Pair synchronous and asynchronous transfers with supported ESP-DL modes and verify output checksums before comparing timings.
@@ -101,6 +103,10 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Extend the P4 operator tests with paired native and Python measurements, completed backend counters, fallback checks and decode comparisons.
 
 ### Changed
+
+- Speed up P4 H.264 RGB565 input packing with read-only byte contribution tables while retaining BT.601 video-range rounding and 2×2 chroma averaging.
+
+- Use aligned GC-managed storage for P4X-EYE half-scale RGB565 copies in the 32–64 KiB range. Allow a bounded split under allocation pressure, reject out-of-heap words before scanning individual heap areas and sweep groups of tail blocks together.
 
 - Check the existing unavailable line-segment API on S31 Mosaico and Chatbot while retaining positive AprilTag and enabled-board segment assertions.
 

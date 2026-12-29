@@ -1246,7 +1246,13 @@ static mp_obj_t py_image_to(pixformat_t pixfmt, mp_rom_obj_t default_color_palet
             const bool packed_conversion = simple && transform.interpolation == ESP_VISION_LIBS_NEAREST &&
                                            dst_img.pixfmt != src_img->pixfmt &&
                                            py_image_is_packed_color(src_img) && py_image_is_packed_color(&dst_img);
-            if (size && (packed_conversion || py_image_is_direct_bayer_rgb565(src_img, &dst_img, &roi, &transform))) {
+            bool aligned_copy = packed_conversion || py_image_is_direct_bayer_rgb565(src_img, &dst_img, &roi, &transform);
+            #if defined(ESP_VISION_GC_MEDIUM_FRAMES) && ESP_VISION_GC_MEDIUM_FRAMES
+            // Keep independent storage for every thumbnail, including exported bytearray views.
+            aligned_copy |= pixfmt == PIXFORMAT_INVALID && src_img->pixfmt == PIXFORMAT_RGB565 &&
+                            x_scale == 0.5f && y_scale == 0.5f && size >= 32 * 1024 && size < 64 * 1024;
+            #endif
+            if (size && aligned_copy) {
                 return py_image_render_conversion_copy(&dst_img, src_img, size, &roi, &transform);
             }
             image_alloc(&dst_img, size);
