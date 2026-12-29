@@ -9,6 +9,11 @@ Python 绑定在 PSRAM 中加载模型资产并预留 Libs 模型工作区。PSR
 
 Python VM 中已加载的 ESP-DL、NanoTrack 和 TFLite 模型共享 16 MiB 张量 arena 预算。NanoTrack 创建临时 template arena 时也检查当时可用的余额。加载模型时检查 PSRAM 至少保留 64 KiB，后端负责自己的分配要求。释放模型会归还其占用的 arena 预算。P4X-EYE 的 DMA 余量检查保护回退到内部 RAM 的显式图像工作区预留。
 
+执行模式
+-------------------
+
+每个模型默认使用 ``"single_core"``。``Model``、``ESPDet``、``PedestrianDetect``、``YOLO11``、``YOLO11nPose`` 和 ``ImageNetCls`` 支持用 ``get_execution_mode()`` 查询及用 ``set_execution_mode(mode)`` 设置模式。请先通过 ``espdl.supports_execution_mode("auto")`` 查询支持情况。只有双核 ESP32-P4 和 ESP32-S3 构建允许 ESP-DL 自动选择并行算子。在 ESP32-S31 上设置 ``"auto"`` 会抛出 ``NotImplementedError``。在 ``detect_while()`` 返回之前，姿态回调不能读取或修改当前模型的执行模式。
+
 按键确认单目标追踪
 ------------------
 

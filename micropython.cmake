@@ -218,6 +218,7 @@ target_sources(usermod_esp_vision_platform INTERFACE
     ${ESP_VISION_BOARD_MANAGER_SOURCES}
     ${ESP_VISION_ROOT}/platform/debug.c
     ${ESP_VISION_ROOT}/platform/display.c
+    ${ESP_VISION_ROOT}/platform/display_media.c
     ${ESP_VISION_ROOT}/platform/ev_channel.c
     ${ESP_VISION_ROOT}/platform/ev_control_transport.c
     ${ESP_VISION_ROOT}/platform/ev_file_transfer.c
@@ -295,6 +296,65 @@ if(ESP_VISION_USE_BOARD_MANAGER)
         ${ESP_VISION_BOARD_MANAGER_EXTRA_COMPONENTS}
     )
 endif()
+
+# The asynchronous media presenter calls into the SPI LCD driver from its own
+# task. Require the bus-lock lost-wakeup fix only when the active
+# LCD transport is SPI; identify the fix from source so supported backports are
+# accepted without trusting an IDF version string.
+idf_build_get_property(ESP_VISION_ADMISSION_PYTHON PYTHON)
+set(ESP_VISION_SPI_BUS_LOCK_SOURCE
+    "$ENV{IDF_PATH}/components/esp_hw_support/spi_bus_lock.c")
+set(ESP_VISION_SPI_ADMISSION_ARGS
+    --idf-path "$ENV{IDF_PATH}"
+)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${ESP_VISION_ROOT}/tools/ci/check_spi_bus_lock_admission.py"
+    "${ESP_VISION_SPI_BUS_LOCK_SOURCE}"
+)
+if(ESP_VISION_USE_BOARD_MANAGER)
+    set(ESP_VISION_SPI_ADMISSION_YAML_DIRS)
+    foreach(yaml_dir IN ITEMS
+            "${ESP_VISION_BOARD_MANAGER_BOARD_DIR}"
+            "${ESP_VISION_BOARD_MANAGER_INPUT_DIR}")
+        if(NOT "${yaml_dir}" STREQUAL "" AND EXISTS "${yaml_dir}/board_devices.yaml")
+            list(APPEND ESP_VISION_SPI_ADMISSION_YAML_DIRS "${yaml_dir}/board_devices.yaml")
+        endif()
+    endforeach()
+    list(REMOVE_DUPLICATES ESP_VISION_SPI_ADMISSION_YAML_DIRS)
+    if(NOT ESP_VISION_SPI_ADMISSION_YAML_DIRS)
+        message(FATAL_ERROR
+            "Cannot classify the Board Manager LCD transport for ESP-VISION media; "
+            "expected board_devices.yaml under ${ESP_VISION_BOARD_DIR}/bmgr")
+    endif()
+    foreach(board_devices_yaml IN LISTS ESP_VISION_SPI_ADMISSION_YAML_DIRS)
+        list(APPEND ESP_VISION_SPI_ADMISSION_ARGS --board-devices-yaml "${board_devices_yaml}")
+    endforeach()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        ${ESP_VISION_SPI_ADMISSION_YAML_DIRS}
+    )
+else()
+    set(ESP_VISION_SPI_ADMISSION_BOARD_HEADER "${ESP_VISION_BOARD_DIR}/boardconfig.h")
+    list(APPEND ESP_VISION_SPI_ADMISSION_ARGS
+        --boardconfig-header "${ESP_VISION_SPI_ADMISSION_BOARD_HEADER}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${ESP_VISION_SPI_ADMISSION_BOARD_HEADER}"
+    )
+endif()
+execute_process(
+    COMMAND
+        "${ESP_VISION_ADMISSION_PYTHON}"
+        "${ESP_VISION_ROOT}/tools/ci/check_spi_bus_lock_admission.py"
+        ${ESP_VISION_SPI_ADMISSION_ARGS}
+    RESULT_VARIABLE ESP_VISION_SPI_ADMISSION_RESULT
+    OUTPUT_VARIABLE ESP_VISION_SPI_ADMISSION_OUTPUT
+    ERROR_VARIABLE ESP_VISION_SPI_ADMISSION_ERROR
+)
+if(NOT ESP_VISION_SPI_ADMISSION_RESULT EQUAL 0)
+    message(FATAL_ERROR
+        "ESP-VISION media SPI driver admission failed:\n"
+        "${ESP_VISION_SPI_ADMISSION_OUTPUT}\n${ESP_VISION_SPI_ADMISSION_ERROR}")
+endif()
+message(STATUS "${ESP_VISION_SPI_ADMISSION_OUTPUT}")
 
 # MicroPython's qstr preprocessor reads only the main target's direct compile
 # definitions, so explicitly provide the version for its user-module pass too.

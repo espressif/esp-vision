@@ -6,6 +6,16 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Added
 
+- Add a standalone ESP32-P4X-EYE Libs validation application with eleven image contracts and two pinned TFLite fixtures.
+
+- Restore display lifecycle and segment benchmarks. Pair synchronous and asynchronous transfers with supported ESP-DL modes and verify output checksums before comparing timings.
+
+- Add async LCD submissions, wait and flush, worker core selection and media diagnostics to the Python display service. Preserve synchronous writes and the last successful capture, and retain DMA buffers until the driver confirms completion.
+
+- Check SPI LCD board configurations for the ESP-IDF bus-lock wakeup fix before building the Python display worker. Accept fixed backports by source and skip non-SPI panels.
+
+- Expose ESP-DL execution mode discovery and per-model selection to Python. Keep single-core execution as the default and protect active pose jobs.
+
 - Add `espdl.Model.recognize_ctc()` for prepared RGB565 lines and use it in the PP-OCRv6 example. Preserve the raw `predict()` path for older firmware.
 
 - Add `YOLO11nPose.detect_while(image, service)` on dual-core P4 builds with external task stacks. Run detection on a reusable snapshot while Python services callbacks.
@@ -92,6 +102,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Changed
 
+- Check the existing unavailable line-segment API on S31 Mosaico and Chatbot while retaining positive AprilTag and enabled-board segment assertions.
+
 - Enable all five CP3 image options on S3 DevKitC UVC. Check both S3 board identities in firmware reports. Keep standalone S3 Libs defaults unchanged.
 
 - Cross-check published benchmark rows against diagnostic logs, distinguish tight S3 bitmap rows from padded input, and preserve reset faults and watchdog replay markers across retries.
@@ -137,6 +149,12 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Composite eligible GRAY8 images with color and alpha palettes directly into RGB565 rows in native Libs, eliminating the staging workspace for nearest-neighbor draws.
 
 ### Fixed
+
+- Restore OpenMV QR metadata, overlapping image draws, blob callback input protection and ESP-DL model load errors. Detach the image safely if a callback resizes its backing buffer. Cover Python image, VFS and inference contracts on device.
+
+- Keep explicit TFLite deinit errors observable while allowing GC to defer busy model cleanup to the owner registry. Exercise low-arena failures and recovery.
+
+- Reject per-axis or malformed TFLite input and output quantization in Python instead of silently substituting unit scale and zero offset.
 
 - Reduce scalar bitmap latency and repeated collections during `to_rgb565(copy=True)` on S3 DevKitC UVC. Use a 32 KiB instruction cache, a 112 KiB initial heap with PSRAM, bounded small-frame growth and grouped collection of allocation tails.
 

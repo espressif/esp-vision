@@ -36,6 +36,7 @@ static void tracked_free(void *p) {
 }
 static size_t model_workspace, psram_largest, expected_arena_limit=64*1024;
 static size_t psram_free=20*1024*1024, resident_arena[64];
+static int fail_load;
 static unsigned asset_allocations, model_loads, next_context, context_count, dma_calls, dma_reject_call;
 static esp_vision_memory_dma_headroom_t dma_rejection = ESP_VISION_MEMORY_DMA_HEADROOM_LOW_TOTAL;
 static bool fail_psram_workspace;
@@ -110,6 +111,7 @@ esp_vision_libs_status_t esp_vision_libs_model_load(esp_vision_libs_context_t co
     assert(config->weights.kind==ESP_VISION_LIBS_MEMORY_BORROW);
     assert(config->weights.data && config->weights.size_bytes==16);
     assert(config->arena_limit_bytes==expected_arena_limit);
+    if (fail_load) return ESP_VISION_LIBS_NO_MEMORY;
     resident_arena[(uintptr_t)context]=expected_arena_limit;
     model_loads++;
     *out=(void *)(uintptr_t)2;
@@ -176,6 +178,15 @@ int main(void) {
     owner=py_libs_owner_new(0);py_libs_owner_guard(&guard,&owner);
     abort_callback(abort_arg);assert(!owner && !owners);
 
+    py_tflite_model_obj_t wrapper = {py_libs_owner_new(0)};
+    wrapper.owner->model=(void *)(uintptr_t)2;
+    model_busy=1;
+    assert(py_tflite_model_finalize(&wrapper)==mp_const_none);
+    assert(owners && wrapper.owner==owners && owners->model);
+    model_busy=0;
+    py_libs_models_reset();
+    assert(!owners);
+
     owner=py_libs_owner_new(4096);assert(model_workspace==4096);
     if(!setjmp(memory_error)){py_libs_owner_asset(owner,0,"weights");assert(0);}
     assert(asset_allocations==1 && !owner->assets[0]);
@@ -186,6 +197,10 @@ int main(void) {
     assert(!owner->model && model_loads==0);
     assert(strstr(memory_error_text, "contiguous TFLite arena"));
     psram_largest=128*1024;
+    fail_load=1;
+    if(!setjmp(memory_error)){py_libs_owner_load(owner,ESP_VISION_LIBS_TFLITE);assert(0);}
+    assert(!owner->model && owner->assets[0]==asset.data && model_loads==0);
+    fail_load=0;
     py_libs_owner_load(owner,ESP_VISION_LIBS_TFLITE);
     assert(owner->model && model_loads==1);
     assert(py_libs_model_arena_available()==16*1024*1024-64*1024);
@@ -429,7 +444,16 @@ int main(void) {
                 'esp_vision_libs_asset_source_t py_libs_owner_asset(',
                 'void py_libs_owner_load(',
                 'void py_libs_models_reset('))
-            (path / 'test.c').write_text(HARNESS + limits + context + selected + CASES)
+            binding = (ROOT / 'modules/py_tflite.cpp').read_text()
+            self.assertIn("MP_QSTR___del__), MP_ROM_PTR(&py_tflite_model_finalize_obj)", binding)
+            self.assertIn("MP_QSTR_deinit),  MP_ROM_PTR(&py_tflite_model_deinit_obj)", binding)
+            finalize = """
+typedef void *mp_obj_t;
+typedef struct { py_libs_owner_t *owner; } py_tflite_model_obj_t;
+#define MP_OBJ_TO_PTR(p) (p)
+#define mp_const_none NULL
+""" + function(binding, "static mp_obj_t py_tflite_model_finalize(")
+            (path / 'test.c').write_text(HARNESS + limits + context + selected + finalize + CASES)
             binary = path / 'test'
             result = subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror',
                                      '-DCONFIG_ESP_VISION_LIBS_ESPDL=1', '-DCONFIG_ESP_VISION_LIBS_TRACKING=1',

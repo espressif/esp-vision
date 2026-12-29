@@ -65,6 +65,48 @@ static void espdl_ensure_active(const py_libs_owner_t *owner)
     }
 }
 
+static esp_vision_libs_execution_mode_t espdl_parse_execution_mode(mp_obj_t mode_obj)
+{
+    if (!mp_obj_is_str(mode_obj)) {
+        mp_raise_TypeError(MP_ERROR_TEXT("execution mode must be a string"));
+    }
+    size_t length;
+    const char *mode = mp_obj_str_get_data(mode_obj, &length);
+    if (length == sizeof("single_core") - 1 && std::memcmp(mode, "single_core", length) == 0) {
+        return ESP_VISION_LIBS_EXECUTION_SINGLE_CORE;
+    }
+    if (length == sizeof("auto") - 1 && std::memcmp(mode, "auto", length) == 0) {
+        return ESP_VISION_LIBS_EXECUTION_AUTO;
+    }
+    mp_raise_ValueError(MP_ERROR_TEXT("execution mode must be 'single_core' or 'auto'"));
+}
+
+static mp_obj_t espdl_supports_execution_mode(mp_obj_t mode)
+{
+    return mp_obj_new_bool(esp_vision_libs_model_supports_execution_mode(
+                               ESP_VISION_LIBS_ESPDL, espdl_parse_execution_mode(mode)));
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(espdl_supports_execution_mode_obj, espdl_supports_execution_mode);
+
+static mp_obj_t espdl_set_execution_mode(mp_obj_t self_in, mp_obj_t mode)
+{
+    auto *self = static_cast<espdl_object_t *>(MP_OBJ_TO_PTR(self_in));
+    espdl_ensure_active(self->owner);
+    py_libs_check(esp_vision_libs_model_set_execution_mode(self->owner->model, espdl_parse_execution_mode(mode)));
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(espdl_set_execution_mode_obj, espdl_set_execution_mode);
+
+static mp_obj_t espdl_get_execution_mode(mp_obj_t self_in)
+{
+    auto *self = static_cast<espdl_object_t *>(MP_OBJ_TO_PTR(self_in));
+    espdl_ensure_active(self->owner);
+    esp_vision_libs_execution_mode_t mode;
+    py_libs_check(esp_vision_libs_model_get_execution_mode(self->owner->model, &mode));
+    return MP_OBJ_NEW_QSTR(mode == ESP_VISION_LIBS_EXECUTION_AUTO ? MP_QSTR_auto : MP_QSTR_single_core);
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(espdl_get_execution_mode_obj, espdl_get_execution_mode);
+
 static float espdl_arg_get_float_or_default(mp_obj_t obj, float default_value)
 {
     return (obj == MP_OBJ_NULL) ? default_value : mp_obj_get_float_to_f(obj);
@@ -878,6 +920,8 @@ static MP_DEFINE_CONST_FUN_OBJ_KW(espdl_imagenet_cls_set_thresholds_obj, 1, espd
 static const mp_rom_map_elem_t espdl_model_locals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&espdl_deinit_obj)},
     {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&espdl_deinit_obj)},
+    {MP_ROM_QSTR(MP_QSTR_get_execution_mode), MP_ROM_PTR(&espdl_get_execution_mode_obj)},
+    {MP_ROM_QSTR(MP_QSTR_set_execution_mode), MP_ROM_PTR(&espdl_set_execution_mode_obj)},
     {MP_ROM_QSTR(MP_QSTR_inputs), MP_ROM_PTR(&espdl_model_inputs_obj)},
     {MP_ROM_QSTR(MP_QSTR_outputs), MP_ROM_PTR(&espdl_model_outputs_obj)},
     {MP_ROM_QSTR(MP_QSTR_predict), MP_ROM_PTR(&espdl_model_predict_obj)},
@@ -896,6 +940,8 @@ MP_DEFINE_CONST_OBJ_TYPE(
 static const mp_rom_map_elem_t espdl_espdet_locals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&espdl_deinit_obj)},
     {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&espdl_deinit_obj)},
+    {MP_ROM_QSTR(MP_QSTR_get_execution_mode), MP_ROM_PTR(&espdl_get_execution_mode_obj)},
+    {MP_ROM_QSTR(MP_QSTR_set_execution_mode), MP_ROM_PTR(&espdl_set_execution_mode_obj)},
     {MP_ROM_QSTR(MP_QSTR_detect), MP_ROM_PTR(&espdl_detect_obj)},
     {MP_ROM_QSTR(MP_QSTR_set_thresholds), MP_ROM_PTR(&espdl_espdet_set_thresholds_obj)},
 };
@@ -912,6 +958,8 @@ MP_DEFINE_CONST_OBJ_TYPE(
 static const mp_rom_map_elem_t espdl_pedestrian_detect_locals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&espdl_deinit_obj)},
     {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&espdl_deinit_obj)},
+    {MP_ROM_QSTR(MP_QSTR_get_execution_mode), MP_ROM_PTR(&espdl_get_execution_mode_obj)},
+    {MP_ROM_QSTR(MP_QSTR_set_execution_mode), MP_ROM_PTR(&espdl_set_execution_mode_obj)},
     {MP_ROM_QSTR(MP_QSTR_detect), MP_ROM_PTR(&espdl_detect_obj)},
     {MP_ROM_QSTR(MP_QSTR_set_thresholds), MP_ROM_PTR(&espdl_pedestrian_detect_set_thresholds_obj)},
 };
@@ -928,6 +976,8 @@ MP_DEFINE_CONST_OBJ_TYPE(
 static const mp_rom_map_elem_t espdl_yolo11_locals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&espdl_deinit_obj)},
     {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&espdl_deinit_obj)},
+    {MP_ROM_QSTR(MP_QSTR_get_execution_mode), MP_ROM_PTR(&espdl_get_execution_mode_obj)},
+    {MP_ROM_QSTR(MP_QSTR_set_execution_mode), MP_ROM_PTR(&espdl_set_execution_mode_obj)},
     {MP_ROM_QSTR(MP_QSTR_detect), MP_ROM_PTR(&espdl_detect_obj)},
     {MP_ROM_QSTR(MP_QSTR_set_thresholds), MP_ROM_PTR(&espdl_yolo11_set_thresholds_obj)},
 };
@@ -944,6 +994,8 @@ MP_DEFINE_CONST_OBJ_TYPE(
 static const mp_rom_map_elem_t espdl_yolo11n_pose_locals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&espdl_deinit_obj)},
     {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&espdl_deinit_obj)},
+    {MP_ROM_QSTR(MP_QSTR_get_execution_mode), MP_ROM_PTR(&espdl_get_execution_mode_obj)},
+    {MP_ROM_QSTR(MP_QSTR_set_execution_mode), MP_ROM_PTR(&espdl_set_execution_mode_obj)},
     {MP_ROM_QSTR(MP_QSTR_detect), MP_ROM_PTR(&espdl_detect_obj)},
 #if ESP_VISION_POSE_WORKER
     {MP_ROM_QSTR(MP_QSTR_detect_while), MP_ROM_PTR(&espdl_detect_while_obj)},
@@ -964,6 +1016,8 @@ static const mp_rom_map_elem_t espdl_imagenet_cls_locals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&espdl_deinit_obj)},
     {MP_ROM_QSTR(MP_QSTR_classify), MP_ROM_PTR(&espdl_classify_obj)},
     {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&espdl_deinit_obj)},
+    {MP_ROM_QSTR(MP_QSTR_get_execution_mode), MP_ROM_PTR(&espdl_get_execution_mode_obj)},
+    {MP_ROM_QSTR(MP_QSTR_set_execution_mode), MP_ROM_PTR(&espdl_set_execution_mode_obj)},
     {MP_ROM_QSTR(MP_QSTR_set_thresholds), MP_ROM_PTR(&espdl_imagenet_cls_set_thresholds_obj)},
 };
 static MP_DEFINE_CONST_DICT(espdl_imagenet_cls_locals_dict, espdl_imagenet_cls_locals_dict_table);
@@ -1156,6 +1210,7 @@ static const mp_rom_map_elem_t espdl_module_globals_table[] = {
     {MP_ROM_QSTR(MP_QSTR_YOLO11), MP_ROM_PTR(&espdl_yolo11_type)},
     {MP_ROM_QSTR(MP_QSTR_YOLO11nPose), MP_ROM_PTR(&espdl_yolo11n_pose_type)},
     {MP_ROM_QSTR(MP_QSTR_ImageNetCls), MP_ROM_PTR(&espdl_imagenet_cls_type)},
+    {MP_ROM_QSTR(MP_QSTR_supports_execution_mode), MP_ROM_PTR(&espdl_supports_execution_mode_obj)},
     {MP_ROM_QSTR(MP_QSTR_load_model), MP_ROM_PTR(&espdl_load_model_obj)},
 };
 static MP_DEFINE_CONST_DICT(espdl_module_globals, espdl_module_globals_table);

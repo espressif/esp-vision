@@ -344,6 +344,7 @@ typedef struct _py_image_obj_t {
     // MP_OBJ_SENTINEL identifies an owned, aligned GC frame. Otherwise this is
     // None or the Python object that owns an externally supplied buffer.
     mp_obj_t _backing;
+    bool in_blob_callback;
 } py_image_obj_t;
 
 typedef struct _mp_obj_py_image_it_t {
@@ -1009,6 +1010,10 @@ static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_get_pixel_obj, 2, py_image_get_pixel)
 
 static mp_obj_t py_image_set_pixel(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args) {
     image_t *arg_img = py_helper_arg_to_image(args[0], ARG_IMAGE_UNCOMPRESSED);
+    py_image_obj_t *self = MP_OBJ_TO_PTR(args[0]);
+    if (self->in_blob_callback) {
+        py_libs_check(ESP_VISION_LIBS_BUSY);
+    }
 
     const mp_obj_t *arg_vec;
     uint offset = py_helper_consume_array(n_args, args, 1, 2, &arg_vec);
@@ -1993,6 +1998,14 @@ static mp_obj_t py_image_line_op(size_t n_args, const mp_obj_t *pos_args, mp_map
     esp_vision_libs_context_t context = NULL;
     esp_vision_libs_status_t status;
     if (!operation) {
+        // Libs requires disjoint draw operands. Stage overlapping Python views,
+        // including separate Image objects that share part of a backing buffer.
+        uintptr_t dst = (uintptr_t) source.data, src = (uintptr_t) operand_image.data;
+        if (dst <= src ? src - dst < source.size_bytes : dst - src < operand_image.size_bytes) {
+            uint8_t *copy = m_new(uint8_t, operand_image.size_bytes);
+            memcpy(copy, operand_image.data, operand_image.size_bytes);
+            operand_image.data = copy;
+        }
         const esp_vision_libs_point_t position = {config.x, config.y};
         status = esp_vision_libs_draw_image(NULL, &destination, &operand, position, &source_roi, &config.transform);
         if (status == ESP_VISION_LIBS_UNSUPPORTED) {
@@ -4553,6 +4566,10 @@ static esp_vision_libs_status_t py_image_find_blobs_result(void *user, const esp
 
 static mp_obj_t py_image_find_blobs(size_t n_args, const mp_obj_t *args, mp_map_t *kw_args) {
     image_t *arg_img = py_helper_arg_to_image(args[0], ARG_IMAGE_MUTABLE);
+    py_image_obj_t *self = MP_OBJ_TO_PTR(args[0]);
+    if (self->in_blob_callback) {
+        py_libs_check(ESP_VISION_LIBS_BUSY);
+    }
 
     list_t thresholds;
     list_init(&thresholds, sizeof(color_thresholds_list_lnk_data_t));
@@ -4606,11 +4623,49 @@ static mp_obj_t py_image_find_blobs(size_t n_args, const mp_obj_t *args, mp_map_
         .filter = threshold_cb ? py_image_find_blobs_threshold_cb : NULL,
         .merge = merge_cb ? py_image_find_blobs_merge_cb : NULL, .user = &callbacks,
     };
-    // Keep the original GC allocation live even if a callback replaces the image's storage.
-    void *volatile original_storage = arg_img->_raw;
+    // Only user callbacks can re-enter Python with a live native input. Keep a
+    // stable copy for Libs even if an existing writable pixel alias is used.
+    image_t original = *arg_img;
+    volatile mp_obj_t backing = self->_backing;
+    image_t snapshot = original;
+    size_t allocation = 0;
+    if (threshold_cb || merge_cb) {
+        py_image_check_backing(self, MP_BUFFER_READ);
+        allocation = image_alloc_conversion(&snapshot, source.size_bytes);
+        memcpy(snapshot.data, source.data, source.size_bytes);
+        source.data = snapshot.data;
+        self->in_blob_callback = true;
+    }
+    // Every trampoline catches NLR. Release the guard before rethrowing.
     esp_vision_libs_status_t status = esp_vision_libs_find_blobs_each(NULL, &source, &area, &config,
-                                                                      threshold_cb || merge_cb ? &native_callbacks : NULL, py_image_find_blobs_result, &callbacks);
-    (void)original_storage;
+        allocation ? &native_callbacks : NULL, py_image_find_blobs_result, &callbacks);
+    if (allocation) {
+        self->in_blob_callback = false;
+        // A callback can resize the original bytearray, invalidating its old
+        // address. Revalidate before comparing or restoring any pixel bytes.
+        mp_buffer_info_t buffer;
+        bool external = backing != mp_const_none && backing != MP_OBJ_SENTINEL;
+        bool detached = external && (!mp_get_buffer(backing, &buffer, MP_BUFFER_READ) ||
+                                    buffer.buf != original.data || buffer.len < source.size_bytes);
+        bool modified = detached || arg_img->data != original.data || arg_img->w != original.w ||
+                        arg_img->h != original.h || arg_img->pixfmt != original.pixfmt ||
+                        memcmp(original.data, snapshot.data, source.size_bytes) != 0;
+        if (modified && (detached || (external && !mp_get_buffer(backing, &buffer, MP_BUFFER_WRITE)))) {
+            // Keep the image valid without writing through a stale or read-only pointer.
+            *arg_img = snapshot;
+            self->_backing = MP_OBJ_SENTINEL;
+        } else {
+            if (modified) {
+                *arg_img = original;
+                self->_backing = backing;
+                memcpy(original.data, snapshot.data, source.size_bytes);
+            }
+            m_del(uint8_t, snapshot._raw, allocation);
+        }
+        if (modified && callbacks.exception == MP_OBJ_NULL) {
+            mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("Image input cannot be modified in find_blobs callbacks"));
+        }
+    }
     if (callbacks.exception != MP_OBJ_NULL) {
         nlr_raise(callbacks.exception);
     }
@@ -5266,9 +5321,15 @@ static mp_obj_t py_image_find_qrcodes(size_t n_args, const mp_obj_t *args, mp_ma
         const char *data = payload.data ? (const char *)payload.data + lnk_data.payload.offset : "";
         o->payload = mp_obj_new_str(data, lnk_data.payload.length);
         o->version = mp_obj_new_int(lnk_data.version);
-        o->ecc_level = mp_obj_new_int(lnk_data.ecc_level);
+        // OpenMV exposes QR format bits, not the ordinal values of Libs enums.
+        o->ecc_level = mp_obj_new_int(lnk_data.ecc_level == ESP_VISION_LIBS_ECC_L ? 1 :
+                                      lnk_data.ecc_level == ESP_VISION_LIBS_ECC_M ? 0 :
+                                      lnk_data.ecc_level == ESP_VISION_LIBS_ECC_Q ? 3 : 2);
         o->mask = mp_obj_new_int(lnk_data.mask);
-        o->data_type = mp_obj_new_int(lnk_data.data_type);
+        o->data_type = mp_obj_new_int(lnk_data.data_type == ESP_VISION_LIBS_QR_NUMERIC ? 1 :
+                                      lnk_data.data_type == ESP_VISION_LIBS_QR_ALPHANUMERIC ? 2 :
+                                      lnk_data.data_type == ESP_VISION_LIBS_QR_BINARY ? 4 :
+                                      lnk_data.data_type == ESP_VISION_LIBS_QR_KANJI ? 8 : 16);
         o->eci = mp_obj_new_int(lnk_data.eci);
 
         objects_list->items[i] = o;
@@ -6887,6 +6948,7 @@ mp_obj_t py_image(int w, int h, pixformat_t pixfmt, uint32_t size, void *pixels)
     o->_cobj._raw = NULL;
     o->_cobj.pixels = pixels;
     o->_backing = mp_const_none;
+    o->in_blob_callback = false;
     return o;
 }
 
@@ -6895,6 +6957,7 @@ mp_obj_t py_image_from_struct(image_t *img) {
     o->base.type = &py_image_type;
     o->_cobj = *img;
     o->_backing = mp_const_none;
+    o->in_blob_callback = false;
     return o;
 }
 

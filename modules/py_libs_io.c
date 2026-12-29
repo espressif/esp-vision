@@ -41,7 +41,14 @@ void py_libs_load_image(image_t *image, const char *path)
     nlr_pop_jump_callback(false);
     esp_vision_libs_bytes_view_t bytes = {data, size};
     esp_vision_libs_encoded_info_t info;
-    py_libs_check(esp_vision_libs_image_probe(bytes, &info));
+    esp_vision_libs_status_t status = esp_vision_libs_image_probe(bytes, &info);
+    if (status == ESP_VISION_LIBS_UNSUPPORTED) {
+        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("Unsupported image file format"));
+    }
+    if (status == ESP_VISION_LIBS_BACKEND_ERROR) {
+        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("Invalid image file"));
+    }
+    py_libs_check(status);
     *image = (image_t) {
         .w = info.width, .h = info.height,
         .pixfmt = info.codec == ESP_VISION_LIBS_CODEC_JPEG ? PIXFORMAT_JPEG :
@@ -54,12 +61,21 @@ void py_libs_load_image(image_t *image, const char *path)
         return;
     }
     size_t workspace;
-    py_libs_check(esp_vision_libs_image_decode_workspace(&info, info.decoded_format, &workspace));
+    status = esp_vision_libs_image_decode_workspace(&info, info.decoded_format, &workspace);
+    if (status == ESP_VISION_LIBS_UNSUPPORTED) {
+        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("Unsupported image file format"));
+    }
+    py_libs_check(status);
     image_alloc(image, image_size(image));
     esp_vision_libs_image_buffer_t destination = py_libs_buffer(image);
     esp_vision_libs_decode_config_t config = {.codec = info.codec, .png_background_set = true, .png_background = {0, 0, 0}};
     esp_vision_libs_context_t context = py_libs_context(workspace);
-    py_libs_finish(context, esp_vision_libs_image_decode(context, bytes, &config, &destination));
+    status = esp_vision_libs_image_decode(context, bytes, &config, &destination);
+    if (status == ESP_VISION_LIBS_BACKEND_ERROR || status == ESP_VISION_LIBS_UNSUPPORTED) {
+        py_libs_finish(context, ESP_VISION_LIBS_OK);
+        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("Cannot decode image file"));
+    }
+    py_libs_finish(context, status);
 }
 
 static void write_bytes(const char *path, const void *data, size_t size)

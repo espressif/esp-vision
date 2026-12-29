@@ -5,10 +5,12 @@
  */
 
 #include <string.h>
+#include <stdint.h>
 
 #include "esp_err.h"
 
 #include "py/nlr.h"
+#include "py/mperrno.h"
 #include "py/obj.h"
 #include "py/runtime.h"
 
@@ -44,6 +46,18 @@ static void py_display_fb_alloc_cleanup(void *ctx_in)
 
 static void py_display_raise_esp_err(esp_err_t err)
 {
+    switch (err) {
+    case ESP_ERR_TIMEOUT:
+        mp_raise_OSError(MP_ETIMEDOUT);
+    case ESP_ERR_INVALID_ARG:
+        mp_raise_OSError(MP_EINVAL);
+    case ESP_ERR_INVALID_STATE:
+        mp_raise_OSError(MP_EBUSY);
+    case ESP_ERR_NO_MEM:
+        mp_raise_OSError(MP_ENOMEM);
+    default:
+        break;
+    }
     mp_raise_msg_varg(&mp_type_OSError, MP_ERROR_TEXT("display error: %s"), esp_err_to_name(err));
 }
 
@@ -57,18 +71,23 @@ static mp_obj_t py_display_make_new(const mp_obj_type_t *type,
         ARG_height,
         ARG_refresh,
         ARG_backlight,
+        ARG_worker_core,
     };
     static const mp_arg_t allowed_args[] = {
         {MP_QSTR_width, MP_ARG_INT, {.u_int = 0}},
         {MP_QSTR_height, MP_ARG_INT, {.u_int = 0}},
         {MP_QSTR_refresh, MP_ARG_INT, {.u_int = 60}},
         {MP_QSTR_backlight, MP_ARG_INT | MP_ARG_KW_ONLY, {.u_int = 100}},
+        {MP_QSTR_worker_core, MP_ARG_INT | MP_ARG_KW_ONLY, {.u_int = 0}},
     };
 
     mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
     mp_arg_parse_all_kw_array(n_args, n_kw, all_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
 
     (void)args[ARG_refresh];
+    if (args[ARG_worker_core].u_int < 0 || args[ARG_worker_core].u_int > INT32_MAX) {
+        mp_raise_ValueError(MP_ERROR_TEXT("worker_core is out of range"));
+    }
 
     // Allocate the wrapper before touching the singleton.  If this allocation
     // triggers GC, the previous owner's finaliser runs first and the hardware
@@ -79,7 +98,8 @@ static mp_obj_t py_display_make_new(const mp_obj_type_t *type,
 
     esp_err_t ret = esp_vision_display_init((uint32_t)args[ARG_width].u_int,
                                             (uint32_t)args[ARG_height].u_int,
-                                            (uint32_t)args[ARG_backlight].u_int);
+                                            (uint32_t)args[ARG_backlight].u_int,
+                                            (int32_t)args[ARG_worker_core].u_int);
     if (ret != ESP_OK) {
         py_display_raise_esp_err(ret);
     }
@@ -96,15 +116,37 @@ static void py_display_ensure_ready(void)
     }
 }
 
-static mp_obj_t py_display_deinit(mp_obj_t self_in)
+static mp_obj_t py_display_finalizer(mp_obj_t self_in)
 {
     esp_vision_display_obj_t *self = MP_OBJ_TO_PTR(self_in);
     if (self->active) {
         self->active = false;
         if (s_display_owner == self) {
+            (void)esp_vision_display_try_deinit();
             s_display_owner = NULL;
-            esp_vision_display_deinit();
         }
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(py_display_finalizer_obj, py_display_finalizer);
+
+static mp_obj_t py_display_deinit(mp_obj_t self_in)
+{
+    esp_vision_display_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    if (!self->active || s_display_owner != self) {
+        self->active = false;
+        return mp_const_none;
+    }
+
+    esp_err_t ret = esp_vision_display_deinit();
+    if (!esp_vision_display_has_native_resources()) {
+        self->active = false;
+        if (s_display_owner == self) {
+            s_display_owner = NULL;
+        }
+    }
+    if (ret != ESP_OK) {
+        py_display_raise_esp_err(ret);
     }
     return mp_const_none;
 }
@@ -154,7 +196,10 @@ static mp_obj_t py_display_clear(size_t n_args, const mp_obj_t *args)
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(py_display_clear_obj, 1, 2, py_display_clear);
 
-static mp_obj_t py_display_write(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args)
+static mp_obj_t py_display_write_common(size_t n_args,
+                                        const mp_obj_t *pos_args,
+                                        mp_map_t *kw_args,
+                                        bool asynchronous)
 {
     enum {
         ARG_image,
@@ -201,26 +246,142 @@ static mp_obj_t py_display_write(size_t n_args, const mp_obj_t *pos_args, mp_map
     };
     py_helper_arg_to_scale(args[ARG_x_scale].u_obj, args[ARG_y_scale].u_obj, &config.x_scale, &config.y_scale);
 
+    esp_vision_display_ticket_t ticket = 0;
     esp_vision_image_source_t source;
-    esp_err_t ret = py_image_borrow_source(img, &source) ?
-                    esp_vision_display_write(&source, &config) : ESP_ERR_NOT_SUPPORTED;
+    esp_err_t ret = ESP_ERR_NOT_SUPPORTED;
+    if (py_image_borrow_source(img, &source)) {
+        ret = asynchronous ? esp_vision_display_write_async(&source, &config, &ticket) :
+              esp_vision_display_write(&source, &config);
+    }
     nlr_pop_jump_callback(true);
     if (ret != ESP_OK) {
         py_display_raise_esp_err(ret);
     }
 
-    return mp_const_none;
+    return asynchronous ? mp_obj_new_int_from_ull(ticket) : mp_const_none;
+}
+
+static mp_obj_t py_display_write(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args)
+{
+    return py_display_write_common(n_args, pos_args, kw_args, false);
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_display_write_obj, 1, py_display_write);
 
+static mp_obj_t py_display_write_async(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args)
+{
+    return py_display_write_common(n_args, pos_args, kw_args, true);
+}
+static MP_DEFINE_CONST_FUN_OBJ_KW(py_display_write_async_obj, 1, py_display_write_async);
+
+static uint32_t py_display_parse_timeout(mp_obj_t timeout_obj)
+{
+    if (timeout_obj == mp_const_none) {
+        return ESP_VISION_DISPLAY_WAIT_FOREVER;
+    }
+    const long long timeout_ms = mp_obj_get_ll(timeout_obj);
+    if (timeout_ms < 0 || (uint64_t)timeout_ms >= UINT32_MAX) {
+        mp_raise_ValueError(MP_ERROR_TEXT("timeout_ms must be between 0 and 4294967294"));
+    }
+    return (uint32_t)timeout_ms;
+}
+
+static mp_obj_t py_display_wait(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args)
+{
+    enum {
+        ARG_ticket,
+        ARG_timeout_ms,
+    };
+    static const mp_arg_t allowed_args[] = {
+        {MP_QSTR_ticket, MP_ARG_OBJ | MP_ARG_REQUIRED, {.u_rom_obj = MP_ROM_NONE}},
+        {MP_QSTR_timeout_ms, MP_ARG_OBJ, {.u_rom_obj = MP_ROM_NONE}},
+    };
+    py_display_ensure_ready();
+    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+    mp_arg_parse_all(n_args - 1, pos_args + 1, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
+    const long long raw_ticket = mp_obj_get_ll(args[ARG_ticket].u_obj);
+    if (raw_ticket <= 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("ticket must be a positive integer"));
+    }
+    esp_err_t ret = esp_vision_display_wait((esp_vision_display_ticket_t)raw_ticket,
+                                            py_display_parse_timeout(args[ARG_timeout_ms].u_obj));
+    if (ret != ESP_OK) {
+        py_display_raise_esp_err(ret);
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_KW(py_display_wait_obj, 1, py_display_wait);
+
+static mp_obj_t py_display_flush(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args)
+{
+    enum {
+        ARG_timeout_ms,
+    };
+    static const mp_arg_t allowed_args[] = {
+        {MP_QSTR_timeout_ms, MP_ARG_OBJ, {.u_rom_obj = MP_ROM_NONE}},
+    };
+    py_display_ensure_ready();
+    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+    mp_arg_parse_all(n_args - 1, pos_args + 1, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
+    esp_err_t ret = esp_vision_display_flush(py_display_parse_timeout(args[ARG_timeout_ms].u_obj));
+    if (ret != ESP_OK) {
+        py_display_raise_esp_err(ret);
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_KW(py_display_flush_obj, 0, py_display_flush);
+
+static mp_obj_t py_display_set_worker_core(mp_obj_t self_in, mp_obj_t core_obj)
+{
+    (void)self_in;
+    py_display_ensure_ready();
+    const long long core = mp_obj_get_ll(core_obj);
+    if (core < INT32_MIN || core > INT32_MAX) {
+        mp_raise_ValueError(MP_ERROR_TEXT("core is out of range"));
+    }
+    esp_err_t ret = esp_vision_display_set_worker_core((int32_t)core);
+    if (ret != ESP_OK) {
+        py_display_raise_esp_err(ret);
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(py_display_set_worker_core_obj, py_display_set_worker_core);
+
+static mp_obj_t py_display_media_info(mp_obj_t self_in)
+{
+    (void)self_in;
+    esp_vision_display_media_info_t info = {0};
+    esp_err_t ret = esp_vision_display_get_media_info(&info);
+    if (ret != ESP_OK) {
+        py_display_raise_esp_err(ret);
+    }
+    mp_obj_t result = mp_obj_new_dict(10);
+    mp_obj_dict_store(result, MP_OBJ_NEW_QSTR(MP_QSTR_configured_core), mp_obj_new_int(info.configured_core));
+    mp_obj_dict_store(result, MP_OBJ_NEW_QSTR(MP_QSTR_worker_core), mp_obj_new_int(info.worker_core));
+    mp_obj_dict_store(result, MP_OBJ_NEW_QSTR(MP_QSTR_task_stack_bytes), mp_obj_new_int_from_uint(info.task_stack_bytes));
+    mp_obj_dict_store(result, MP_OBJ_NEW_QSTR(MP_QSTR_stack_high_water_bytes), mp_obj_new_int_from_uint(info.stack_high_water_bytes));
+    mp_obj_dict_store(result, MP_OBJ_NEW_QSTR(MP_QSTR_task_priority), mp_obj_new_int_from_uint(info.task_priority));
+    mp_obj_dict_store(result, MP_OBJ_NEW_QSTR(MP_QSTR_frame_count), mp_obj_new_int_from_uint(info.frame_count));
+    mp_obj_dict_store(result, MP_OBJ_NEW_QSTR(MP_QSTR_frame_storage_bytes), mp_obj_new_int_from_ull(info.frame_storage_bytes));
+    mp_obj_dict_store(result, MP_OBJ_NEW_QSTR(MP_QSTR_active_leases), mp_obj_new_int_from_uint(info.active_leases));
+    mp_obj_dict_store(result, MP_OBJ_NEW_QSTR(MP_QSTR_job_active), mp_obj_new_bool(info.job_active));
+    mp_obj_dict_store(result, MP_OBJ_NEW_QSTR(MP_QSTR_job_quarantined), mp_obj_new_bool(info.job_quarantined));
+    return result;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(py_display_media_info_obj, py_display_media_info);
+
 static const mp_rom_map_elem_t py_display_locals_dict_table[] = {
-    {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&py_display_deinit_obj)},
+    {MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&py_display_finalizer_obj)},
     {MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&py_display_deinit_obj)},
     {MP_ROM_QSTR(MP_QSTR_width), MP_ROM_PTR(&py_display_width_obj)},
     {MP_ROM_QSTR(MP_QSTR_height), MP_ROM_PTR(&py_display_height_obj)},
     {MP_ROM_QSTR(MP_QSTR_clear), MP_ROM_PTR(&py_display_clear_obj)},
     {MP_ROM_QSTR(MP_QSTR_backlight), MP_ROM_PTR(&py_display_backlight_obj)},
     {MP_ROM_QSTR(MP_QSTR_write), MP_ROM_PTR(&py_display_write_obj)},
+    {MP_ROM_QSTR(MP_QSTR_write_async), MP_ROM_PTR(&py_display_write_async_obj)},
+    {MP_ROM_QSTR(MP_QSTR_wait), MP_ROM_PTR(&py_display_wait_obj)},
+    {MP_ROM_QSTR(MP_QSTR_flush), MP_ROM_PTR(&py_display_flush_obj)},
+    {MP_ROM_QSTR(MP_QSTR_set_worker_core), MP_ROM_PTR(&py_display_set_worker_core_obj)},
+    {MP_ROM_QSTR(MP_QSTR_media_info), MP_ROM_PTR(&py_display_media_info_obj)},
 };
 static MP_DEFINE_CONST_DICT(py_display_locals_dict, py_display_locals_dict_table);
 

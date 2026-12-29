@@ -1,0 +1,13 @@
+menu "Libs public contract validation"
+config LIBS_TEST_IMAGE
+    bool "Run image, filter and histogram contracts"
+    default y
+config LIBS_TEST_TFLITE_SINE
+    bool "Run the pinned quantized sine inference contract"
+    depends on ESP_VISION_LIBS_TFLITE
+    default n
+config LIBS_TEST_TFLITE_CLASSIFICATION
+    bool "Run the two-class TFLite image/classification contract"
+    depends on ESP_VISION_LIBS_TFLITE
+    default n
+endmenu

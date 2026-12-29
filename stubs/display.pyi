@@ -19,7 +19,15 @@ class ESP32Display:
     #: height: requested display height; 0 uses board default.
     #: refresh: target refresh rate in Hz.
     #: backlight: initial backlight percentage, from 0 to 100.
-    def __init__(self, width: int = 0, height: int = 0, refresh: int = 60, *, backlight: int = 100) -> None: ...
+    def __init__(
+        self,
+        width: int = 0,
+        height: int = 0,
+        refresh: int = 60,
+        *,
+        backlight: int = 100,
+        worker_core: int = 0,
+    ) -> None: ...
     def __del__(self) -> None: ...
     #: Release the display driver resources.
     def deinit(self) -> None: ...
@@ -50,6 +58,30 @@ class ESP32Display:
         roi: ROI | None = None,
         fit: bool = True,
     ) -> None: ...
+    #: Render an image and queue it for display. Rendering completes before
+    #: return; the returned ticket identifies the pending panel transfer.
+    #: A second queued frame raises OSError(EBUSY) until the ticket is waited or flushed.
+    def write_async(
+        self,
+        image: Image,
+        *,
+        x: int = 0,
+        y: int = 0,
+        x_scale: float | None = None,
+        y_scale: float | None = None,
+        roi: ROI | None = None,
+        fit: bool = True,
+    ) -> int: ...
+    #: Wait for a queued transfer and acknowledge its ticket.
+    #: timeout_ms=None waits without a deadline; timeout raises OSError(ETIMEDOUT).
+    def wait(self, ticket: int, timeout_ms: int | None = None) -> None: ...
+    #: Wait for and acknowledge the current transfer, recovering a quarantined
+    #: buffer when possible. timeout_ms=None waits without a deadline.
+    def flush(self, timeout_ms: int | None = None) -> None: ...
+    #: Move the idle media worker to another CPU core.
+    def set_worker_core(self, core: int) -> None: ...
+    #: Return the actual worker core, task stack and frame-pool usage state.
+    def media_info(self) -> dict[str, int | bool]: ...
 
 
 Display = ESP32Display

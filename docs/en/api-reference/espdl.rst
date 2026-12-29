@@ -9,6 +9,11 @@ The Python binding loads model assets and reserves its Libs model workspace in P
 
 Loaded ESP-DL, NanoTrack and TFLite models share a 16 MiB tensor arena budget within the Python VM. NanoTrack also checks the currently available budget when creating its temporary template arena. Model admission checks that at least 64 KiB of PSRAM remains and relies on the backend for its own allocation requirements. Releasing a model returns its arena capacity to the shared budget. The P4X-EYE DMA headroom check guards explicit image workspace reservations that fall back to internal RAM.
 
+Execution mode
+-------------------
+
+Each model defaults to ``"single_core"``. For ``Model``, ``ESPDet``, ``PedestrianDetect``, ``YOLO11``, ``YOLO11nPose`` and ``ImageNetCls``, read the current setting with ``get_execution_mode()`` and change it with ``set_execution_mode(mode)``. Check ``espdl.supports_execution_mode("auto")`` first. Only dual-core ESP32-P4 and ESP32-S3 builds allow ESP-DL to select parallel kernels. Requesting ``"auto"`` on ESP32-S31 raises ``NotImplementedError``. A pose callback cannot read or change the active model’s mode until ``detect_while()`` returns.
+
 Button-Confirmed Single-Object Tracking
 ---------------------------------------
 

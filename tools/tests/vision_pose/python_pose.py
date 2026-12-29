@@ -28,6 +28,15 @@ def require_error(kind, func, *args):
 
 
 def check_lifecycle(model, img, expected, original):
+    assert model.get_execution_mode() == "single_core"
+    require_error(ValueError, model.set_execution_mode, "auto\x00")
+    require_error(TypeError, model.set_execution_mode, 1)
+    if espdl.supports_execution_mode("auto"):
+        model.set_execution_mode("auto")
+        assert model.get_execution_mode() == "auto"
+        model.set_execution_mode("single_core")
+    else:
+        require_error(NotImplementedError, model.set_execution_mode, "auto")
     calls = [0]
 
     def overwrite():
@@ -37,6 +46,8 @@ def check_lifecycle(model, img, expected, original):
             require_error(RuntimeError, model.detect, img)
             require_error(RuntimeError, model.detect_while, img, overwrite)
             require_error(RuntimeError, model.set_thresholds)
+            require_error(RuntimeError, model.get_execution_mode)
+            require_error(RuntimeError, model.set_execution_mode, "single_core")
             require_error(RuntimeError, model.deinit)
         calls[0] += 1
 

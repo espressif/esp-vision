@@ -77,4 +77,8 @@
 #define ESP_VISION_ENABLE_TCP_TRANSPORT            (1)
 #define ESP_VISION_TCP_PORT                        (3232)
 
+/* The current EK79007 configuration uses the synchronous CPU-copy path
+ * (dpi_config.flags.use_dma2d=false); keep aligned with bmgr/board_devices.yaml. */
+#define ESP_VISION_DISPLAY_DRAW_SYNC_COPY_ON_RETURN (1)
+
 #endif /* ESP_VISION_BOARD_CONFIG_H */
