@@ -130,6 +130,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Fixed
 
+- Allow a short wait for the EV-MUX transmit lock before dropping a preview. Check transfer completion and frame release across UVC stream restarts and final reset.
+
 - Honor JPEG save regions in Python and preserve the original bytes when saving a complete JPEG. Prefer PSRAM for reusable software output on P4 builds with RTC memory in the heap.
 
 - Keep the hardware JPEG callback wrapper linked when a P4 or S31 application only uses PPA.

@@ -51,6 +51,8 @@
 #define EV_MUX_REPL_COALESCE_MS (5)
 #define EV_MUX_UART_FRAME_TIMEOUT_MAX_MS (10000)
 #define EV_MUX_CONGESTION_COOLDOWN_MS (500)
+// Allow the TX worker to finish a short queue update before dropping a preview.
+#define EV_MUX_PREVIEW_LOCK_WAIT_MS (2)
 #define EV_MUX_USB_BURST_WRITES (4)
 #define EV_MUX_WRITE_CHUNK_BYTES (4096)
 #define EV_MUX_TICKET_COUNT (8)
@@ -3025,14 +3027,14 @@ esp_err_t ev_mux_write_sink_if_present(const char *sink_id,
     return ev_mux_submit_link(&options, metadata, payload, payload_len, NULL);
 }
 
-static bool ev_mux_stream_target_congested(const ev_mux_stream_target_t *target)
+static bool ev_mux_stream_target_congested(const ev_mux_stream_target_t *target, TickType_t lock_wait)
 {
     if (target == NULL) {
         return true;
     }
     int target_index = ev_mux_target_index(target->options.link);
     if ((target_index < 0) || (s_targets[target_index].mutex == NULL) ||
-            (xSemaphoreTake(s_targets[target_index].mutex, 0) != pdTRUE)) {
+            (xSemaphoreTake(s_targets[target_index].mutex, lock_wait) != pdTRUE)) {
         return true;
     }
     ev_mux_target_queue_t *queue = &s_targets[target_index];
@@ -3052,7 +3054,7 @@ static bool ev_mux_preview_target_available(const ev_mux_stream_target_t *target
             ((target->origin.input_generation != 0) &&
              !ev_mux_output_origin_is_current(&target->origin)) ||
             !ev_session_output_ready(target->options.link, target->options.session_id) ||
-            ev_mux_stream_target_congested(target)) {
+            ev_mux_stream_target_congested(target, pdMS_TO_TICKS(EV_MUX_PREVIEW_LOCK_WAIT_MS))) {
         return false;
     }
     if (xSemaphoreTake(s_special_mutex, pdMS_TO_TICKS(20)) != pdTRUE) {
@@ -3073,7 +3075,7 @@ bool ev_mux_stream_congested(ev_stream_t stream)
             !ev_mux_output_origin_is_current(&target.origin)) {
         return true;
     }
-    return ev_mux_stream_target_congested(&target);
+    return ev_mux_stream_target_congested(&target, 0);
 }
 
 bool ev_mux_preview_available(ev_stream_t stream)
