@@ -1,6 +1,9 @@
 /* SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
  * SPDX-License-Identifier: Apache-2.0 */
 #include "image_backend.h"
+#if defined(ESP_PLATFORM)
+#include "sdkconfig.h"
+#endif
 #include "validation_image.h"
 #if defined(ESP_VISION_LIBS_USE_PPA_BLEND)
 #include "evl_ppa.h"
@@ -142,6 +145,18 @@ static void draw_composite_span(uint8_t *dst, const uint8_t *src, size_t pixels,
     }
     if (step == 1) {
 #if defined(ESP_VISION_LIBS_RISCV_PIE_DRAW_COMPOSITE)
+#if CONFIG_IDF_TARGET_ESP32S31
+        // Matching row offsets can share a scalar prefix before the first vector.
+        if (pie && pixels >= 80 && !(((uintptr_t)src ^ (uintptr_t)dst) & 15U)) {
+            const size_t prefix = (16U - ((uintptr_t)dst & 15U)) & 15U;
+            for (size_t x = 0; x < prefix; ++x) {
+                dst[x] = (src[x] * alpha + dst[x] * background) >> 8;
+            }
+            dst += prefix;
+            src += prefix;
+            pixels -= prefix;
+        }
+#endif
         if (pie && pixels >= 64 && !(((uintptr_t)dst | (uintptr_t)src) & 15U)) {
             const size_t vector_pixels = pixels & ~(size_t)15;
             evl_pie_gray8_composite_blocks(dst, src, vector_pixels, alpha, background);
@@ -230,6 +245,12 @@ esp_vision_libs_status_t evl_image_draw_composite(
 #if defined(ESP_VISION_LIBS_RISCV_PIE_DRAW_COMPOSITE)
         pie = !rgb565 && background && right - left >= 64 && evl_pie_task_allowed();
 #endif
+#if CONFIG_IDF_TARGET_ESP32S31
+        // Coalesce complete rows, limiting each copy to keep the yield checks responsive.
+        const size_t row_bytes = (size_t)(right - left) * step;
+        const bool contiguous = alpha == 256 && !sx && !left &&
+                                src->stride_bytes == row_bytes && dst->stride_bytes == row_bytes;
+#endif
         uint64_t last_yield = evl_port_now_us();
         for (int row = top; row < bottom; ++row) {
             const uint8_t *input = (const uint8_t *)src->data + (size_t)(sy + row - top) * src->stride_bytes;
@@ -252,6 +273,14 @@ esp_vision_libs_status_t evl_image_draw_composite(
                     }
                     start = end;
                 }
+#if CONFIG_IDF_TARGET_ESP32S31
+            } else if (contiguous) {
+                const size_t cap = (32U * 1024U) / row_bytes;
+                const size_t remaining = bottom - row;
+                const size_t rows = !cap ? 1 : (remaining < cap ? remaining : cap);
+                memcpy(output, input, rows * row_bytes);
+                row += (int)rows - 1;
+#endif
 #if defined(ESP_VISION_LIBS_RISCV_PIE_COPY)
             } else if (copy) {
                 evl_pie_copy_row(input + (size_t)sx * 2, output + (size_t)left * 2, copy_bytes);

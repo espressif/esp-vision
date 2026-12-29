@@ -47,8 +47,8 @@ YUYV 按 Y0、Cb、Y1、Cr 存储，YVYU 按 Y0、Cr、Y1、Cb 存储。旧版�
      - 多区间、RGB565/LAB 条件、掩码、ROI 及过短或不满足向量条件的行。
    * - GRAY8、RGB565 和 YUV422 紧凑转换
      - GRAY8 ↔ RGB565、YUYV/YVYU → GRAY8 或符合条件的 RGB565 默认走 PIE。
-     - GRAY8 ↔ RGB565 默认走 CP3。
-     - P4 和 S31 行宽至少 64 像素时，可先用标量处理行首，使输入与输出在同一像素位置同时满足 16 字节对齐。YUV 转 RGB565 还要求该像素偏移为偶数。S3 任一基址或行步幅不满足 16 字节对齐时走 C。S3 的 YUV、奇数起点 YUV → RGB565、调色板和 Bayer 使用软件。S3 启用像素加速后，GRAY8 转 RGB565 回退在目标按半字对齐时使用 64 项查找表。
+     - GRAY8 ↔ RGB565 和 YUYV/YVYU → GRAY8 默认走 CP3。
+     - P4 和 S31 行宽至少 64 像素时，可先用标量处理行首，使输入与输出在同一像素位置同时满足 16 字节对齐。YUV 转 RGB565 还要求该像素偏移为偶数。S3 任一基址或行步幅不满足 16 字节对齐时走 C。S3 的 YUV → RGB565、奇数起点 YUV → RGB565、调色板和 Bayer 使用软件。S3 启用像素加速后，GRAY8 转 RGB565 回退在目标按半字对齐时使用 64 项查找表。
    * - 3×3 GRAY8 中值
      - 非零秩且符合条件的像素段默认走 PIE。
      - 第四秩且符合条件的像素段默认走 CP3。
@@ -61,6 +61,10 @@ YUYV 按 Y0、Cb、Y1、Cr 存储，YVYU 按 Y0、Cr、Y1、Cb 存储。旧版�
      - 对齐整帧的默认模糊使用 PIE。
      - C。
      - ROI、掩码、反锐化、非默认系数、较大窗口、边界和不满足条件的行。
+   * - 实心矩形填充和灰度透明合成
+     - 双核 S31 的 Libs 和 Mosaico 固件默认启用 ``CONFIG_ESP_VISION_LIBS_DRAW_FILL_PIE`` 和 ``CONFIG_ESP_VISION_LIBS_DRAW_COMPOSITE_PIE``。P4X-EYE 固件默认启用填充。
+     - C。
+     - S31 上，任务须固定在 CPU1。灰度合成段至少 80 像素且源和目标在 16 字节内偏移相同时，可先用标量处理前缀，再用 PIE 处理对齐段。短段、尾部和不兼容布局走 C。
 
 可选硬件路径
 ------------
@@ -75,7 +79,7 @@ YUYV 按 Y0、Cb、Y1、Cr 存储，YVYU 按 Y0、Cr、Y1、Cb 存储。旧版�
    * - P4/S31 同地址 GRAY8 阈值
      - 可选 ``CONFIG_ESP_VISION_LIBS_THRESHOLD_INPLACE_PIE``。
      - 写入必须始终落在已读区域，只能在满足安全压紧条件的位图布局上使用。
-   * - P4/S31 的 GRAY8 半尺寸 AREA、灰度透明合成、实心矩形填充
+   * - P4/S31 的 GRAY8 半尺寸 AREA、P4 独立 Libs 的灰度透明合成和实心矩形填充
      - 可选 ``CONFIG_ESP_VISION_LIBS_AREA_PIE``、``CONFIG_ESP_VISION_LIBS_DRAW_COMPOSITE_PIE``、``CONFIG_ESP_VISION_LIBS_DRAW_FILL_PIE``。
      - 硬件内核覆盖精确 2×2 平均或对齐像素段。其他倍率、格式、边界及短像素段由通用 C 路径覆盖。
    * - P4/S31 的灰度穷举模板匹配
@@ -128,7 +132,7 @@ YUYV 按 Y0、Cb、Y1、Cr 存储，YVYU 按 Y0、Cr、Y1、Cb 存储。旧版�
 板级 PIE 验收
 -------------
 
-在同一块实体板上显式运行 ``board_pie_probe``，A 关闭本板的 PIE 开关，B 开启板级默认选项。S3-EYE 包含反相等五项，P4X-EYE 和 S31 Mosaico 各四项。沿用同一设备、USB 拓扑、时钟配置和固定输入。分别保存 A1、B1、B2、A2 的 JSON 输出及最终状态。
+在同一块实体板上显式运行 ``board_pie_probe``，A 关闭本探针覆盖的 PIE 开关，B 开启这些开关。绘制开关在两组中保持一致，单独验证。S3-EYE 包含反相等五项，P4X-EYE 和 S31 Mosaico 各四项。沿用同一设备、USB 拓扑、时钟配置和固定输入。分别保存 A1、B1、B2、A2 的 JSON 输出及最终状态。
 
 提取两次对应的 CI 构建。比较工具读取每个构建的 ``flasher_args.json``、``release-build-identity.json``、应用镜像、bootloader、分区表和有效 ``sdkconfig``（也接受 ``debug/sdkconfig``）。复核两次构建的源码差异，并在每次测试前独立核对板上实际写入的应用字节。运行以下比较命令。
 

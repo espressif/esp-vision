@@ -31,6 +31,7 @@ void evl_xtensa_pie_invert_blocks(const uint8_t *, uint8_t *, size_t);
 void evl_s3_threshold_gray1_blocks(const uint8_t *, uint8_t *, size_t, const uint32_t[8], unsigned);
 void evl_s3_gray_rgb565_blocks(const uint8_t *, uint8_t *, uint32_t);
 void evl_s3_rgb565_gray_blocks(const uint8_t *, uint8_t *, uint32_t);
+void evl_s3_yuv422_gray_blocks(const uint8_t *, uint8_t *, uint32_t);
 void evl_s3_rgb565_add(const uint8_t *, const uint8_t *, uint8_t *, size_t);
 void evl_s3_rgb565_sub(const uint8_t *, const uint8_t *, uint8_t *, size_t);
 void evl_s3_rgb565_rsub(const uint8_t *, const uint8_t *, uint8_t *, size_t);
@@ -187,6 +188,17 @@ static void pixel_layouts(void)
     _Alignas(BLOCK) uint8_t gray[256], bitmap[36], wanted[sizeof(bitmap)], rgb[512];
     for (size_t i = 0; i < sizeof(gray); ++i) {
         gray[i] = i;
+    }
+    _Alignas(BLOCK) uint8_t luma_check[sizeof(gray) + BLOCK];
+    memset(luma_check, 0xa5, sizeof(luma_check));
+    for (size_t i = 0; i < sizeof(gray); ++i) {
+        rgb[2 * i] = gray[i];
+        rgb[2 * i + 1] = 255 - gray[i];
+    }
+    evl_s3_yuv422_gray_blocks(rgb, luma_check, sizeof(gray));
+    CHECK(!memcmp(luma_check, gray, sizeof(gray)));
+    for (size_t i = sizeof(gray); i < sizeof(luma_check); ++i) {
+        CHECK(luma_check[i] == 0xa5);
     }
     evl_s3_gray_rgb565_blocks(gray, rgb, sizeof(gray));
     for (size_t i = 0; i < sizeof(gray); ++i) {

@@ -156,9 +156,9 @@ typedef uint32_t rgb565_pair_t __attribute__((__may_alias__));
 
 static void gray_to_rgb565_row(const uint8_t *in, uint8_t *out, uint32_t width)
 {
-#if defined(ESP_VISION_LIBS_XTENSA_PIE_PIXEL)
+#if defined(ESP_VISION_LIBS_XTENSA_PIE_PIXEL) || defined(CONFIG_IDF_TARGET_ESP32S31)
     // Only six bits of gray survive RGB565 quantization. Use the same
-    // halfword store for an unaligned source, odd stride or a CP3 tail.
+    // halfword store for an unaligned source, odd stride or a vector tail.
     if (!((uintptr_t)out & 1U)) {
         typedef uint16_t rgb565_t __attribute__((__may_alias__));
         static const uint16_t gray6[64] = {
@@ -172,6 +172,9 @@ static void gray_to_rgb565_row(const uint8_t *in, uint8_t *out, uint32_t width)
             0xe71c, 0xe73c, 0xef5d, 0xef7d, 0xf79e, 0xf7be, 0xffdf, 0xffff,
         };
         rgb565_t *dst = (rgb565_t *)out;
+#if defined(CONFIG_IDF_TARGET_ESP32S31) && defined(__GNUC__)
+#pragma GCC unroll 4
+#endif
         for (uint32_t i = 0; i < width; ++i) {
             dst[i] = gray6[in[i] >> 2];
         }
@@ -310,7 +313,7 @@ static void yuv422_nearest_row(const uint8_t *row, uint8_t *out, uint32_t left,
                                uint32_t count, uint32_t source_width, bool yvyu, size_t output_bytes)
 {
     if (output_bytes == 1) {
-#if defined(CONFIG_IDF_TARGET_ESP32P4) && defined(__GNUC__)
+#if (defined(CONFIG_IDF_TARGET_ESP32P4) || defined(CONFIG_IDF_TARGET_ESP32S31)) && defined(__GNUC__)
         // Amortize loop control when the YUV and gray spans cannot align together.
 #pragma GCC unroll 4
 #endif
@@ -781,7 +784,19 @@ static esp_vision_libs_status_t image_sample_packed(esp_vision_libs_context_t co
         const uint32_t vector_width = width & ~UINT32_C(15);
         const bool unit_conversion = !orient && source->format != destination->format && vector_width &&
                                      x_scale == 1 && y_scale == 1 && interpolation == ESP_VISION_LIBS_NEAREST;
-        evl_pie_conversion_blocks_fn *const conversion = unit_conversion ?
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+        // Advancing one pixel adds the same amount to both products below.
+        // A common 16-byte boundary requires their difference to be zero modulo 16.
+        const uintptr_t offset = (uintptr_t)base * output_bytes - (uintptr_t)destination->data * input_bytes;
+        const size_t advance = stride * output_bytes - destination->stride_bytes * input_bytes;
+        // Reject a layout only if a nonzero low bit survives every row step.
+        // A zero step preserves all four bits. Clamped rows may break the step.
+        const size_t fixed = (advance - 1U) & ~advance & 15U;
+        const bool possible = height != destination->height || !(offset & fixed);
+#else
+        const bool possible = true;
+#endif
+        evl_pie_conversion_blocks_fn *const conversion = unit_conversion && possible ?
                                                          evl_pie_conversion_for(source->format, destination->format, x0) : NULL;
 #elif defined(ESP_VISION_LIBS_XTENSA_PIE_PIXEL)
         const uint32_t vector_width = width & ~UINT32_C(15);
@@ -795,6 +810,8 @@ static esp_vision_libs_status_t image_sample_packed(esp_vision_libs_context_t co
                 conversion = evl_s3_gray_rgb565_blocks;
             } else if (source->format == ESP_VISION_LIBS_RGB565_LE && destination->format == ESP_VISION_LIBS_GRAY8) {
                 conversion = evl_s3_rgb565_gray_blocks;
+            } else if (yuv && destination->format == ESP_VISION_LIBS_GRAY8) {
+                conversion = evl_s3_yuv422_gray_blocks;
             }
             if (conversion && !evl_xtensa_pie_task_allowed()) {
                 conversion = NULL;

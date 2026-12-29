@@ -71,6 +71,24 @@ static void check(esp_vision_libs_context_t ctx, esp_vision_libs_pixel_format_t 
     enabled = false;
     assert(esp_vision_libs_image_convert(ctx, &image, &roi, &result) == ESP_VISION_LIBS_OK);
 
+    // The mock vector kernel copies the scalar result. Check the two
+    // grayscale conversions independently, including unaligned row tails.
+    if (from == ESP_VISION_LIBS_GRAY8 || (to == ESP_VISION_LIBS_GRAY8 && from != ESP_VISION_LIBS_RGB565_LE)) {
+        for (unsigned y = 0; y < HEIGHT; ++y) {
+            const uint8_t *in = src + y * src_stride + left * src_bytes;
+            const uint8_t *out = expected + 16 + dst_offset + y * dst_stride;
+            for (unsigned x = 0; x < width; ++x) {
+                if (from == ESP_VISION_LIBS_GRAY8) {
+                    unsigned gray = in[x];
+                    unsigned rgb = ((gray >> 3) << 11) | ((gray >> 2) << 5) | (gray >> 3);
+                    assert((out[2 * x] | ((unsigned)out[2 * x + 1] << 8)) == rgb);
+                } else {
+                    assert(out[x] == in[2 * x]);
+                }
+            }
+        }
+    }
+
     calls = rows = 0;
     for (unsigned y = 0; y < HEIGHT; ++y) {
         for (unsigned x = 0; x + 16 <= width && (!x || width >= 64); ++x) {

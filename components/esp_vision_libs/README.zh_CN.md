@@ -33,9 +33,10 @@ C11 和 C++17 应用可以直接集成独立的 ESP-IDF 组件 `esp_vision_libs`
 | 配置 | 能力 |
 | --- | --- |
 | `ESP_VISION_LIBS_IMAGE` | 像素、变换、滤波、绘图及统计 |
+| `ESP_VISION_LIBS_DRAW_FILL_PIE`, `ESP_VISION_LIBS_DRAW_COMPOSITE_PIE` | 双核 S31 默认开启 PIE 矩形填充和灰度透明合成，仅供固定在 CPU1 的任务使用。其他任务和不符合条件的缓冲布局使用 C 实现。 |
 | `ESP_VISION_LIBS_FEATURES` | Blob、线段、二维码、AprilTag 等传统特征 |
 | `ESP_VISION_LIBS_CODEC` | 内存图像探测、解码和编码 |
-| `ESP_VISION_LIBS_P4_JPEG_ENCODER` | P4 和 S31 可选的可复用硬件 JPEG 编码器，依赖 `ESP_VISION_LIBS_CODEC`。向 `esp_vision_libs_jpeg_encoder_encode_into()` 传入编码器句柄，空句柄使用软件编码。 |
+| `ESP_VISION_LIBS_P4_JPEG_ENCODER` | 在启用 `ESP_VISION_LIBS_CODEC`、PSRAM 且未开启 Flash 加密的 P4 和 S31 上默认编译可复用硬件 JPEG 编码器。向 `esp_vision_libs_jpeg_encoder_encode_into()` 传入编码器句柄，空句柄使用软件编码。 |
 | `ESP_VISION_LIBS_HW_JPEG_DECODER` | 在启用 PSRAM 且未开启 Flash 加密的 P4 和 S31 上，兼容的基线 JPEG 默认优先硬解。其他输入或硬解失败时使用软件。需要复现软件像素值时可关闭该选项。S3 始终使用软件解码。 |
 | `ESP_VISION_LIBS_LEGACY_YUV422_CHROMA` | 恢复旧版反向色度解释。默认 YUYV 为 Y0 Cb Y1 Cr，YVYU 为 Y0 Cr Y1 Cb。 |
 | `ESP_VISION_LIBS_BARCODE` | Code128、EAN/UPC 条码读取 |

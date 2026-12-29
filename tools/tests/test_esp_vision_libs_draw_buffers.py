@@ -9,6 +9,14 @@ class DrawBufferTests(unittest.TestCase):
     setUpClass = classmethod(image_tests.EspVisionLibsImageTests.setUpClass.__func__)
     command = classmethod(image_tests.EspVisionLibsImageTests.command.__func__)
 
+    def test_s31_gray_mask(self):
+        binary = self.build / "s31_gray_mask"
+        self.command([self.cc, "-std=gnu11", self.optimization, "-Wall", "-Wextra", "-Werror",
+                      "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                      *self.sanitizers, *self.definitions, "-DCONFIG_IDF_TARGET_ESP32S31=1",
+                      *self.includes, str(image_tests.FIXTURES / "s31_gray_mask.c"), "-lm", "-o", str(binary)])
+        self.command([str(binary)])
+
     def test_p4_fill_spans(self):
         # Build just the drawing translation unit with a checked PIE replacement.
         binary = self.build / "p4_fill_spans"
@@ -46,6 +54,17 @@ class DrawBufferTests(unittest.TestCase):
                       *dependencies, "-pthread", "-lm", "-o", str(binary)])
         self.command([str(binary)])
 
+    def test_s3_yuv_gray_spans(self):
+        binary = self.build / "s3_yuv_gray"
+        public = self.installed / "src/image/image_transform.c"
+        dependencies = [str(obj) for obj in self.objects if obj != self.object_by_source[public]]
+        self.command([self.cc, "-std=gnu11", self.optimization, "-Wall", "-Wextra", "-Werror",
+                      "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                      *self.sanitizers, *self.definitions, "-DESP_VISION_LIBS_XTENSA_PIE_PIXEL=1",
+                      *self.includes, str(public), str(image_tests.FIXTURES / "s3_yuv_gray.c"),
+                      *dependencies, "-pthread", "-lm", "-o", str(binary)])
+        self.command([str(binary)])
+
     def test_s31_conversion_spans(self):
         self.check_conversion_spans("ESP32S31")
 
@@ -63,6 +82,18 @@ class DrawBufferTests(unittest.TestCase):
                       f"-DCONFIG_IDF_TARGET_{target}=1", "-Devl_port_now_us=test_conversion_clock",
                       "-Devl_port_yield=test_conversion_yield", *self.includes, str(public), str(selector),
                       str(image_tests.FIXTURES / "pie_conversion.c"),
+                      *dependencies, "-pthread", "-lm", "-o", str(binary)])
+        self.command([str(binary)])
+
+    def test_s31_draw_spans(self):
+        binary = self.build / "s31_draw_spans"
+        public = self.installed / "src/image/image_math.c"
+        dependencies = [str(obj) for obj in self.objects if obj != self.object_by_source[public]]
+        self.command([self.cc, "-std=gnu11", self.optimization, "-Wall", "-Wextra", "-Werror",
+                      "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                      *self.sanitizers, *self.definitions, "-DCONFIG_IDF_TARGET_ESP32S31=1",
+                      "-DESP_VISION_LIBS_RISCV_PIE_DRAW_COMPOSITE=1", *self.includes,
+                      str(public), str(image_tests.FIXTURES / "s31_draw_spans.c"),
                       *dependencies, "-pthread", "-lm", "-o", str(binary)])
         self.command([str(binary)])
 

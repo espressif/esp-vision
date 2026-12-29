@@ -41,13 +41,17 @@ config ESP_VISION_LIBS_AREA_PIE
         Use aligned PIE blocks for the exact integer 2x2 average.
         Remainders and odd edges are handled by the existing C path.
 config ESP_VISION_LIBS_DRAW_COMPOSITE_PIE
-    bool "Enable experimental PIE grayscale alpha compositing"
+    bool "Enable PIE grayscale alpha compositing"
+    default y if IDF_TARGET_ESP32S31
     default n
     depends on ESP_VISION_LIBS_IMAGE && SOC_CPU_HAS_PIE
     depends on IDF_TARGET_ESP32P4 || (IDF_TARGET_ESP32S31 && !FREERTOS_UNICORE)
     help
+        On dual-core ESP32-S31, enabled by default for tasks pinned to CPU1.
         Blend aligned GRAY8 spans of at least 64 pixels in eligible tasks.
-        Unaligned spans, tails and unsupported options use the C paths.
+        On S31, spans of at least 80 pixels with matching offsets can use
+        a scalar prefix to align both buffers. Other unaligned spans and
+        remaining pixels use C.
 config ESP_VISION_LIBS_PPA_FILL
     bool "Enable experimental PPA image fills"
     default n
@@ -85,11 +89,13 @@ config ESP_VISION_LIBS_PPA_BLEND
         that option is enabled. Background blending requires at least
         384 KiB of affected pixels.
 config ESP_VISION_LIBS_DRAW_FILL_PIE
-    bool "Enable experimental PIE solid rectangle filling"
+    bool "Enable PIE solid rectangle filling"
+    default y if IDF_TARGET_ESP32S31
     default n
     depends on ESP_VISION_LIBS_IMAGE && SOC_CPU_HAS_PIE
     depends on IDF_TARGET_ESP32P4 || (IDF_TARGET_ESP32S31 && !FREERTOS_UNICORE)
     help
+        On dual-core ESP32-S31, enabled by default for tasks pinned to CPU1.
         Fill aligned spans of GRAY8 and RGB565 rectangles in validated
         caller-owned images. Bitmap pixels and incomplete blocks stay in C.
         On P4 this also applies to unmasked grayscale and RGB565 clears.
@@ -132,7 +138,8 @@ config ESP_VISION_LIBS_S3_PIXEL_PIE
         Pack GRAY8 pixels into a bitmap for single-range thresholds. With an
         aligned base and a width of at least 64 pixels, rows may start at
         different offsets. Use C for the prefix and tail. Also
-        convert aligned GRAY8 and RGB565 rows and apply six per-channel RGB565
+        extract luma from YUYV and YVYU rows, convert aligned GRAY8 and
+        RGB565 rows and apply six per-channel RGB565
         arithmetic operations to aligned image operands. Migratable tasks use C.
 config ESP_VISION_LIBS_S3_MORPHOLOGY_PIE
     bool "Enable experimental ESP32-S3 PIE grayscale morphology"

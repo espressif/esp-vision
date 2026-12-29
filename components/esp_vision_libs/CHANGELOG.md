@@ -4,6 +4,10 @@ Component versions are independent of the ESP-VISION firmware version. Entries d
 
 ## Unreleased
 
+- Extract YUYV and YVYU luma in aligned 16-pixel blocks with S3 CP3 when pixel acceleration is enabled.
+
+- Enable PIE rectangle fills and grayscale alpha compositing by default on dual-core S31 for tasks pinned to CPU1. Speed up matching-offset blends, contiguous copies, masked grayscale filters and scalar conversion fallbacks.
+
 - Build reusable hardware JPEG encoders by default on supported P4 and S31 codec builds with PSRAM and without flash encryption. The fixed-buffer API remains software-only.
 
 - Use PIE for P4 RGB565 copies from pixel-aligned sources with scalar edges and reduce short fill overhead. Update the P4, S3 and S31 vector examples.

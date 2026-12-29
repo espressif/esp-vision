@@ -33,9 +33,10 @@ Image processing is enabled by default. Enable optional backends in menuconfig:
 | Option | Capability |
 | --- | --- |
 | `ESP_VISION_LIBS_IMAGE` | Pixels, transforms, filters, drawing and statistics |
+| `ESP_VISION_LIBS_DRAW_FILL_PIE`, `ESP_VISION_LIBS_DRAW_COMPOSITE_PIE` | On dual-core S31, PIE rectangle fills and grayscale alpha blending are enabled by default for tasks pinned to CPU1. Other tasks and incompatible layouts use C. |
 | `ESP_VISION_LIBS_FEATURES` | Traditional features including blobs, lines, QR codes and AprilTags |
 | `ESP_VISION_LIBS_CODEC` | In-memory image probing, decoding and encoding |
-| `ESP_VISION_LIBS_P4_JPEG_ENCODER` | Optional reusable hardware JPEG encoder on P4 and S31 with `ESP_VISION_LIBS_CODEC`. Pass a handle to `esp_vision_libs_jpeg_encoder_encode_into()`. A null handle selects software encoding. |
+| `ESP_VISION_LIBS_P4_JPEG_ENCODER` | Built by default on P4 and S31 with `ESP_VISION_LIBS_CODEC` and PSRAM enabled and flash encryption disabled. Pass a handle to `esp_vision_libs_jpeg_encoder_encode_into()`. A null handle selects software encoding. |
 | `ESP_VISION_LIBS_HW_JPEG_DECODER` | On P4 and S31 with PSRAM enabled and flash encryption disabled, the codec prefers hardware for compatible baseline JPEGs. Software handles other inputs and hardware failures. Disable for software pixel values. S3 always uses software. |
 | `ESP_VISION_LIBS_LEGACY_YUV422_CHROMA` | Restore the previous reversed chroma interpretation. The default uses Y0 Cb Y1 Cr for YUYV and Y0 Cr Y1 Cb for YVYU. |
 | `ESP_VISION_LIBS_BARCODE` | Code128 and EAN/UPC reading |

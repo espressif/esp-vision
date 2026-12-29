@@ -92,3 +92,5 @@ Use `candidate_report.py` for an additional boot of a candidate revision after t
 python "$suite/candidate_report.py" --builds "$root" --runs "$root/runs" \
     --candidate B5 --trial B6 --gray GA G5 G6 --output "$root/report"
 ```
+
+The pixel checks cover all 256 luma values for packed YUV422. In the diagnostic operator run, YUYV and YVYU to GRAY8 use bit 19 for complete 16-pixel blocks on aligned rows. The +2 byte offset cases must stay scalar. Run both the target kernel test and the dispatch checks. The host test in `vision_libs_s2/s3_yuv_gray.c` substitutes a scalar kernel to check guards, strides and tails independently.

@@ -129,6 +129,23 @@ evl_s3_gray_rgb565_blocks:
     .size evl_s3_gray_rgb565_blocks, .-evl_s3_gray_rgb565_blocks
 
     .align 4
+    .global evl_s3_yuv422_gray_blocks
+    .type evl_s3_yuv422_gray_blocks, @function
+    /* Both YUYV and YVYU store Y in the low byte of each pixel.
+     * a2 and a3 are aligned, a4 counts whole groups of 16 pixels. */
+evl_s3_yuv422_gray_blocks:
+    entry sp, 32
+    srli a4, a4, 4
+    loopgtz a4, 1f
+    ee.vld.128.ip q0, a2, 16
+    ee.vld.128.ip q1, a2, 16
+    ee.vunzip.8 q0, q1
+    ee.vst.128.ip q0, a3, 16
+1:
+    retw
+    .size evl_s3_yuv422_gray_blocks, .-evl_s3_yuv422_gray_blocks
+
+    .align 4
     .global evl_s3_rgb565_gray_blocks
     .type evl_s3_rgb565_gray_blocks, @function
     /* a2=input, a3=output, a4=pixels. All transfers are whole 16-byte vectors.
