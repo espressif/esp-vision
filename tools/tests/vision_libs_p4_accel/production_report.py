@@ -21,7 +21,7 @@ PATHS = {
     'rgb.draw.320x240.full': (1, 240),
     'rgb.vflip.320x240.full': (2, 1),
     'rgb.draw.320x240.roi': (1, 232),
-    'rgb.draw.320x240.src2': (0, 0),
+    'rgb.draw.320x240.src2': (1, 240),
     'rgb.fill.320x240.strip': (1, 240),
     'rgb.fill.320x240.dst2': (1, 1),
     'rgb.fill.480x480.full': (2, 1),
@@ -108,8 +108,9 @@ def compare(root, fill_controls=False):
     suffix = '-check' if fill_controls else ''
     a, ah = firmware(root / 'pyA')
     b, bh = firmware(root / 'pyB')
-    flags = {'CONFIG_ESP_VISION_LIBS_' + f + '=y' for f in ('DRAW_FILL_PIE', 'PPA_FILL', 'PPA_BLEND', 'PPA_SRM')}
-    require(ah != bh and a.isdisjoint(flags) and a | flags == b and 'CONFIG_ESP_VISION_LIBS_RGB565_PIE=y' in a,
+    flags = {'CONFIG_ESP_VISION_LIBS_' + f + '=y' for f in ('PPA_FILL', 'PPA_BLEND', 'PPA_SRM')}
+    require(ah != bh and a.isdisjoint(flags) and a | flags == b and
+            {'CONFIG_ESP_VISION_LIBS_RGB565_PIE=y', 'CONFIG_ESP_VISION_LIBS_DRAW_FILL_PIE=y'} <= a,
             'unexpected firmware configuration')
     device, reference = read_round(root, 'D-check' if fill_controls else 'D-bench', paths=paths)
     data = {}

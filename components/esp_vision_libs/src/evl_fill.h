@@ -8,9 +8,10 @@
 #endif
 
 /* PSRAM traffic can evict the fill dispatch and the first stores from L2.
- * Keep the short path resident only in the opt-in P4 build. Calls still
+ * Keep the short path resident for P4 PIE and PPA fills. Calls still
  * require normal task context and enabled flash and data caches. */
-#if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32P4 && CONFIG_ESP_VISION_LIBS_PPA_FILL
+#if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32P4 && \
+        (CONFIG_ESP_VISION_LIBS_PPA_FILL || CONFIG_ESP_VISION_LIBS_DRAW_FILL_PIE)
 #include "esp_attr.h"
 #define EVL_FILL_HOT IRAM_ATTR
 #else

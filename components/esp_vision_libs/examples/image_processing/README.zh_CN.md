@@ -18,4 +18,6 @@ idf.py -B "$ESP_VISION_WORK_DIR/image-build" \
 
 在 P4 上处理较大图像时，可在新构建的配置命令中追加 `-D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.p4-vector"`。请固定任务所在核心，行首按 16 字节对齐，转换时提供独立的对齐输出。此可选配置启用灰度二分之一 AREA 缩小和穷举模板点积等实验性 PIE 内核。示例的八像素反相只测试功能。PPA 和 JPEG 需按应用的缓冲区及资源所有权要求单独选择。
 
-在 ESP32-S3 上可用全新配置 `-D IDF_TARGET=esp32s3 -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.s3-vector"`，为符合条件的位运算、像素处理、中值和形态学开启 CP3。反相仍使用 C。双核构建请把调用任务固定在任一核心。行首地址与步幅均按 16 字节对齐，裁剪后也要检查。转换颜色时提供独立的对齐输出。奇数宽度的紧排灰度图压位时可能只有少数行命中，请先用实际负载测量再调整布局。
+在 ESP32-S3 上可用全新配置 `-D IDF_TARGET=esp32s3 -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.s3-vector"`，为符合条件的位运算、像素处理、中值和形态学开启 CP3。反相要求输入输出地址对 16 取余相同，且对齐后至少剩余 64 字节。双核构建请把调用任务固定在任一核心。行首地址与步幅均按 16 字节对齐，裁剪后也要检查。转换颜色时提供独立的对齐输出。奇数宽度的紧排灰度图压位时可能只有少数行命中，请先用实际负载测量再调整布局。
+
+在双核 ESP32-S31 上使用 ESP-IDF 6.1，在全新构建目录中指定 `-D IDF_TARGET=esp32s31 -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.s31-vector"`。只有 CPU1 支持 PIE。该配置将主任务固定在 CPU1，启用 RGB565 算术、颜色转换、中值、形态学和阈值压位加速。单独创建的图像处理任务也需固定在 CPU1。建议行首按 16 字节对齐，转换时使用互不重叠的输入和输出。示例的八像素反相仅验证接口功能。

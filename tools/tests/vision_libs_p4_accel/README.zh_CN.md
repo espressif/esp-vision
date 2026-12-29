@@ -69,9 +69,9 @@ idf.py -C tools/tests/vision_libs_p4_accel -B "$ESP_VISION_WORK_DIR/s31-accel" \
 每个变体使用单独的构建目录和 sdkconfig。以本测试的默认配置为起点，在 A 中关闭 `CONFIG_ESP_VISION_LIBS_PPA_SRM` 和 `CONFIG_ESP_VISION_LIBS_RGB565_PIE`。每次只选一组。
 
 - `-D VISION_P4_RESOURCE=1` 测 13 个变换。B 只打开 PPA_SRM。另建第三个 B，加 `-D VISION_P4_RESOURCE_TRACE=1` 统计驱动成功次数。各任务使用独立的新栈，分别检查首次、稳态循环、销毁上下文和相机接管后的用量。共享驱动客户端仍在上下文统计范围之外。
-- `-D VISION_P4_ROWCOPY=1` 测 RGB565 垂直翻转与不透明覆盖。B 只打开 RGB565_PIE。另建第三个 B，加 `-D VISION_P4_ROWCOPY_TRACE=1` 统计 PIE 完成行数。模式 0 重写两份输入和输出，模式 1 只重写有效输入和输出，模式 2 复用缓冲区并扰动一个输出字节。偏移 4 字节用来检查回退。
+- `-D VISION_P4_ROWCOPY=1` 测 RGB565 垂直翻转与不透明覆盖。B 只打开 RGB565_PIE。另建第三个 B，加 `-D VISION_P4_ROWCOPY_TRACE=1` 统计 PIE 完成行数。模式 0 重写两份输入和输出，模式 1 只重写有效输入和输出，模式 2 复用缓冲区并扰动一个输出字节。源偏移 2 字节检查移位加载，两侧均偏移 4 字节检查回退。插桩版还对照逐字节拷贝和保护区检查 768 组宽度、偏移与步幅组合。
 
-固件将 `python_ppa.py` 接在 `python_ab.py` 后。无插桩版追加 `run_production()`，诊断版追加 `run_production(diagnostic=True)`。另跑 `run_soak()`，每项 480×480 操作检查 1000 次。A 使用 P4X-EYE 默认配置，B 同时启用 DRAW_FILL_PIE、PPA_FILL、PPA_BLEND、PPA_SRM。A 已开启 RGB565_PIE。在同一块板上依次运行 A1、B1、B2、A2，轮次间重启。将两个构建的 sdkconfig、esp-vision.bin 和 esp-vision.elf 分别放在结果目录的 pyA 和 pyB 中。
+固件将 `python_ppa.py` 接在 `python_ab.py` 后。无插桩版追加 `run_production()`，诊断版追加 `run_production(diagnostic=True)`。另跑 `run_soak()`，每项 480×480 操作检查 1000 次。A 使用 P4X-EYE 默认配置，B 同时启用 PPA_FILL、PPA_BLEND、PPA_SRM。A 已开启 RGB565_PIE 和 DRAW_FILL_PIE。在同一块板上依次运行 A1、B1、B2、A2，轮次间重启。将两个构建的 sdkconfig、esp-vision.bin 和 esp-vision.elf 分别放在结果目录的 pyA 和 pyB 中。
 
 每轮以及诊断轮（TAG 为 D-bench）的 CLI inspect JSON 保存为 TAG-id.json，执行回执为 TAG.json，机器事件流为 TAG.ndjson。运行 `python production_report.py RESULTS_DIR > comparison.csv`。脚本检查运行中的 ELF 与两个生产镜像、开关差异、预期用例、独立像素校验、哨兵、输入完整性与诊断掩码。只有诊断轮统计派发。生产数据合并各臂原始样本，报告中位数及最近秩 P95，单位为微秒。降幅为正代表耗时下降，解释小幅变化时先看同臂漂移。
 

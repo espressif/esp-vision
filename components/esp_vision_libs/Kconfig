@@ -95,6 +95,8 @@ config ESP_VISION_LIBS_DRAW_FILL_PIE
         On P4 this also applies to unmasked grayscale and RGB565 clears.
         Pixel-aligned P4 rows of at least 64 bytes may start off a vector
         boundary. Leading and trailing pixels use scalar stores.
+        On P4, the fill hot path uses about 1.5 KiB of IRAM with PIE alone.
+        P4X-EYE firmware enables this option in its board defaults.
 config ESP_VISION_LIBS_RGB565_PIE
     bool "Enable experimental PIE RGB565 arithmetic"
     default n
@@ -104,6 +106,8 @@ config ESP_VISION_LIBS_RGB565_PIE
         Use per-channel PIE arithmetic for aligned, full-image RGB565
         operands in eligible tasks. P4 also uses PIE for eligible packed
         RGB565 rows of at least 128 bytes on opaque draws and 1x copies.
+        The source must be pixel aligned. Both strides, the destination
+        address and the byte count must be multiples of 16.
 config ESP_VISION_LIBS_S3_BITWISE_PIE
     bool "Enable experimental ESP32-S3 PIE image bitwise operations"
     default n
@@ -188,11 +192,11 @@ config ESP_VISION_LIBS_CODEC
     depends on ESP_VISION_LIBS_IMAGE
 config ESP_VISION_LIBS_P4_JPEG_ENCODER
     bool "Enable reusable JPEG encoding on ESP32-P4 and ESP32-S31"
-    default n
+    default y
     depends on (IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S31) && SOC_JPEG_ENCODE_SUPPORTED && ESP_VISION_LIBS_CODEC
     depends on SPIRAM && !SECURE_FLASH_ENC_ENABLED
     help
-        Allow explicit encoder handles with a reusable PSRAM output buffer.
+        Only creating a handle allocates the engine and PSRAM output buffer.
         The fixed-buffer jpeg_encode_into function remains software-only.
 config ESP_VISION_LIBS_HW_JPEG_DECODER
     bool "Prefer hardware JPEG decoding on ESP32-P4 and ESP32-S31"

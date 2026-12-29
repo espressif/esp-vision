@@ -72,6 +72,7 @@ REQUIRED = {
     "examples/image_processing/sdkconfig.defaults",
     "examples/image_processing/sdkconfig.p4-vector",
     "examples/image_processing/sdkconfig.s3-vector",
+    "examples/image_processing/sdkconfig.s31-vector",
     "examples/model_inference/CMakeLists.txt",
     "examples/model_inference/README.md",
     "examples/model_inference/README.zh_CN.md",

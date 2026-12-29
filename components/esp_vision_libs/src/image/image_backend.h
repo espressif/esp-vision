@@ -94,7 +94,9 @@ void evl_pie_copy_row(const uint8_t *src, uint8_t *dst, size_t bytes);
 static inline bool evl_pie_copy_allowed(const void *src, const void *dst, size_t src_stride,
                                         size_t dst_stride, size_t bytes)
 {
-    return bytes >= 128 && !(((uintptr_t)src | (uintptr_t)dst | src_stride | dst_stride | bytes) & 15U) &&
+    // A shifted source needs two scalar edge vectors and an aligned destination.
+    return bytes >= 128 && !((uintptr_t)src & 1U) &&
+           !(((uintptr_t)dst | src_stride | dst_stride | bytes) & 15U) &&
            evl_pie_task_allowed();
 }
 #endif

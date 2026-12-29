@@ -88,6 +88,10 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Changed
 
+- Build reusable JPEG encoder support by default on eligible P4 and S31 codec builds. Hardware encoding still requires a handle. Add S31 and update S3 vector example profiles.
+
+- Use PIE for P4 RGB565 copies with pixel-aligned sources, reduce scalar fill overhead and enable PIE rectangle fills on P4X-EYE.
+
 - Share Python model arena capacity across loaded ESP-DL and TFLite models and NanoTrack graphs. Check both total and contiguous internal DMA headroom for P4X-EYE image workspace fallback. Document the per-call ceiling on the temporary NanoTrack template arena.
 
 - Keep Python model weight buffers, Libs model workspaces and the TFLite arena in PSRAM. Raise `MemoryError` when the required PSRAM is unavailable.

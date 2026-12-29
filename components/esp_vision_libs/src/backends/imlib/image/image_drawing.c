@@ -142,8 +142,8 @@ static void clipped_line(image_t *image, int64_t x0, int64_t y0, int64_t x1, int
     imlib_draw_line(image, lround(a + lo * dx), lround(b + lo * dy), lround(a + hi * dx), lround(b + hi * dy), color, thickness);
 }
 /* Writes the visible span [start, end) of one caller-owned row. */
-static void fill_row(uint8_t *row, esp_vision_libs_pixel_format_t format, unsigned start, unsigned end,
-                     uint32_t color)
+static void EVL_FILL_HOT fill_row(uint8_t *row, esp_vision_libs_pixel_format_t format, unsigned start, unsigned end,
+                                  uint32_t color)
 {
     if (format == ESP_VISION_LIBS_GRAY1) {
         const unsigned first = start / 8, last = (end - 1) / 8;
@@ -314,6 +314,36 @@ static void EVL_FILL_HOT fill_rectangle(esp_vision_libs_image_buffer_t *image, c
             bytes *= (unsigned)(y2 - top + 1);
             x2 = (int)(bytes / pixel_bytes) - 1;
             y2 = top;
+        }
+        // When no row can use PIE, avoid repeating the vector and format
+        // checks. An odd RGB565 base stays odd with an even stride.
+        if (image->format != ESP_VISION_LIBS_GRAY1 &&
+                (!pie || (pixel_bytes == 2 && (base & 1U) && !(image->stride_bytes & 1U)))) {
+            for (int y = top; y <= y2; ++y) {
+                uint8_t *out = (uint8_t *)image->data + (size_t)y * image->stride_bytes + left * pixel_bytes;
+                if (pixel_bytes == 1) {
+                    memset(out, color, bytes);
+                    continue;
+                }
+                // Peel individual bytes, then write aligned pairs. Rotating
+                // the repeated little-endian color preserves the byte phase.
+                unsigned remaining = bytes;
+                uint32_t pattern = word;
+                while (remaining && ((uintptr_t)out & 3U)) {
+                    *out++ = (uint8_t)pattern;
+                    pattern = (pattern >> 8) | (pattern << 24);
+                    --remaining;
+                }
+                for (; remaining >= 4; remaining -= 4, out += 4) {
+                    memcpy(__builtin_assume_aligned(out, 4), &pattern, sizeof(pattern));
+                }
+                while (remaining) {
+                    *out++ = (uint8_t)pattern;
+                    pattern >>= 8;
+                    --remaining;
+                }
+            }
+            return;
         }
 #endif
 #endif

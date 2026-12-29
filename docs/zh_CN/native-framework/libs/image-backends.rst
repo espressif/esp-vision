@@ -85,7 +85,7 @@ YUYV 按 Y0、Cb、Y1、Cr 存储，YVYU 按 Y0、Cr、Y1、Cb 存储。旧版�
      - 可选 ``CONFIG_ESP_VISION_LIBS_PPA_FILL``、``CONFIG_ESP_VISION_LIBS_PPA_SRM``、``CONFIG_ESP_VISION_LIBS_PPA_BLEND``。
      - P4 按有效区域选择，成对灰度填充下限为 320 KiB，RGB565 填充和 BLEND 下限为 384 KiB，单位倍率 SRM 行拷贝在 250 MHz PSRAM 下为 128 KiB，其他配置为 256 KiB，水平镜像和转置为 64 KiB。两项操作均开启时，达到 256 KiB 的全覆盖不透明绘制可使用 SRM。S31 保持 64 KiB 下限。相机保留优先。
    * - P4 等倍率 RGB565 行拷贝和填充
-     - 打开 ``CONFIG_ESP_VISION_LIBS_RGB565_PIE`` 后，源和目标地址、步幅及行长均按 16 字节对齐且单行至少 128 字节时，行拷贝可使用 PIE。``CONFIG_ESP_VISION_LIBS_DRAW_FILL_PIE`` 也适用于无掩码清空。有效行段至少 64 字节时，起点只需按完整像素对齐，首尾用标量写入，PIE 只写 16 字节对齐的完整向量。整宽、紧排行且基址偏移时可将连续行合并为一个跨度，短行合并后仍使用标量。P4 打开 PPA 填充时，热路径在 P4X-EYE 上约占 2 KiB IRAM。DMA 启动前拒绝的请求可复用已校验的上下文，DMA 写入后的错误直接返回给调用者。
+     - 打开 ``CONFIG_ESP_VISION_LIBS_RGB565_PIE`` 后，源地址按完整像素对齐，目标地址、两侧步幅及行长均按 16 字节对齐且单行至少 128 字节时，行拷贝可使用 PIE。P4 对偏移源行的首尾使用标量拷贝，确保向量读取不超出行边界。P4X-EYE 固件默认启用 PIE 填充。``CONFIG_ESP_VISION_LIBS_DRAW_FILL_PIE`` 也适用于无掩码清空。有效行段至少 64 字节时，起点只需按完整像素对齐，首尾用标量写入，PIE 只写 16 字节对齐的完整向量。整宽、紧排行且基址偏移时可将连续行合并为一个跨度，短行合并后仍使用标量。P4 仅开启 PIE 填充时，填充分派和写入函数约占 1.5 KiB IRAM，同时开启 PIE 与 PPA 填充时约占 2.6 KiB。具体以对应配置的链接映射为准。DMA 启动前拒绝的请求可复用已校验的上下文，DMA 写入后的错误直接返回给调用者。
      - PPA 要求 DMA 可见的 PSRAM，输出首地址与容量须对齐。DMA 前需处理脏缓存行，CPU 读回前需让输出缓存失效。仅当图宽与裁剪后左右边界均为偶数时，均匀 GRAY8 填充可用一个 RGB565 字写入两个相同字节。
    * - P4 和 S31 JPEG 解码
      - 在启用 PSRAM 且未开启 Flash 加密的 P4 和 S31 上，编解码组件默认启用 ``CONFIG_ESP_VISION_LIBS_HW_JPEG_DECODER``。
