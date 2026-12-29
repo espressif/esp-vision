@@ -240,7 +240,13 @@ static bool measure(const test_t *t, unsigned w, unsigned h, unsigned offset, un
     };
     esp_vision_libs_context_t ctx[ARMS] = {0};
     esp_vision_libs_memory_info_t mem[ARMS] = {0};
-    int times[ARMS][N] = {0}, cold[ARMS] = {0};
+#ifdef VISION_S3_PACK_BENCHMARK
+    enum { MAX_SAMPLES = 100 };
+    const int samples = t->op == PACK && w == 319 && h == 48 ? MAX_SAMPLES : N;
+#else
+    enum { MAX_SAMPLES = N, samples = N };
+#endif
+    int times[ARMS][MAX_SAMPLES] = {0}, cold[ARMS] = {0};
     unsigned hits[ARMS] = {0}, mask[ARMS] = {0}, blocks[ARMS] = {0};
     unsigned expected = offset ? 0 : t->mask;
     // Hat output is written via a separate aligned intermediate on the second pass.
@@ -257,7 +263,7 @@ static bool measure(const test_t *t, unsigned w, unsigned h, unsigned offset, un
     if (heap_caps_monitor_local_minimum_free_size_start() != ESP_OK) {
         abort();
     }
-    const int repeats = N + (int)soak;
+    const int repeats = samples + (int)soak;
     for (int i = -WARM; !status && i < repeats; ++i) {
         for (int j = 0; j < ARMS; ++j) {
             int arm = (i + WARM + j) % ARMS;
@@ -288,7 +294,7 @@ static bool measure(const test_t *t, unsigned w, unsigned h, unsigned offset, un
 #endif
             if (i == -WARM) {
                 cold[arm] = elapsed;
-            } else if (i >= 0 && i < N) {
+            } else if (i >= 0 && i < samples) {
                 times[arm][i] = elapsed;
             }
             unsigned skip = compact ? out_size : 0;
@@ -315,7 +321,7 @@ static bool measure(const test_t *t, unsigned w, unsigned h, unsigned offset, un
                          esp_vision_libs_context_destroy(&ctx[arm]))) {
             abort();
         }
-        qsort(times[arm], N, sizeof(int), order);
+        qsort(times[arm], samples, sizeof(int), order);
     }
     const int delta_i = (int)before_i - (int)available(MALLOC_CAP_INTERNAL);
     const int delta_p = (int)before_p - (int)available(MALLOC_CAP_SPIRAM);
@@ -323,8 +329,8 @@ static bool measure(const test_t *t, unsigned w, unsigned h, unsigned offset, un
         printf("S3_OP name=%s w=%u h=%u offset=%u pad=%u arm=%u n=%u soak=%u cold=%d p50=%d p95=%d "
                "hash=%08x hits=%u mask=%u blocks=%u expect=%u status=%d exact=%d guard=%d dispatch=%d "
                "wi=%zu wp=%zu complete=%d peak_i=%d peak_p=%d delta_i=%d delta_p=%d stack_free=%u\n",
-               t->name, w, h, offset, padding, arm, N, soak, cold[arm], times[arm][(N - 1) / 2],
-               times[arm][(95 * N - 1) / 100], (unsigned)(initialized ? checksum(reference, out_size) : 0),
+               t->name, w, h, offset, padding, arm, (unsigned)samples, soak, cold[arm], times[arm][(samples - 1) / 2],
+               times[arm][(95 * samples - 1) / 100], (unsigned)(initialized ? checksum(reference, out_size) : 0),
                hits[arm], mask[arm], blocks[arm], expected, (int)status, exact, intact, dispatch,
                mem[arm].workspace_internal_high_water, mem[arm].workspace_psram_high_water, mem[arm].accounting_complete,
                (int)begin_i - (int)low_i, (int)begin_p - (int)low_p, delta_i, delta_p, (unsigned)uxTaskGetStackHighWaterMark(NULL));

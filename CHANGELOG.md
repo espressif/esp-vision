@@ -92,6 +92,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Changed
 
+- Cross-check published benchmark rows against diagnostic logs, distinguish tight S3 bitmap rows from padded input, and preserve reset faults and watchdog replay markers across retries.
+
 - Check nearest-neighbor bounds once per row and use aligned RGB565 palette stores. Add native and firmware comparisons for image operators, feature detection, memory use and query latency.
 
 - Batch grayscale counting, equalization and 3×3 means. Skip subthreshold Canny gradients and draw untransformed text, solid spans and grayscale masks in groups.

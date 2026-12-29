@@ -43,3 +43,11 @@ Run `python query_report.py native.log` on each build. Four view or workspace qu
 ## Layout and allocation tails
 
 Run `tails.py` on plain firmware. Kinds 0–6 cover a +2-byte GRAY8 source converted into RGB565, 160×48 binary copy, 7×1 in-place packing, aligned and shifted 7×1 copies, and 321×48 YVYU luma with a fresh or reused destination. TAIL records kind, collect-before-call flag, repetitions, source address, normalized CRC, mean, P50, P95 and maximum microseconds. Compare addresses and CRCs before comparing builds. Each case checks guards and reference pixels. Collection is outside the timer and changes cache conditions. The flag does not indicate whether collection occurred inside a call. For longer runs prepend `SAMPLES = 300`.
+
+## Published benchmarks
+
+Use `python benchmarks.py --p4x-eye p4.log --s3-eye s3.log --s31-mosaico s31.log` with complete standalone diagnostic logs from vision_libs_p4_accel (P4 and S31) and [vision_libs_s3_cp3](../vision_libs_s3_cp3/README.md) (S3 DI, `VISION_S3_INVERT=ON` with `sdkconfig.cp3` and `sdkconfig.invert`). DI measures 100 paired calls with a 319-byte GRAY8 row stride and a separate bitmap output. The D case uses a 336-byte stride even with `VISION_S3_PACK_BENCHMARK=ON`. Keep the regular 30-sample D build for production_report.py. Omitting a board labels its rows missing. The report compares the two published tables and prints published speedup, observed C and candidate P50 in microseconds, observed ratio and sample count. A count match alone does not establish matching build, input or memory configuration. Check these separately and report production firmware measurements independently.
+
+## Boot evidence
+
+Capture the ROM reset line through application entry and any subsequent reset. Run `python startup.py boot1.log boot2.log`. Missing headers or entry records and detected faults cause nonzero exit even if a later boot succeeds. A missing entry record cannot establish where execution stopped. Retain raw logs and matching ELF files. USB resets and power cycles must be analyzed separately.

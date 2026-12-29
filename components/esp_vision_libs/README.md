@@ -127,7 +127,7 @@ The orange line marks the C reference (1×). Dark blue shows the measured speedu
 | P4X-EYE | 320×320 GRAY8 overlay on a 480×480 RGB565 canvas | 51.753–51.825 | 14.366–14.511 | 3.57–3.60× | Direct C palette and alpha blending |
 | P4X-EYE | RGB565 center crop, 640×640 to 480×480 | 5.278–5.394 | 3.886–3.960 | 1.36× | Pixel Processing Accelerator (PPA) |
 | P4X-EYE | YUYV to RGB565, 320×240 | 7.920 | 2.958 | 2.68× | PIE vector instructions |
-| S3-EYE | GRAY8 threshold to 1-bit bitmap, 319×48 | 1.070 | 0.244 | 4.39× | Xtensa CP3 vector instructions |
+| S3-EYE | GRAY8 threshold to a separate 1-bit bitmap, 319×48, 319-byte input stride | 1.070 | 0.244 | 4.39× | Xtensa CP3 vector instructions |
 | S31-MOSAICO | YUYV to RGB565, 320×240 | 9.857 | 4.752 | 2.07× | PIE vector instructions |
 
 **How to interpret the results**
