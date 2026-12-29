@@ -6,6 +6,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Added
 
+- Add `espdl.Model.recognize_ctc()` for prepared RGB565 lines and use it in the PP-OCRv6 example. Preserve the raw `predict()` path for older firmware.
+
 - Add `YOLO11nPose.detect_while(image, service)` on dual-core P4 builds with external task stacks. Run detection on a reusable snapshot while Python services callbacks.
 
 - Prefer hardware JPEG decoding on ESP32-P4 and ESP32-S31 for compatible baseline images in Libs and MicroPython. ESP32-S3 continues to use software. Convert JPEG YCbCr to RGB565 at full range in the same DMA transfer to preserve shadows and highlights. Stage output in the existing workspace and retry in software when hardware cannot complete the decode.

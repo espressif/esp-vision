@@ -47,6 +47,10 @@ Raw Output Tensors
 
 Use :py:class:`Model` when the built-in task wrappers do not match a model's output layout. ESP-DL still performs image preprocessing and inference; ``predict()`` returns the raw output tensors so Python code can run the model-specific decode. ``inputs()`` and ``outputs()`` return ``TensorInfo`` tuples ``(name, shape, dtype, exponent)``. ``predict()`` returns ``RawTensor`` tuples ``(name, shape, dtype, exponent, bytes)`` keyed by output tensor name. Decode the raw bytes according to ``dtype``, apply the ESP-DL power-of-two ``exponent`` scale, and run logic such as sigmoid, box decode, NMS, softmax, or top-k selection. When ``letterbox=True``, remove the model-input padding before mapping coordinates back to the source image.
 
+For PP-OCRv6 recognition, ``model.recognize_ctc(line, charset)`` runs inference and greedy CTC decoding in Libs. Pass an RGB565 text line already oriented, resized and padded to the model dimensions. Use the same normalization and channel order as for ``predict()``. The model must have a single signed INT8 output with power-of-two quantization and the class count in its last dimension. Each class occupies a four-byte record in ``charset``. Record zero is blank. Each subsequent record contains one UTF-8 character padded with zero bytes.
+
+The result is ``(text, mean_confidence)``, or ``("", 0.0)`` when no character is emitted. The native path avoids copying logits into Python. Use ``predict()`` for raw tensors or a custom decoder. On earlier firmware check ``hasattr(model, "recognize_ctc")`` before calling the method.
+
 Object Detection
 ----------------
 

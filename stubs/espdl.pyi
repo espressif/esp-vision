@@ -77,6 +77,9 @@ class Model:
     #: Run model inference on an image and return raw output tensors keyed by tensor name.
     #: image: RGB565 or grayscale image.
     def predict(self, image: Image) -> dict[str, RawTensor]: ...
+    #: Decode a prepared RGB565 text line with a four-byte UTF-8 record per class.
+    #: Return the text and mean confidence. Class zero is the CTC blank.
+    def recognize_ctc(self, image: Image, charset: bytes | bytearray, /) -> tuple[str, float]: ...
 
 
 #: ESP-DL object detection wrapper for ESPDet models.

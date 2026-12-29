@@ -192,6 +192,10 @@ bool evl_ocr_text(const int8_t *data, size_t steps, size_t classes, float scale,
     *result = (evl_ocr_text_result) {
         0
     };
+    // Cache repeated INT8 logit gaps for this scale only. Tags 1..256
+    // distinguish all gaps from empty slots without a 1 KiB exponent table.
+    uint16_t tags[32] = {0};
+    float values[32];
     size_t previous = 0;
     float score = 0;
     for (size_t t = 0; t < steps; ++t) {
@@ -205,7 +209,14 @@ bool evl_ocr_text(const int8_t *data, size_t steps, size_t classes, float scale,
         if (best && best != previous) {
             float sum = 0;
             for (size_t i = 0; i < classes; ++i) {
-                sum += expf((row[i] - row[best]) * scale);
+                const int gap = row[best] - row[i];
+                const unsigned slot = gap & 31;
+                if (tags[slot] != gap + 1) {
+                    tags[slot] = gap + 1;
+                    values[slot] = expf(-gap * scale);
+                }
+                // Preserve the scalar summation order and rounding.
+                sum += values[slot];
             }
             score += 1.0f / sum;
             ++result->emitted;

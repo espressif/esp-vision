@@ -47,6 +47,10 @@ Python VM 中已加载的 ESP-DL、NanoTrack 和 TFLite 模型共享 16 MiB 张�
 
 当内置任务封装不匹配模型输出布局时，可使用 :py:class:`Model`\ 。ESP-DL 仍负责图像预处理和推理；``predict()`` 返回原始输出 tensor，Python 代码再执行模型相关解码。``inputs()`` 和 ``outputs()`` 返回 ``TensorInfo`` 元组 ``(name, shape, dtype, exponent)``。``predict()`` 返回按输出 tensor 名称索引的 ``RawTensor`` 元组 ``(name, shape, dtype, exponent, bytes)``。应根据 ``dtype`` 解包原始字节，应用 ESP-DL 的二次幂 ``exponent`` 量化比例，再执行 sigmoid、框解码、NMS、softmax 或 top-k 选择等逻辑。若启用 ``letterbox=True``，将坐标映射回源图像前需要先去除模型输入中的 padding。
 
+使用 PP-OCRv6 识别文字时，``model.recognize_ctc(line, charset)`` 在 Libs 中完成推理和贪心 CTC 解码。请先将 RGB565 文本行转正、缩放并填充到模型输入尺寸，归一化和通道顺序与 ``predict()`` 保持一致。模型应只有一个有符号 INT8 输出，使用 2 的幂量化，末维为类别数。``charset`` 中每类占四字节。第零条表示空白，后续每条为一个 UTF-8 字符，末尾用零补齐。
+
+返回值为 ``(文本, 平均置信度)``，没有字符时返回 ``("", 0.0)``。该方法省去向 Python 复制输出张量的开销。需要原始张量或自定义解码时继续使用 ``predict()``。兼容旧固件时可先检查 ``hasattr(model, "recognize_ctc")``。
+
 目标检测
 --------
 

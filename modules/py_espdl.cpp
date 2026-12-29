@@ -12,6 +12,7 @@
 #include "py_libs_model.h"
 #include "esp_vision_libs/task/detection.h"
 #include "esp_vision_libs/task/pose.h"
+#include "esp_vision_libs/task/ocr.h"
 #include "esp_vision_libs/task/classification.h"
 extern "C" {
 #include "py/runtime.h"
@@ -537,6 +538,58 @@ static mp_obj_t espdl_model_predict(mp_obj_t self_in, mp_obj_t image_in)
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(espdl_model_predict_obj, espdl_model_predict);
 
+static mp_obj_t espdl_model_recognize_ctc(mp_obj_t self_in, mp_obj_t image_in, mp_obj_t charset)
+{
+    if (!mp_obj_is_type(self_in, &espdl_model_type)) {
+        mp_raise_TypeError(MP_ERROR_TEXT("expected espdl.Model"));
+    }
+    auto *self = static_cast<espdl_object_t *>(MP_OBJ_TO_PTR(self_in));
+    espdl_ensure_active(self->owner);
+    const auto image = py_libs_image(espdl_get_image(image_in));
+    mp_buffer_info_t dictionary;
+    mp_get_buffer_raise(charset, &dictionary, MP_BUFFER_READ);
+    auto model = self->owner->model;
+    esp_vision_libs_tensor_info_t input;
+    py_libs_check(esp_vision_libs_model_get_tensor_info(model, ESP_VISION_LIBS_INPUT, 0, &input));
+    // The caller owns orientation and resizing, as in the PP-OCR example.
+    if (input.rank != 4 || image.format != ESP_VISION_LIBS_RGB565_LE ||
+            image.width != uint32_t(input.dimensions[2]) || image.height != uint32_t(input.dimensions[1]) ||
+            image.height >= image.width * 1.5f) {
+        mp_raise_ValueError(MP_ERROR_TEXT("expected model-sized landscape RGB565 line"));
+    }
+    esp_vision_libs_tensor_info_t output;
+    py_libs_check(esp_vision_libs_model_get_tensor_info(model, ESP_VISION_LIBS_OUTPUT, 0, &output));
+    if (!output.rank || output.dtype != ESP_VISION_LIBS_I8 || output.dimensions[output.rank - 1] <= 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("expected INT8 CTC output"));
+    }
+    const size_t classes = output.dimensions[output.rank - 1];
+    const size_t steps = output.size_bytes / classes;
+    if (!steps || steps > SIZE_MAX / 4 || dictionary.len % 4 || dictionary.len / 4 < classes) {
+        mp_raise_ValueError(MP_ERROR_TEXT("invalid CTC output or charset size"));
+    }
+    const size_t capacity = steps * 4;
+    const esp_vision_libs_ocr_recognizer_config_t config = {
+        {ESP_VISION_LIBS_OCR_RECOGNIZE_CTC, self->preprocess},
+        {static_cast<const uint8_t *>(dictionary.buf), dictionary.len}, capacity
+    };
+    py_libs_check(esp_vision_libs_ocr_recognizer_validate(model, &config));
+    // PP-OCRv6 needs 40 four-byte records. Never materialize its raw logits in the VM.
+    uint8_t local[256];
+    auto *bytes = capacity <= sizeof(local) ? local : m_new(uint8_t, capacity);
+    esp_vision_libs_bytes_buffer_t text = {bytes, capacity, 0, 0};
+    esp_vision_libs_ocr_text_t result{};
+    const esp_vision_libs_ocr_recognize_config_t options = {0, capacity};
+    py_libs_check(esp_vision_libs_ocr_recognizer_run(model, &image, &config, &options, &result, &text));
+    mp_obj_t items[2] = {mp_obj_new_str(reinterpret_cast<const char *>(bytes), text.size_bytes),
+                         mp_obj_new_float(result.score)
+                        };
+    if (bytes != local) {
+        m_del(uint8_t, bytes, capacity);
+    }
+    return mp_obj_new_tuple(2, items);
+}
+static MP_DEFINE_CONST_FUN_OBJ_3(espdl_model_recognize_ctc_obj, espdl_model_recognize_ctc);
+
 static mp_obj_t detection_tuple(const esp_vision_libs_detection_t &value, mp_obj_t keypoints)
 {
     mp_obj_t items[7] = {mp_obj_new_int(value.box.x), mp_obj_new_int(value.box.y),
@@ -828,6 +881,7 @@ static const mp_rom_map_elem_t espdl_model_locals_dict_table[] = {
     {MP_ROM_QSTR(MP_QSTR_inputs), MP_ROM_PTR(&espdl_model_inputs_obj)},
     {MP_ROM_QSTR(MP_QSTR_outputs), MP_ROM_PTR(&espdl_model_outputs_obj)},
     {MP_ROM_QSTR(MP_QSTR_predict), MP_ROM_PTR(&espdl_model_predict_obj)},
+    {MP_ROM_QSTR(MP_QSTR_recognize_ctc), MP_ROM_PTR(&espdl_model_recognize_ctc_obj)},
 };
 static MP_DEFINE_CONST_DICT(espdl_model_locals_dict, espdl_model_locals_dict_table);
 

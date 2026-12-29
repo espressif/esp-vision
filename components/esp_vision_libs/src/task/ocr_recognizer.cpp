@@ -20,11 +20,19 @@ static esp_vision_libs_status_t ocr_rec_image_locked(esp_vision_libs_model_t m, 
     esp_vision_libs_image_view_t native{};
     const auto *shape = m->inputs[0].info.dimensions;
     const int width = shape[2], height = shape[1];
+    // A prepared text line needs only the model's normal channel conversion
+    // and normalization. Preserve the OCR orientation rule for tall inputs.
+    const bool rotate = image->height >= image->width * 1.5f;
+    if (!rotate && image->format == ESP_VISION_LIBS_RGB565_LE &&
+            image->width == uint32_t(width) && image->height == uint32_t(height) &&
+            !evl_model_alias(m, image->data, image->size_bytes) &&
+            !evl_context_overlaps(m->context, image->data, image->size_bytes)) {
+        return m->backend->evl_model_backend::image(m, image);
+    }
     status = evl_workspace_alloc(m->context, EVL_POOL_PSRAM, size_t(width) * height * 2, alignof(uint16_t), &packed);
     if (status == ESP_VISION_LIBS_OK) {
         auto *pixels = static_cast<uint16_t *>(packed);
         std::fill(pixels, pixels + size_t(width)*height, uint16_t(0x8410));
-        const bool rotate = image->height >= image->width * 1.5f;
         const int oriented_w = rotate ? image->height : image->width, oriented_h = rotate ? image->width : image->height;
         const float scale = std::min(float(width) / oriented_w, float(height) / oriented_h);
         const int w = std::max(1, int(oriented_w * scale)), h = std::max(1, int(oriented_h * scale));

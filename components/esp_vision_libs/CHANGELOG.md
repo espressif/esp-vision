@@ -4,6 +4,8 @@ Component versions are independent of the ESP-VISION firmware version. Entries d
 
 ## Unreleased
 
+- Borrow model-sized RGB565 lines that need no rotation during OCR inference. Reuse repeated INT8 exponentials within each CTC decode while preserving summation order.
+
 - Extract YUYV and YVYU luma in aligned 16-pixel blocks with S3 CP3 when pixel acceleration is enabled.
 
 - Enable PIE rectangle fills and grayscale alpha compositing by default on dual-core S31 for tasks pinned to CPU1. Speed up matching-offset blends, contiguous copies, masked grayscale filters and scalar conversion fallbacks.
