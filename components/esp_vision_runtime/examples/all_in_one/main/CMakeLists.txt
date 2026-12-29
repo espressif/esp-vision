@@ -1,6 +1,9 @@
 idf_component_register(SRCS "main.cpp" "rom_vfs.c" "tensor_metadata.cpp" "native_console.c"
     INCLUDE_DIRS "." REQUIRES esp_vision_runtime esp_timer vfs esp_tinyusb
     PRIV_REQUIRES esp_app_format)
+if(CONFIG_NATIVE_S0_BENCHMARK)
+    target_sources(${COMPONENT_LIB} PRIVATE "s0_benchmark.cpp" "s0_metrics.cpp" "s0_test_control.cpp" "s0_trace.cpp")
+endif()
 set(asset_declarations "#include \"rom_vfs.h\"\n")
 set(asset_entries "")
 set(asset_total 0)

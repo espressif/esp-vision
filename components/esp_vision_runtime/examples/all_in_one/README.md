@@ -88,3 +88,19 @@ The default application console uses USB Serial/JTAG. Enable `NATIVE_USB_OTG_CON
 Polling yields for at least one FreeRTOS tick (`vTaskDelay(1)`), which is 10 ms at the default 100 Hz tick rate. This bounds polling cadence; it is not a CPU utilization claim.
 
 The example reserves four 128 KiB result blocks so raw ESP-DL output cases can be selected without changing code. This reservation is additional to model arenas and input buffers; products should reduce completion/result/state budgets to their actual plans.
+
+## Resource measurements on ESP32-P4
+
+Enable `CONFIG_NATIVE_S0_BENCHMARK` in the example for a finite, instrumented run. The default smoke test remains unchanged when this option is off. Use the four default embedded models for fixed-rate input, simultaneous residency and switching between models, stop latency and input-release accounting. Record the console from `S0_IDENTITY` through `S0_DONE`. An incomplete overlap sample does not establish stop latency during execution. Heap tracing is a separate diagnostic run.
+
+For app-only tests with the P4X-EYE firmware bootloader, match its 256 KiB L2 cache and 128-byte cache lines. The queued stop case prepares three synthetic inputs before the first inference. After backend entry it submits two FIFO requests and offers the latest frame. A sample counts only if the stop request falls inside that same invocation.
+
+For a full P4X-EYE pair, run this from the example directory in each checkout after setting the work directory as above. Use a fresh build directory and sdkconfig for each arm. The preset selects the 64-bit microsecond counter, 20 warmups, 200 steady samples, 100 lifecycle cycles and 100 attempts per stop scenario. It also requests 40 frames at 5 Hz, 100 switch rounds and 100 samples per callback scenario. Check actual overlap coverage in the comparison report.
+
+```sh
+idf.py -B "$ESP_VISION_WORK_DIR/s0-full" -DIDF_TARGET=esp32p4 \
+    -DSDKCONFIG="$ESP_VISION_WORK_DIR/s0-full/sdkconfig" \
+    -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.s0-full" build
+```
+
+In the source repository, use `python tools/ci/compare_runtime_resources.py baseline.json candidate.json --output comparison.json`. The tool documents the manifest fields and requires paired captures on the same device. A reduced sample count is useful for debugging but cannot establish a resource comparison. The comparison policy is specific to this benchmark.

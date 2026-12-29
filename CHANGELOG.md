@@ -6,9 +6,13 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Added
 
+- Add a reproducible full P4X-EYE Runtime resource benchmark preset with 64-bit CPU accounting, matched cache settings and paired-run instructions.
+
 - Provide a P4 mixed-load benchmark for half-size RGB565 copies, garbage collection and hardware H.264 encoding.
 
 - Add a standalone ESP32-P4X-EYE Libs validation application with eleven image contracts and two pinned TFLite fixtures.
+
+- Add an opt-in S0 measurement mode to the all-in-one Runtime example and a host checker for paired resource captures, input ownership and stop overlap. Flag missing samples and inconsistent overlap counts even when both runs have the same gaps.
 
 - Restore display lifecycle and segment benchmarks. Pair synchronous and asynchronous transfers with supported ESP-DL modes and verify output checksums before comparing timings.
 
@@ -155,6 +159,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Composite eligible GRAY8 images with color and alpha palettes directly into RGB565 rows in native Libs, eliminating the staging workspace for nearest-neighbor draws.
 
 ### Fixed
+
+- Prepare queued S0 inputs before backend entry so image generation does not consume the stop observation window. Keep actual queue admissions and overlap validation in the measured scenario.
 
 - Restore OpenMV QR metadata, overlapping image draws, blob callback input protection and ESP-DL model load errors. Detach the image safely if a callback resizes its backing buffer. Cover Python image, VFS and inference contracts on device.
 
