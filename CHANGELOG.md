@@ -92,6 +92,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Changed
 
+- Check nearest-neighbor bounds once per row and use aligned RGB565 palette stores. Add native and firmware comparisons for image operators, feature detection, memory use and query latency.
+
 - Batch grayscale counting, equalization and 3×3 means. Skip subthreshold Canny gradients and draw untransformed text, solid spans and grayscale masks in groups.
 
 - Use S3 CP3 for eligible YUYV and YVYU luma conversion. Improve S31 scalar conversion, contiguous copies and masked grayscale filters. Enable PIE rectangle fills and grayscale alpha blending by default on dual-core S31 for tasks pinned to CPU1.

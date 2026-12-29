@@ -4,6 +4,8 @@ Component versions are independent of the ESP-VISION firmware version. Entries d
 
 ## Unreleased
 
+- Check nearest-neighbor bounds once per row and use aligned RGB565 palette stores on little-endian targets. Keep byte stores for odd addresses.
+
 - Batch grayscale histogram updates and 3×3 means, reuse histogram storage for equalization and skip Canny gradients below the low threshold.
 
 - Clip solid shape spans and integer-scale glyph runs before drawing. Gather grayscale mask bits four at a time.

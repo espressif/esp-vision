@@ -247,6 +247,20 @@ static void image_sample_row(const uint8_t *in, size_t in_bytes, uint8_t *out, s
                 write_converted_pixel(in + x * in_bytes, in_bytes, out + x * out_bytes, out_bytes);
             }
         }
+    } else if (in_bytes == out_bytes && in_bytes <= 2 && count &&
+               ((uint64_t)(count - 1) * step >> 16) < width) {
+        // The last fixed-point sample bounds every preceding index. Keep
+        // the original step and rounding, including fractional scales.
+        uint32_t acc = 0;
+        if (in_bytes == 1) {
+            for (uint32_t x = 0; x < count; ++x, acc += step) {
+                out[x] = in[acc >> 16];
+            }
+        } else {
+            for (uint32_t x = 0; x < count; ++x, acc += step) {
+                memcpy(out + 2 * x, in + 2 * (acc >> 16), 2);
+            }
+        }
     } else if (in_bytes == 2 && out_bytes == 2) {
         rgb565_nearest_row(in, out, width, count, step);
     } else {
@@ -1043,7 +1057,16 @@ static esp_vision_libs_status_t image_colorize_direct(
                 }
             } else if (bytes == 2) {
                 in += x0;
-                for (uint32_t x = 0; x < width; ++x) {
+                uint32_t x = 0;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                if (!((uintptr_t)out & 1)) {
+                    uint8_t *aligned = __builtin_assume_aligned(out, 2);
+                    for (; x < width; ++x) {
+                        memcpy(aligned + 2 * x, palette + in[x], 2);
+                    }
+                }
+#endif
+                for (; x < width; ++x) {
                     write_rgb565_le(out + 2 * x, palette[in[x]]);
                 }
             } else {

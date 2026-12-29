@@ -5,12 +5,13 @@ import argparse
 from pathlib import Path
 from statistics import median
 
-CASES = {'FILTER': {1: 10, 2: 4}, 'DRAW': {1: 10, 2: 10}}
+CASES = {'SEARCH': {15: 4, 16: 4, 17: 4}, 'COLOR': {319: 4, 320: 4}, 'GEOM': {1: 5, 2: 5}, 'DETECT': {0: 2, 1: 2, 2: 2, 3: 2}, 'FILTER': {1: 10, 2: 4}, 'DRAW': {1: 10, 2: 10}}
 
 
 def parse(path, group):
     lines = path.read_text(errors='replace').splitlines()
-    if sum(line in ('OP_PASS', group + '_PASS') for line in lines) != 1:
+    if (sum(line in ('OP_PASS', group + '_PASS') for line in lines) != 1 or
+            any(line.startswith(('OP_FAIL', group + '_FAIL')) for line in lines)):
         raise ValueError(f'expected one completed run in {path}')
     rows = {}
     for line in lines:
