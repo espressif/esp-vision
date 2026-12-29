@@ -3,7 +3,7 @@
 
 :link_to_translation:`en:[English]`
 
-本清单覆盖 Libs 及其 Python 绑定公开的传统图像处理和特征检测，板型为 P4X-EYE、S31 Mosaico 和 S3 EYE。下文的默认值以板级固件配置为准。独立集成 Libs 时可以自行配置 Kconfig。只有调用参数、缓冲布局及任务条件均满足要求时，才实际进入硬件路径。
+本清单覆盖 Libs 及其 Python 绑定公开的传统图像处理和特征检测，板型为 P4X-EYE、S31 Mosaico、S3 EYE 和 S3 DevKitC UVC。下文的默认值以板级固件配置为准。独立集成 Libs 时可以自行配置 Kconfig。只有调用参数、缓冲布局及任务条件均满足要求时，才实际进入硬件路径。
 
 * **默认** 表示板级固件编译了硬件后端，符合条件的调用会使用它。
 * **可选** 表示打开编译开关后，公开 Libs 接口可以派发到硬件。
@@ -23,11 +23,11 @@ YUYV 按 Y0、Cb、Y1、Cr 存储，YVYU 按 Y0、Cr、Y1、Cb 存储。旧版�
 
    * - 算子
      - P4X-EYE、S31 Mosaico
-     - S3 EYE
+     - S3 EYE / S3 DevKitC UVC
      - 仍使用 C 的条件
    * - 整幅反相
      - C
-     - S3-EYE 固件默认启用 CP3。独立 Libs 需开启 ``CONFIG_ESP_VISION_LIBS_S3_INVERT_PIE``。
+     - S3-EYE 和 S3 DevKitC UVC 固件默认启用 CP3。独立 Libs 需开启 ``CONFIG_ESP_VISION_LIBS_S3_INVERT_PIE``。
      - 输入与输出地址对 16 取余相同时，C 先处理前缀，剩余至少 64 字节时 CP3 处理完整向量。行尾、过短的像素段以及偏移不一致的缓冲走 C。
    * - AND、NAND、OR、NOR、XOR、XNOR
      - GRAY8 和 RGB565 双图默认走 PIE
@@ -132,7 +132,7 @@ YUYV 按 Y0、Cb、Y1、Cr 存储，YVYU 按 Y0、Cr、Y1、Cb 存储。旧版�
 板级 PIE 验收
 -------------
 
-在同一块实体板上显式运行 ``board_pie_probe``，A 关闭本探针覆盖的 PIE 开关，B 开启这些开关。绘制开关在两组中保持一致，单独验证。S3-EYE 包含反相等五项，P4X-EYE 和 S31 Mosaico 各四项。沿用同一设备、USB 拓扑、时钟配置和固定输入。分别保存 A1、B1、B2、A2 的 JSON 输出及最终状态。
+在同一块实体板上显式运行 ``board_pie_probe``，A 关闭本探针覆盖的 PIE 开关，B 开启这些开关。绘制开关在两组中保持一致，单独验证。S3-EYE 和 S3 DevKitC UVC 各包含反相等五项，P4X-EYE 和 S31 Mosaico 各四项。沿用同一设备、USB 拓扑、时钟配置和固定输入。分别保存 A1、B1、B2、A2 的 JSON 输出及最终状态。
 
 提取两次对应的 CI 构建。比较工具读取每个构建的 ``flasher_args.json``、``release-build-identity.json``、应用镜像、bootloader、分区表和有效 ``sdkconfig``（也接受 ``debug/sdkconfig``）。复核两次构建的源码差异，并在每次测试前独立核对板上实际写入的应用字节。运行以下比较命令。
 

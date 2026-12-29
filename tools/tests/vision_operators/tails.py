@@ -74,6 +74,32 @@ def trial(arena, kind, collect, n):
           sum(times) / n, (times[(n - 1) // 2] + times[n // 2]) / 2, times[(95 * n - 1) // 100], max(times))
 
 
+def check_bitmap_ranges():
+    # Verify the common pair and the generic parser against individual pixels.
+    cases = (([(32, 166)], 32, 166), (((32, 166),), 32, 166),
+             ([[166, 32]], 32, 166), ([(-9, 999)], 0, 255),
+             ([(0, 0)], 0, 0), ([(255, 255)], 255, 255),
+             ([(100,)], 100, 255), ([(3, 100, 0, 0)], 3, 100))
+    for w in (7, 31, 32, 33, 160, 319, 321):
+        data = bytes((i * 37 + 53) & 255 for i in range(w * 3))
+        stride = ((w + 31) // 32) * 4
+        for limits, low, high in cases:
+            for invert in (False, True):
+                for copy in (False, True):
+                    raw = bytearray(data)
+                    src = image.Image(w, 3, image.GRAYSCALE, buffer=raw)
+                    out = src.binary(limits, invert=invert, to_bitmap=True, copy=copy)
+                    assert out.format() == image.BINARY
+                    assert src.format() == (image.GRAYSCALE if copy else image.BINARY)
+                    if copy:
+                        assert raw == data
+                    bits = out.bytearray()
+                    for y in range(3):
+                        for x in range(w):
+                            bit = (bits[y * stride + (x >> 3)] >> (x & 7)) & 1
+                            assert bit == ((low <= data[y * w + x] <= high) ^ invert)
+
+
 def tails(n):
     arena = bytearray(32768 * 3)
     for kind in range(7):
@@ -82,4 +108,5 @@ def tails(n):
 
 
 tails(globals().get('SAMPLES', 30))
+check_bitmap_ranges()
 print('TAIL_PASS')

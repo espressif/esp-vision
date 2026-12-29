@@ -13,7 +13,8 @@ from pathlib import Path
 COMMON = {"rgb_add", "gray_to_rgb", "rgb_to_gray", "gray_median", "gray_erode", "gray_dilate"}
 RISCV = COMMON | {"rgb_erode", "rgb_dilate"}
 S3 = COMMON | {"s3_gray_logic", "s3_rgb_logic", "s3_gray_threshold", "s3_gray_invert", "s3_rgb_invert"}
-OPERATIONS = {"ESP32_P4X_EYE": RISCV, "ESP32_S31_MOSAICO": RISCV, "ESP32_S3_EYE": S3}
+S3_BOARDS = {"ESP32_S3_EYE", "ESP32_S3_DEVKITC_UVC"}
+OPERATIONS = {"ESP32_P4X_EYE": RISCV, "ESP32_S31_MOSAICO": RISCV, **dict.fromkeys(S3_BOARDS, S3)}
 
 
 RISCV_FLAGS = {"RGB565_PIE", "CONVERSION_PIE", "MEDIAN_PIE", "MORPHOLOGY_PIE"}
@@ -87,7 +88,7 @@ def verify_build_pair(baseline, candidate, benchmark):
     if before["app_sha256"] == after["app_sha256"]:
         raise ValueError("The baseline and accelerated app binaries must differ")
     a_config, b_config = before.pop("config"), after.pop("config")
-    names = S3_FLAGS if board == "ESP32_S3_EYE" else RISCV_FLAGS
+    names = S3_FLAGS if board in S3_BOARDS else RISCV_FLAGS
     expected = {f"CONFIG_ESP_VISION_LIBS_{name}" for name in names}
     changed = {key for key in a_config.keys() | b_config.keys() if a_config.get(key, "n") != b_config.get(key, "n")}
     if changed != expected:

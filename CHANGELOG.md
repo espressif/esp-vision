@@ -92,6 +92,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Changed
 
+- Enable all five CP3 image options on S3 DevKitC UVC. Check both S3 board identities in firmware reports. Keep standalone S3 Libs defaults unchanged.
+
 - Cross-check published benchmark rows against diagnostic logs, distinguish tight S3 bitmap rows from padded input, and preserve reset faults and watchdog replay markers across retries.
 
 - Check nearest-neighbor bounds once per row and use aligned RGB565 palette stores. Add native and firmware comparisons for image operators, feature detection, memory use and query latency.
@@ -135,6 +137,10 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Composite eligible GRAY8 images with color and alpha palettes directly into RGB565 rows in native Libs, eliminating the staging workspace for nearest-neighbor draws.
 
 ### Fixed
+
+- Reduce scalar bitmap latency and repeated collections during `to_rgb565(copy=True)` on S3 DevKitC UVC. Use a 32 KiB instruction cache, a 112 KiB initial heap with PSRAM, bounded small-frame growth and grouped collection of allocation tails.
+
+- Skip the temporary threshold list when packing a single ordered grayscale range in Python.
 
 - Allow a short wait for the EV-MUX transmit lock before dropping a preview. Check transfer completion and frame release across UVC stream restarts and final reset.
 

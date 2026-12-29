@@ -2053,6 +2053,28 @@ static MP_DEFINE_CONST_FUN_OBJ_KW(py_image_draw_image_obj, 1, py_image_draw_imag
 // Binary Methods
 /////////////////
 
+// Avoid allocating a linked list for the common grayscale bitmap case.
+// All other threshold forms retain the shared OpenMV parser.
+static bool py_image_gray_range(mp_obj_t thresholds, esp_vision_libs_threshold_t *item) {
+    size_t n;
+    mp_obj_t *values;
+    mp_obj_get_array(thresholds, &n, &values);
+    if (n != 1) {
+        return false;
+    }
+    mp_obj_get_array(values[0], &n, &values);
+    if (n != 2 || !mp_obj_is_small_int(values[0]) || !mp_obj_is_small_int(values[1])) {
+        return false;
+    }
+    mp_int_t low = MP_OBJ_SMALL_INT_VALUE(values[0]);
+    mp_int_t high = MP_OBJ_SMALL_INT_VALUE(values[1]);
+    if (low < 0 || high > 255 || low > high) {
+        return false;
+    }
+    *item = (esp_vision_libs_threshold_t) { .low = {low}, .high = {high} };
+    return true;
+}
+
 static mp_obj_t py_image_binary(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
     enum { ARG_thresholds, ARG_invert, ARG_zero, ARG_mask, ARG_to_bitmap, ARG_copy };
     static const mp_arg_t allowed_args[] = {
@@ -2090,9 +2112,14 @@ static mp_obj_t py_image_binary(size_t n_args, const mp_obj_t *pos_args, mp_map_
         }
     }
 
+    esp_vision_libs_threshold_t items[32];
+    bool single = image->pixfmt == PIXFORMAT_GRAYSCALE && args[ARG_to_bitmap].u_bool &&
+                  py_image_gray_range(args[ARG_thresholds].u_obj, items);
     list_t thresholds;
-    list_init(&thresholds, sizeof(color_thresholds_list_lnk_data_t));
-    py_helper_arg_to_thresholds(args[ARG_thresholds].u_obj, &thresholds);
+    if (!single) {
+        list_init(&thresholds, sizeof(color_thresholds_list_lnk_data_t));
+        py_helper_arg_to_thresholds(args[ARG_thresholds].u_obj, &thresholds);
+    }
 
     image_t out = {
         .w = image->w,
@@ -2113,16 +2140,18 @@ static mp_obj_t py_image_binary(size_t n_args, const mp_obj_t *pos_args, mp_map_
         mask = py_helper_arg_to_image(args[ARG_mask].u_obj, ARG_IMAGE_MUTABLE | ARG_IMAGE_ALLOC);
     }
 
-    esp_vision_libs_threshold_t items[32];
     esp_vision_libs_image_view_t source = py_libs_image(image);
     esp_vision_libs_image_view_t mask_view = mask ? py_libs_image(mask) : (esp_vision_libs_image_view_t){0};
     esp_vision_libs_image_buffer_t destination = py_libs_buffer(&out);
     esp_vision_libs_binary_config_t config = {
-        .thresholds = py_libs_thresholds(&thresholds, args[ARG_invert].u_bool, items, image),
+        .thresholds = single ? (esp_vision_libs_thresholds_t) {items, 1, args[ARG_invert].u_bool} :
+                      py_libs_thresholds(&thresholds, args[ARG_invert].u_bool, items, image),
         .zero = args[ARG_zero].u_bool, .mask = mask ? &mask_view : NULL,
     };
     esp_vision_libs_status_t status = esp_vision_libs_image_binary(NULL, &source, NULL, &config, &destination);
-    list_free(&thresholds);
+    if (!single) {
+        list_free(&thresholds);
+    }
     py_libs_check(status);
     fb_alloc_free_till_mark();
 

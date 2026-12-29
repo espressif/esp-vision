@@ -23,7 +23,7 @@ def report(version, cost, board="ESP32_S31_MOSAICO"):
             "cpuHz": 360_000_000,
             "samples": [
                 {"op": op, "width": width, "height": 48, "microseconds": [cost] * 30, "sha256": "a" * 64}
-                for op in sorted(S3 if board == "ESP32_S3_EYE" else RISCV) for width in (159, 160)
+                for op in sorted(S3 if board in ("ESP32_S3_EYE", "ESP32_S3_DEVKITC_UVC") else RISCV) for width in (159, 160)
             ],
         },
     }
@@ -82,7 +82,7 @@ class CompareBoardPieTests(unittest.TestCase):
             "sourceCommit": source_commit, "appSha256": hashlib.sha256(image).hexdigest(),
         }))
         config = ["CONFIG_FIXED=y"]
-        for flag in sorted(S3_FLAGS if board == "ESP32_S3_EYE" else RISCV_FLAGS):
+        for flag in sorted(S3_FLAGS if board in ("ESP32_S3_EYE", "ESP32_S3_DEVKITC_UVC") else RISCV_FLAGS):
             key = f"CONFIG_ESP_VISION_LIBS_{flag}"
             config.append(f"{key}=y" if enabled else f"# {key} is not set")
         (root / "sdkconfig").write_text("\n".join(config) + "\n")
@@ -108,6 +108,15 @@ class CompareBoardPieTests(unittest.TestCase):
             partial["data"]["samples"] = [row for row in samples if row["op"] != op]
             with self.assertRaisesRegex(ValueError, "incomplete operation matrix"):
                 self.compare(a, partial, b, a)
+
+    def test_devkitc_uvc_uses_s3_matrix_and_options(self):
+        board = "ESP32_S3_DEVKITC_UVC"
+        a, b = report("a", 100, board), report("b", 90, board)
+        result = self.compare(a, b, b, a)
+        self.assertEqual(len(result["cases"]), 22)
+        proof = verify_build_pair(self.make_build("a", False, board=board),
+                                  self.make_build("b", True, board=board), result)
+        self.assertEqual(set(proof["enabled_options"]), {"CONFIG_ESP_VISION_LIBS_" + k for k in S3_FLAGS})
 
     def test_s3_requires_inversion_option(self):
         board = "ESP32_S3_EYE"

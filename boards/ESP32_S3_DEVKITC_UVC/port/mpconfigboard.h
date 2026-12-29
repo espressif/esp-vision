@@ -20,6 +20,20 @@
 #define MICROPY_HW_ENABLE_USB_RUNTIME_DEVICE (0)
 #define MICROPY_HW_ENABLE_UART_REPL (1)
 
+// Group adjacent GC tail blocks only with the port's empty loop hook.
+#ifndef MICROPY_GC_HOOK_LOOP
+#define ESP_VISION_GC_BULK_TAILS (1)
+#endif
+
+// Permit a bounded split for repeated small aligned frame copies.
+#define ESP_VISION_GC_SMALL_FRAMES (1)
+
+// Allow consecutive frame copies before the first split. Keep the port's
+// smaller startup heap when the optional PSRAM initialization fails.
+#ifndef MICROPY_GC_INITIAL_HEAP_SIZE
+#define MICROPY_GC_INITIAL_HEAP_SIZE (esp_psram_is_initialized() ? 112 * 1024 : 64 * 1024)
+#endif
+
 #define MICROPY_PY_ESPNOW (0)
 #define MICROPY_HW_ENABLE_SDCARD (0)
 #define MICROPY_PY_BLUETOOTH (0)

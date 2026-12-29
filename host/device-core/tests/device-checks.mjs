@@ -220,9 +220,10 @@ export async function runDeviceChecks(device, options, { signal, nonce, report =
           }
         } else if (name === PIE_CHECK) {
           const { identity } = await device.inspect({ fields: ['identity'], signal })
-          const boards = ['ESP32_P4X_EYE', 'ESP32_S31_MOSAICO', 'ESP32_S3_EYE']
-          if (!boards.includes(identity?.board)) throw failure('BOARD_MISMATCH', 'Expected a board with reviewed PIE settings')
-          data = requirePass(await invoke(name, { s3: identity.board === 'ESP32_S3_EYE' }))
+          const s3 = ['ESP32_S3_EYE', 'ESP32_S3_DEVKITC_UVC'].includes(identity?.board)
+          const boards = ['ESP32_P4X_EYE', 'ESP32_S31_MOSAICO']
+          if (!s3 && !boards.includes(identity?.board)) throw failure('BOARD_MISMATCH', 'Expected a board with reviewed PIE settings')
+          data = requirePass(await invoke(name, { s3 }))
           data.identity = { board: identity.board, deviceId: identity.deviceId, firmwareVersion: identity.firmwareVersion }
         } else if (name === 'espdl_inference') {
           data = await espdlInference(name)

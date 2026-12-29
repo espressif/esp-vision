@@ -55,3 +55,11 @@ Add `--uart` to the diagnostic instrumentation step with the ESP32-S3 default UA
 ## Fixed-address tail checks
 
 Append `run(n=300, fixed=True, budget_ms=230000)` on uninstrumented firmware. The two 7×1 and two RGB565 +2-byte cases share an arena. Run `python fixed_report.py A1.log B1.log B2.log A2.log` to verify addresses, clock, sample counts and reference bytes. Each row gives case, ELF digest, source and operand addresses, cold time, P50 and P95 in microseconds. Verify build provenance separately and keep the full diagnostic run for backend counts.
+
+## S3 DevKitC UVC
+
+Use `ESP32_S3_DEVKITC_UVC` in the build command. Keep the 32 KiB instruction cache and the 112 KiB initial heap with PSRAM in A, B and D. Report measurements of the previous board defaults separately to isolate cache and allocation effects from CP3 acceleration.
+
+Use the board's UART0 link for EV-MUX. The native USB pins are in host mode for the camera. Skip the dedicated UART marker build on this setup. Keep the build identity, effective configuration and board name with each result. Only run the LCD workload when the ST7789 is connected.
+
+Run `allocation.py` by itself on both uninstrumented builds. It checks the scalar 7×1 bitmap case, then compares a reusable RGB565 destination with independent copies of a 160×48 grayscale source. Each S3ALLOC row contains the operation, automatic GC flag, sample count, P50, P95 and maximum time in microseconds. Each short batch starts with a collection followed by 12 calls. The final `rgb.continuous` case runs 600 copies with automatic GC enabled and no explicit collection during the stream. The script restores the original GC setting. Keep the full 138-case run too. Isolated batches change allocation order and can hide repeated collections.

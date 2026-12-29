@@ -3,7 +3,7 @@ Image operator backend inventory
 
 :link_to_translation:`zh_CN:[中文]`
 
-This inventory covers traditional image processing and feature detection exposed by Libs and its Python bindings on P4X-EYE, S31 Mosaico and S3 EYE. The board defaults below come from the firmware configuration. Standalone Libs consumers select their own Kconfig options. A hardware backend can run only when the actual parameters, buffer layout and task qualify.
+This inventory covers traditional image processing and feature detection exposed by Libs and its Python bindings on P4X-EYE, S31 Mosaico, S3 EYE and S3 DevKitC UVC. The board defaults below come from the firmware configuration. Standalone Libs consumers select their own Kconfig options. A hardware backend can run only when the actual parameters, buffer layout and task qualify.
 
 * **Default** means the board firmware builds and can dispatch the hardware path.
 * **Opt-in** means the public Libs entry can dispatch the hardware path after a build-time switch is enabled.
@@ -23,11 +23,11 @@ Packed YUYV stores Y0, Cb, Y1, Cr. YVYU stores Y0, Cr, Y1, Cb. Older builds inte
 
    * - Operation
      - P4X-EYE and S31 Mosaico
-     - S3 EYE
+     - S3 EYE / S3 DevKitC UVC
      - Where C still runs
    * - Full-image inversion
      - C
-     - CP3 by default on S3-EYE firmware. Standalone Libs requires ``CONFIG_ESP_VISION_LIBS_S3_INVERT_PIE``.
+     - CP3 by default on S3-EYE and S3 DevKitC UVC firmware. Standalone Libs requires ``CONFIG_ESP_VISION_LIBS_S3_INVERT_PIE``.
      - For matching input and output offsets modulo 16, C handles the prefix and CP3 handles the aligned interior when at least 64 bytes remain. C handles the tail, shorter spans and mismatched offsets.
    * - AND, NAND, OR, NOR, XOR, XNOR
      - Default PIE for GRAY8 and RGB565 image operands
@@ -132,7 +132,7 @@ For alignment, workspace and aliasing contracts, see :doc:`usage`. The practical
 Board PIE acceptance
 --------------------
 
-Run the explicit ``board_pie_probe`` hardware check on the same physical board with the PIE options covered by this probe disabled (A) and enabled (B). Keep the drawing options identical in both builds and test them separately. S3-EYE uses five including inversion. P4X-EYE and S31 Mosaico each use four. Keep the board, USB topology, clock configuration and fixed inputs unchanged. Save JSON output from A1, B1, B2 and A2, including the final status.
+Run the explicit ``board_pie_probe`` hardware check on the same physical board with the PIE options covered by this probe disabled (A) and enabled (B). Keep the drawing options identical in both builds and test them separately. S3-EYE and S3 DevKitC UVC each use five including inversion. P4X-EYE and S31 Mosaico each use four. Keep the board, USB topology, clock configuration and fixed inputs unchanged. Save JSON output from A1, B1, B2 and A2, including the final status.
 
 Extract the two matching CI builds. The comparison reads each build's ``flasher_args.json``, ``release-build-identity.json``, application binary, bootloader, partition table and effective ``sdkconfig`` (also accepted as ``debug/sdkconfig``). Review the source delta and independently verify the programmed application bytes before using each build on the board. Run the comparison below.
 

@@ -6,6 +6,8 @@ Device Core uses independent npm versions. Unreleased entries describe the next 
 
 ### Added
 
+- Support ESP32-S3 DevKitC UVC in the optional `board_pie_probe` hardware check.
+
 - Extend the `preview` hardware check with `--preview-rate FRAMESIZE` for optional receive timing. Add `--expect-device-id` to verify identity before running Python.
 
 - Provide an explicitly selected board PIE probe that records pixel signatures and per-operation timing.

@@ -3,6 +3,7 @@
 """Check board-level image acceleration selections and portable defaults."""
 
 import re
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -15,6 +16,7 @@ EXPECTED = {
     "ESP32_P4X_EYE": RISCV | {"DRAW_FILL_PIE"},
     "ESP32_S31_MOSAICO": RISCV | S31_DRAW,
     "ESP32_S3_EYE": S3,
+    "ESP32_S3_DEVKITC_UVC": S3,
 }
 
 
@@ -26,6 +28,24 @@ class BoardImageAccelerationTests(unittest.TestCase):
             if enabled:
                 choices.setdefault(path.parent.parent.name, set()).update(enabled)
         self.assertEqual(choices, EXPECTED)
+
+    def test_devkitc_uvc_cache_and_heap_defaults(self):
+        port = ROOT / "boards/ESP32_S3_DEVKITC_UVC/port"
+        self.assertIn("CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y", (port / "sdkconfig.devkitc_uvc").read_text().splitlines())
+        for available, kib in ((0, 64), (1, 112)):
+            with self.subTest(psram=available):
+                subprocess.run(
+                    ["cc", "-std=c11", "-fsyntax-only", "-x", "c", "-I", str(port), "-"],
+                    input=(
+                        f"#define esp_psram_is_initialized() {available}\n"
+                        '#include "mpconfigboard.h"\n'
+                        '_Static_assert(ESP_VISION_GC_SMALL_FRAMES, "small frames");\n'
+                        '_Static_assert(ESP_VISION_GC_BULK_TAILS, "bulk GC sweep");\n'
+                        f'_Static_assert(MICROPY_GC_INITIAL_HEAP_SIZE == {kib} * 1024, "initial heap");\n'
+                    ),
+                    text=True,
+                    check=True,
+                )
 
     def test_component_draw_defaults_are_specific_to_dual_core_s31(self):
         kconfig = (ROOT / "components/esp_vision_libs/Kconfig").read_text()
