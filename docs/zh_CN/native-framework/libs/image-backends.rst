@@ -3,7 +3,7 @@
 
 :link_to_translation:`en:[English]`
 
-本清单覆盖 Libs 及其 Python 绑定公开的传统图像处理和特征检测，板型为 P4X-EYE、S31 Mosaico 和 S3 EYE。下文的默认值以板级固件配置为准。独立集成 Libs 时可以自行配置 Kconfig。只有调用参数、缓冲布局及任务条件均满足要求时，才实际进入硬件路径。
+本清单覆盖 Libs 及其 Python 绑定公开的传统图像处理和特征检测，板型为 P4X-EYE、S31 Mosaico、S3 EYE 和 S3 DevKitC UVC。下文的默认值以板级固件配置为准。独立集成 Libs 时可以自行配置 Kconfig。只有调用参数、缓冲布局及任务条件均满足要求时，才实际进入硬件路径。
 
 * **默认** 表示板级固件编译了硬件后端，符合条件的调用会使用它。
 * **可选** 表示打开编译开关后，公开 Libs 接口可以派发到硬件。
@@ -23,11 +23,11 @@ YUYV 按 Y0、Cb、Y1、Cr 存储，YVYU 按 Y0、Cr、Y1、Cb 存储。旧版�
 
    * - 算子
      - P4X-EYE、S31 Mosaico
-     - S3 EYE
+     - S3 EYE / S3 DevKitC UVC
      - 仍使用 C 的条件
    * - 整幅反相
      - C
-     - S3-EYE 固件默认启用 CP3。独立 Libs 需开启 ``CONFIG_ESP_VISION_LIBS_S3_INVERT_PIE``。
+     - S3-EYE 和 S3 DevKitC UVC 固件默认启用 CP3。独立 Libs 需开启 ``CONFIG_ESP_VISION_LIBS_S3_INVERT_PIE``。
      - 输入与输出地址对 16 取余相同时，C 先处理前缀，剩余至少 64 字节时 CP3 处理完整向量。行尾、过短的像素段以及偏移不一致的缓冲走 C。
    * - AND、NAND、OR、NOR、XOR、XNOR
      - GRAY8 和 RGB565 双图默认走 PIE
@@ -47,8 +47,8 @@ YUYV 按 Y0、Cb、Y1、Cr 存储，YVYU 按 Y0、Cr、Y1、Cb 存储。旧版�
      - 多区间、RGB565/LAB 条件、掩码、ROI 及过短或不满足向量条件的行。
    * - GRAY8、RGB565 和 YUV422 紧凑转换
      - GRAY8 ↔ RGB565、YUYV/YVYU → GRAY8 或符合条件的 RGB565 默认走 PIE。
-     - GRAY8 ↔ RGB565 默认走 CP3。
-     - P4 和 S31 行宽至少 64 像素时，可先用标量处理行首，使输入与输出在同一像素位置同时满足 16 字节对齐。YUV 转 RGB565 还要求该像素偏移为偶数。S3 任一基址或行步幅不满足 16 字节对齐时走 C。S3 的 YUV、奇数起点 YUV → RGB565、调色板和 Bayer 使用软件。S3 启用像素加速后，GRAY8 转 RGB565 回退在目标按半字对齐时使用 64 项查找表。
+     - GRAY8 ↔ RGB565 和 YUYV/YVYU → GRAY8 默认走 CP3。
+     - P4 和 S31 行宽至少 64 像素时，可先用标量处理行首，使输入与输出在同一像素位置同时满足 16 字节对齐。YUV 转 RGB565 还要求该像素偏移为偶数。S3 任一基址或行步幅不满足 16 字节对齐时走 C。S3 的 YUV → RGB565、奇数起点 YUV → RGB565、调色板和 Bayer 使用软件。S3 启用像素加速后，GRAY8 转 RGB565 回退在目标按半字对齐时使用 64 项查找表。
    * - 3×3 GRAY8 中值
      - 非零秩且符合条件的像素段默认走 PIE。
      - 第四秩且符合条件的像素段默认走 CP3。
@@ -61,6 +61,10 @@ YUYV 按 Y0、Cb、Y1、Cr 存储，YVYU 按 Y0、Cr、Y1、Cb 存储。旧版�
      - 对齐整帧的默认模糊使用 PIE。
      - C。
      - ROI、掩码、反锐化、非默认系数、较大窗口、边界和不满足条件的行。
+   * - 实心矩形填充和灰度透明合成
+     - 双核 S31 的 Libs 和 Mosaico 固件默认启用 ``CONFIG_ESP_VISION_LIBS_DRAW_FILL_PIE`` 和 ``CONFIG_ESP_VISION_LIBS_DRAW_COMPOSITE_PIE``。P4X-EYE 固件默认启用填充。
+     - C。
+     - S31 上，任务须固定在 CPU1。灰度合成段至少 80 像素且源和目标在 16 字节内偏移相同时，可先用标量处理前缀，再用 PIE 处理对齐段。短段、尾部和不兼容布局走 C。
 
 可选硬件路径
 ------------
@@ -75,7 +79,7 @@ YUYV 按 Y0、Cb、Y1、Cr 存储，YVYU 按 Y0、Cr、Y1、Cb 存储。旧版�
    * - P4/S31 同地址 GRAY8 阈值
      - 可选 ``CONFIG_ESP_VISION_LIBS_THRESHOLD_INPLACE_PIE``。
      - 写入必须始终落在已读区域，只能在满足安全压紧条件的位图布局上使用。
-   * - P4/S31 的 GRAY8 半尺寸 AREA、灰度透明合成、实心矩形填充
+   * - P4/S31 的 GRAY8 半尺寸 AREA、P4 独立 Libs 的灰度透明合成和实心矩形填充
      - 可选 ``CONFIG_ESP_VISION_LIBS_AREA_PIE``、``CONFIG_ESP_VISION_LIBS_DRAW_COMPOSITE_PIE``、``CONFIG_ESP_VISION_LIBS_DRAW_FILL_PIE``。
      - 硬件内核覆盖精确 2×2 平均或对齐像素段。其他倍率、格式、边界及短像素段由通用 C 路径覆盖。
    * - P4/S31 的灰度穷举模板匹配
@@ -85,7 +89,7 @@ YUYV 按 Y0、Cb、Y1、Cr 存储，YVYU 按 Y0、Cr、Y1、Cb 存储。旧版�
      - 可选 ``CONFIG_ESP_VISION_LIBS_PPA_FILL``、``CONFIG_ESP_VISION_LIBS_PPA_SRM``、``CONFIG_ESP_VISION_LIBS_PPA_BLEND``。
      - P4 按有效区域选择，成对灰度填充下限为 320 KiB，RGB565 填充和 BLEND 下限为 384 KiB，单位倍率 SRM 行拷贝在 250 MHz PSRAM 下为 128 KiB，其他配置为 256 KiB，水平镜像和转置为 64 KiB。两项操作均开启时，达到 256 KiB 的全覆盖不透明绘制可使用 SRM。S31 保持 64 KiB 下限。相机保留优先。
    * - P4 等倍率 RGB565 行拷贝和填充
-     - 打开 ``CONFIG_ESP_VISION_LIBS_RGB565_PIE`` 后，源和目标地址、步幅及行长均按 16 字节对齐且单行至少 128 字节时，行拷贝可使用 PIE。``CONFIG_ESP_VISION_LIBS_DRAW_FILL_PIE`` 也适用于无掩码清空。有效行段至少 64 字节时，起点只需按完整像素对齐，首尾用标量写入，PIE 只写 16 字节对齐的完整向量。整宽、紧排行且基址偏移时可将连续行合并为一个跨度，短行合并后仍使用标量。P4 打开 PPA 填充时，热路径在 P4X-EYE 上约占 2 KiB IRAM。DMA 启动前拒绝的请求可复用已校验的上下文，DMA 写入后的错误直接返回给调用者。
+     - 打开 ``CONFIG_ESP_VISION_LIBS_RGB565_PIE`` 后，源地址按完整像素对齐，目标地址、两侧步幅及行长均按 16 字节对齐且单行至少 128 字节时，行拷贝可使用 PIE。P4 对偏移源行的首尾使用标量拷贝，确保向量读取不超出行边界。P4X-EYE 固件默认启用 PIE 填充。``CONFIG_ESP_VISION_LIBS_DRAW_FILL_PIE`` 也适用于无掩码清空。有效行段至少 64 字节时，起点只需按完整像素对齐，首尾用标量写入，PIE 只写 16 字节对齐的完整向量。整宽、紧排行且基址偏移时可将连续行合并为一个跨度，短行合并后仍使用标量。P4 仅开启 PIE 填充时，填充分派和写入函数约占 1.5 KiB IRAM，同时开启 PIE 与 PPA 填充时约占 2.6 KiB。具体以对应配置的链接映射为准。DMA 启动前拒绝的请求可复用已校验的上下文，DMA 写入后的错误直接返回给调用者。
      - PPA 要求 DMA 可见的 PSRAM，输出首地址与容量须对齐。DMA 前需处理脏缓存行，CPU 读回前需让输出缓存失效。仅当图宽与裁剪后左右边界均为偶数时，均匀 GRAY8 填充可用一个 RGB565 字写入两个相同字节。
    * - P4 和 S31 JPEG 解码
      - 在启用 PSRAM 且未开启 Flash 加密的 P4 和 S31 上，编解码组件默认启用 ``CONFIG_ESP_VISION_LIBS_HW_JPEG_DECODER``。
@@ -128,7 +132,7 @@ YUYV 按 Y0、Cb、Y1、Cr 存储，YVYU 按 Y0、Cr、Y1、Cb 存储。旧版�
 板级 PIE 验收
 -------------
 
-在同一块实体板上显式运行 ``board_pie_probe``，A 关闭本板的 PIE 开关，B 开启板级默认选项。S3-EYE 包含反相等五项，P4X-EYE 和 S31 Mosaico 各四项。沿用同一设备、USB 拓扑、时钟配置和固定输入。分别保存 A1、B1、B2、A2 的 JSON 输出及最终状态。
+在同一块实体板上显式运行 ``board_pie_probe``，A 关闭本探针覆盖的 PIE 开关，B 开启这些开关。绘制开关在两组中保持一致，单独验证。S3-EYE 和 S3 DevKitC UVC 各包含反相等五项，P4X-EYE 和 S31 Mosaico 各四项。沿用同一设备、USB 拓扑、时钟配置和固定输入。分别保存 A1、B1、B2、A2 的 JSON 输出及最终状态。
 
 提取两次对应的 CI 构建。比较工具读取每个构建的 ``flasher_args.json``、``release-build-identity.json``、应用镜像、bootloader、分区表和有效 ``sdkconfig``（也接受 ``debug/sdkconfig``）。复核两次构建的源码差异，并在每次测试前独立核对板上实际写入的应用字节。运行以下比较命令。
 

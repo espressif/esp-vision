@@ -4,6 +4,24 @@ Component versions are independent of the ESP-VISION firmware version. Entries d
 
 ## Unreleased
 
+- Check nearest-neighbor bounds once per row and use aligned RGB565 palette stores on little-endian targets. Keep byte stores for odd addresses.
+
+- Batch grayscale histogram updates and 3×3 means, reuse histogram storage for equalization and skip Canny gradients below the low threshold.
+
+- Clip solid shape spans and integer-scale glyph runs before drawing. Gather grayscale mask bits four at a time.
+
+- Borrow model-sized RGB565 lines that need no rotation during OCR inference. Reuse repeated INT8 exponentials within each CTC decode while preserving summation order.
+
+- Extract YUYV and YVYU luma in aligned 16-pixel blocks with S3 CP3 when pixel acceleration is enabled.
+
+- Enable PIE rectangle fills and grayscale alpha compositing by default on dual-core S31 for tasks pinned to CPU1. Speed up matching-offset blends, contiguous copies, masked grayscale filters and scalar conversion fallbacks.
+
+- Build reusable hardware JPEG encoders by default on supported P4 and S31 codec builds with PSRAM and without flash encryption. The fixed-buffer API remains software-only.
+
+- Use PIE for P4 RGB565 copies from pixel-aligned sources with scalar edges and reduce short fill overhead. Update the P4, S3 and S31 vector examples.
+
+- Keep the DMA2D callback wrapper linked when hardware JPEG decoding is enabled and the application only calls PPA.
+
 - Prefer hardware JPEG decoding on ESP32-P4 and ESP32-S31 for compatible baseline images in Libs and MicroPython. ESP32-S3 continues to use software. Convert JPEG YCbCr to RGB565 at full range in the same DMA transfer to preserve shadows and highlights. Stage output in the existing workspace and retry in software when hardware cannot complete the decode.
 
 ## 0.1.0

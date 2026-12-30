@@ -3,7 +3,7 @@ Image operator backend inventory
 
 :link_to_translation:`zh_CN:[中文]`
 
-This inventory covers traditional image processing and feature detection exposed by Libs and its Python bindings on P4X-EYE, S31 Mosaico and S3 EYE. The board defaults below come from the firmware configuration. Standalone Libs consumers select their own Kconfig options. A hardware backend can run only when the actual parameters, buffer layout and task qualify.
+This inventory covers traditional image processing and feature detection exposed by Libs and its Python bindings on P4X-EYE, S31 Mosaico, S3 EYE and S3 DevKitC UVC. The board defaults below come from the firmware configuration. Standalone Libs consumers select their own Kconfig options. A hardware backend can run only when the actual parameters, buffer layout and task qualify.
 
 * **Default** means the board firmware builds and can dispatch the hardware path.
 * **Opt-in** means the public Libs entry can dispatch the hardware path after a build-time switch is enabled.
@@ -23,11 +23,11 @@ Packed YUYV stores Y0, Cb, Y1, Cr. YVYU stores Y0, Cr, Y1, Cb. Older builds inte
 
    * - Operation
      - P4X-EYE and S31 Mosaico
-     - S3 EYE
+     - S3 EYE / S3 DevKitC UVC
      - Where C still runs
    * - Full-image inversion
      - C
-     - CP3 by default on S3-EYE firmware. Standalone Libs requires ``CONFIG_ESP_VISION_LIBS_S3_INVERT_PIE``.
+     - CP3 by default on S3-EYE and S3 DevKitC UVC firmware. Standalone Libs requires ``CONFIG_ESP_VISION_LIBS_S3_INVERT_PIE``.
      - For matching input and output offsets modulo 16, C handles the prefix and CP3 handles the aligned interior when at least 64 bytes remain. C handles the tail, shorter spans and mismatched offsets.
    * - AND, NAND, OR, NOR, XOR, XNOR
      - Default PIE for GRAY8 and RGB565 image operands
@@ -47,8 +47,8 @@ Packed YUYV stores Y0, Cb, Y1, Cr. YVYU stores Y0, Cr, Y1, Cb. Older builds inte
      - Multiple ranges, RGB565/LAB predicates, masks, ROIs and short or ineligible rows.
    * - Packed GRAY8, RGB565 and YUV422 conversion
      - Default PIE for GRAY8 ↔ RGB565 and YUYV/YVYU → GRAY8 or eligible RGB565.
-     - Default CP3 for GRAY8 ↔ RGB565.
-     - On P4 and S31, rows at least 64 pixels wide can start with a scalar prefix if both buffers then align to 16 bytes at the same pixel. YUV to RGB565 also requires an even pixel offset. S3 conversion uses C when either base or row stride fails 16-byte alignment. YUV on S3, odd-start YUV → RGB565, palettes and Bayer use software. With S3 pixel acceleration enabled, the GRAY8 to RGB565 fallback uses a 64-entry table for halfword-aligned destinations.
+     - Default CP3 for GRAY8 ↔ RGB565 and YUYV/YVYU → GRAY8.
+     - On P4 and S31, rows at least 64 pixels wide can start with a scalar prefix if both buffers then align to 16 bytes at the same pixel. YUV to RGB565 also requires an even pixel offset. S3 conversion uses C when either base or row stride fails 16-byte alignment. S3 YUV → RGB565, odd-start YUV → RGB565, palettes and Bayer use software. With S3 pixel acceleration enabled, the GRAY8 to RGB565 fallback uses a 64-entry table for halfword-aligned destinations.
    * - 3×3 GRAY8 median
      - Default PIE for eligible nonzero-rank spans.
      - Default CP3 for eligible rank-four spans.
@@ -61,6 +61,10 @@ Packed YUYV stores Y0, Cb, Y1, Cr. YVYU stores Y0, Cr, Y1, Cb. Older builds inte
      - Default PIE for the aligned full-frame default blur.
      - C.
      - ROI, masks, unsharp, nondefault coefficients, larger windows, borders and ineligible rows.
+   * - Solid rectangle fills and grayscale alpha compositing
+     - Dual-core S31 Libs and Mosaico firmware enable both ``CONFIG_ESP_VISION_LIBS_DRAW_FILL_PIE`` and ``CONFIG_ESP_VISION_LIBS_DRAW_COMPOSITE_PIE`` by default. P4X-EYE firmware enables fills by default.
+     - C.
+     - On S31 the task must be pinned to CPU1. For spans of at least 80 pixels with matching source and destination offsets modulo 16, a scalar prefix can align both for PIE compositing. Short spans, tails and incompatible layouts use C.
 
 Hardware available as an option
 -------------------------------
@@ -75,7 +79,7 @@ Hardware available as an option
    * - Same-address GRAY8 threshold on P4/S31
      - Opt-in with ``CONFIG_ESP_VISION_LIBS_THRESHOLD_INPLACE_PIE``.
      - The stores must remain behind unread source pixels. Only safe bitmap compaction layouts can use the vector path.
-   * - Half-scale GRAY8 AREA, grayscale alpha compositing and solid rectangle fill on P4/S31
+   * - Half-scale GRAY8 AREA on P4/S31, grayscale alpha compositing and solid rectangle fills in standalone P4 Libs
      - Opt-in with ``CONFIG_ESP_VISION_LIBS_AREA_PIE``, ``CONFIG_ESP_VISION_LIBS_DRAW_COMPOSITE_PIE`` and ``CONFIG_ESP_VISION_LIBS_DRAW_FILL_PIE``.
      - Kernels cover the exact 2×2 average or aligned pixel spans. The general C paths cover other scales, formats, edges and short spans.
    * - Exhaustive grayscale template matching on P4/S31
@@ -85,7 +89,7 @@ Hardware available as an option
      - Opt-in with ``CONFIG_ESP_VISION_LIBS_PPA_FILL``, ``CONFIG_ESP_VISION_LIBS_PPA_SRM`` and ``CONFIG_ESP_VISION_LIBS_PPA_BLEND``.
      - On P4, the minimum affected span is 320 KiB for paired GRAY8 fill, 384 KiB for RGB565 fill and BLEND, 128 KiB for unit-scale SRM row copies with 250 MHz PSRAM (256 KiB otherwise) and 64 KiB for horizontal mirrors and transposition. Full opaque draws of at least 256 KiB can use SRM when both operations are enabled. S31 keeps the 64 KiB minimum. Camera reservation takes priority.
    * - P4 unscaled RGB565 copies and fills
-     - With ``CONFIG_ESP_VISION_LIBS_RGB565_PIE``, row copies can use PIE when both addresses, strides and row length are 16-byte aligned and the span is at least 128 bytes. ``CONFIG_ESP_VISION_LIBS_DRAW_FILL_PIE`` also covers unmasked clears. A visible row span of at least 64 bytes can start at any whole-pixel address. Scalar stores cover both ends and PIE writes only aligned 16-byte blocks. A full-width fill with tight stride and an offset base can combine rows into a single span. Short rows remain scalar even when combined. With PPA fill enabled on P4, the hot fill functions use about 2 KiB of IRAM on P4X-EYE. A rejection before DMA can reuse the validated context. Errors after DMA propagate to the caller.
+     - With ``CONFIG_ESP_VISION_LIBS_RGB565_PIE``, row copies can use PIE when the source is pixel aligned, the destination, strides and row length are 16-byte aligned and the span is at least 128 bytes. On P4, a shifted source uses scalar copies at both ends to keep vector loads inside the row. The P4X-EYE firmware enables PIE fills by default. ``CONFIG_ESP_VISION_LIBS_DRAW_FILL_PIE`` also covers unmasked clears. A visible row span of at least 64 bytes can start at any whole-pixel address. Scalar stores cover both ends and PIE writes only aligned 16-byte blocks. A full-width fill with tight stride and an offset base can combine rows into a single span. Short rows remain scalar even when combined. On P4, fill dispatch and stores use about 1.5 KiB of IRAM with PIE alone and about 2.6 KiB with both PIE and PPA fills enabled. Check the link map for your configuration. A rejection before DMA can reuse the validated context. Errors after DMA propagate to the caller.
      - PPA requires DMA-visible PSRAM with an aligned output and size. Dirty cache lines require writeback before DMA, and the CPU must invalidate the output before reuse. Uniform GRAY8 fills can write two identical bytes per RGB565 word only when the picture width and clipped horizontal edges are even.
    * - P4 and S31 JPEG decode
      - With PSRAM enabled and flash encryption disabled, P4 and S31 codec builds default to ``CONFIG_ESP_VISION_LIBS_HW_JPEG_DECODER``.
@@ -128,7 +132,7 @@ For alignment, workspace and aliasing contracts, see :doc:`usage`. The practical
 Board PIE acceptance
 --------------------
 
-Run the explicit ``board_pie_probe`` hardware check on the same physical board with the board-specific PIE options disabled (A) and enabled (B). S3-EYE uses five including inversion. P4X-EYE and S31 Mosaico each use four. Keep the board, USB topology, clock configuration and fixed inputs unchanged. Save JSON output from A1, B1, B2 and A2, including the final status.
+Run the explicit ``board_pie_probe`` hardware check on the same physical board with the PIE options covered by this probe disabled (A) and enabled (B). Keep the drawing options identical in both builds and test them separately. S3-EYE and S3 DevKitC UVC each use five including inversion. P4X-EYE and S31 Mosaico each use four. Keep the board, USB topology, clock configuration and fixed inputs unchanged. Save JSON output from A1, B1, B2 and A2, including the final status.
 
 Extract the two matching CI builds. The comparison reads each build's ``flasher_args.json``, ``release-build-identity.json``, application binary, bootloader, partition table and effective ``sdkconfig`` (also accepted as ``debug/sdkconfig``). Review the source delta and independently verify the programmed application bytes before using each build on the board. Run the comparison below.
 

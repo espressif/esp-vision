@@ -31,6 +31,9 @@ if(VISION_S3_AB)
     endif()
     idf_component_register(SRCS ${sources} PRIV_REQUIRES esp_app_format esp_vision_libs esp_timer esp_hw_support esp_psram freertos heap)
     target_link_libraries(${COMPONENT_LIB} PRIVATE idf::esp_app_format idf::esp_vision_libs idf::esp_timer)
+    if(VISION_S3_PACK_BENCHMARK)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE VISION_S3_PACK_BENCHMARK=1)
+    endif()
     if(VISION_S3_GRAY AND CONFIG_ESP_VISION_LIBS_S3_PIXEL_PIE)
         target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=evl_s3_gray_rgb565_blocks")
     endif()
@@ -60,7 +63,7 @@ if(VISION_S3_AB)
         foreach(func IN ITEMS xtensa_pie_task_allowed xtensa_pie_bitwise
                 s3_pie_and s3_pie_nand s3_pie_or s3_pie_nor s3_pie_xor s3_pie_xnor
                 s3_rgb565_add s3_rgb565_sub s3_rgb565_rsub s3_rgb565_min s3_rgb565_max s3_rgb565_difference
-                s3_threshold_gray1_blocks s3_gray_rgb565_blocks s3_rgb565_gray_blocks
+                s3_threshold_gray1_blocks s3_gray_rgb565_blocks s3_rgb565_gray_blocks s3_yuv422_gray_blocks
                 s3_gray3_erode_blocks s3_gray3_dilate_blocks s3_gray3_median_blocks)
             target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=evl_${func}")
         endforeach()

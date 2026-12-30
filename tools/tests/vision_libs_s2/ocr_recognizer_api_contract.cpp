@@ -85,6 +85,28 @@ int main()
     const esp_vision_libs_image_view_t vertical{vertical_pixels, sizeof(vertical_pixels), 2, 3, 2, ESP_VISION_LIBS_GRAY8};
     assert(esp_vision_libs_ocr_recognizer_run_raw(&model, &vertical, &config.input, &buffer, 1) == ESP_VISION_LIBS_OK);
     assert(input_data[0] == 127 && input_data[1] == 64 && input_data[2] == 127 && input_data[3] == 127);
+    // A second 320x48 RGB565 frame cannot fit in this 4 KiB workspace.
+    // Odd starts and padded rows must preserve the exact prepared input.
+    static int8_t prepared[48][320][3];
+    static uint8_t packed[48][643];
+    input_shape[1] = 48;
+    input_shape[2] = 320;
+    input_shape[3] = 3;
+    input.data = prepared;
+    input.info.size_bytes = sizeof(prepared);
+    for (auto &row : packed) {
+        for (unsigned x = 0; x < 320; ++x) {
+            row[1 + x * 2] = 0;
+            row[2 + x * 2] = x % 2 ? 0xf8 : 0;
+        }
+    }
+    const esp_vision_libs_image_view_t line{packed[0] + 1, sizeof(packed) - 1, 320, 48, 643, ESP_VISION_LIBS_RGB565_LE};
+    assert(esp_vision_libs_ocr_recognizer_run_raw(&model, &line, &config.input, &buffer, 1) == ESP_VISION_LIBS_OK);
+    for (auto &row : prepared) {
+        for (unsigned x = 0; x < 320; ++x) {
+            assert(row[x][0] == (x % 2 ? 127 : 0) && !row[x][1] && !row[x][2]);
+        }
+    }
     assert(model.preprocess.std[0] == 0);
     assert(esp_vision_libs_context_destroy(&context) == ESP_VISION_LIBS_OK && test_port_blocks() == 0);
     std::puts("OCR_RECOGNIZER_API_PASS");

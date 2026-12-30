@@ -71,6 +71,7 @@ POINT(MATH_DIFFERENCE, s3_rgb565_difference)
 
 TRACE(12, s3_gray_rgb565_blocks, (const uint8_t *a, uint8_t *d, uint32_t n), (a, d, n), n / 16)
 TRACE(13, s3_rgb565_gray_blocks, (const uint8_t *a, uint8_t *d, uint32_t n), (a, d, n), n / 16)
+TRACE(19, s3_yuv422_gray_blocks, (const uint8_t *a, uint8_t *d, uint32_t n), (a, d, n), n / 16)
 TRACE(14, s3_threshold_gray1_blocks,
       (const uint8_t *a, uint8_t *d, size_t n, const uint32_t bounds[8], unsigned flip),
       (a, d, n, bounds, flip), n / 16)

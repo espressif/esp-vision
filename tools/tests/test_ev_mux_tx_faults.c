@@ -1766,6 +1766,30 @@ static void test_stream_metadata_binding_rejects_conflicts_and_overflow(void)
     assert(!s_repl_stage.used && (s_targets[3].frames_used == 0));
 }
 
+static void test_preview_queue_lock_contention(void)
+{
+    mock_reset_mux();
+    ev_link_ref_t link = mock_tcp_link(0);
+    mock_set_owner(&link, "0123456789abcdef0123456789abcdef");
+    ev_mux_target_queue_t *queue = &s_targets[ev_mux_target_index(&link)];
+    assert(xSemaphoreTake(queue->mutex, 0) == pdTRUE);
+    mock_release_on_tick = queue->mutex;
+    assert(ev_mux_stream_congested(EV_STREAM_USER));
+    assert(mock_release_on_tick == queue->mutex);
+    assert(ev_mux_preview_available(EV_STREAM_USER));
+    assert(mock_release_on_tick == NULL);
+
+    // Persistent contention and a real transport cooldown must still drop previews.
+    assert(xSemaphoreTake(queue->mutex, 0) == pdTRUE);
+    assert(!ev_mux_preview_available(EV_STREAM_USER));
+    xSemaphoreGive(queue->mutex);
+    queue->congested = true;
+    queue->congested_at_ms = ev_mux_now_ms();
+    assert(!ev_mux_preview_available(EV_STREAM_USER));
+    ev_mux_test_time_us += (EV_MUX_CONGESTION_COOLDOWN_MS + 1) * INT64_C(1000);
+    assert(ev_mux_preview_available(EV_STREAM_USER));
+}
+
 static void test_preview_wire_metadata_uses_same_owner_snapshot(void)
 {
     mock_reset_mux();
@@ -2625,6 +2649,7 @@ int main(void)
     test_repl_handoff_and_epoch_cancel_never_retarget_stage();
     test_repl_multiframe_write_drops_old_snapshot_during_handoff();
     test_stream_metadata_binding_rejects_conflicts_and_overflow();
+    test_preview_queue_lock_contention();
     test_preview_wire_metadata_uses_same_owner_snapshot();
     test_vm_output_origin_never_retargets_after_handoff();
     test_vm_output_origin_rejects_generation_and_transition_changes();

@@ -28,8 +28,8 @@ class SpiDisplayBytesTests(unittest.TestCase):
 
     def check_display_submission(self, callback):
         display = (ROOT / 'platform/display.c').read_text()
-        submit = display[display.index('static esp_err_t esp_vision_display_submit_frame('):
-                         display.index('\nvoid esp_vision_display_init0(')]
+        submit = display[display.index('static bool esp_vision_display_needs_spi_drain('):
+                         display.index('\nstatic esp_vision_libs_status_t esp_vision_display_present(')]
         source = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -38,6 +38,9 @@ class SpiDisplayBytesTests(unittest.TestCase):
 #include <string.h>
 typedef int esp_err_t;
 typedef int esp_lcd_panel_t;
+#define ESP_ERR_INVALID_STATE 13
+#define ESP_ERR_NOT_SUPPORTED 14
+#define ESP_VISION_DISPLAY_DRAW_SYNC_COPY_ON_RETURN 1
 #define ESP_OK 0
 static int panel, io, draw_result, drain_result, drains;
 static int *s_spi_io=&io;
@@ -83,25 +86,33 @@ static void prepare(int draw_error,int drain_error) {
     s_display.panel_handle=&panel;s_display.framebuffer=pixels;
     s_display.frame_valid=true;
 }
+static int submit(void) {
+    bool quiescent;
+    s_display.frame_valid=false;
+    int result=esp_vision_display_submit_frame(pixels,&quiescent);
+    assert(quiescent == (drain_result==0));
+    s_display.frame_valid=result==0;
+    return result;
+}
 int main(void) {
     prepare(0,0);
-    assert(esp_vision_display_submit_frame()==0);
+    assert(submit()==0);
     assert(s_display.frame_valid && drains==2 && memcmp(pixels,native,sizeof(pixels))==0);
     // Repeated rendering must not alternate the framebuffer's byte order.
     drains=0;
-    assert(esp_vision_display_submit_frame()==0);
+    assert(submit()==0);
     assert(s_display.frame_valid && memcmp(pixels,native,sizeof(pixels))==0);
     prepare(11,0);
-    assert(esp_vision_display_submit_frame()==11);
+    assert(submit()==11);
     assert(!s_display.frame_valid && drains==2 && memcmp(pixels,native,sizeof(pixels))==0);
     prepare(0,12);
-    assert(esp_vision_display_submit_frame()==12);
+    assert(submit()==12);
     assert(!s_display.frame_valid && drains==2 && memcmp(pixels,wire,sizeof(pixels))==0);
     prepare(11,12);
-    assert(esp_vision_display_submit_frame()==12);
+    assert(submit()==12);
     assert(!s_display.frame_valid && memcmp(pixels,wire,sizeof(pixels))==0);
     prepare(0,0);
-    assert(esp_vision_display_submit_frame()==0 && s_display.frame_valid);
+    assert(submit()==0 && s_display.frame_valid);
     return 0;
 }
 '''

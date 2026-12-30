@@ -151,7 +151,22 @@ static void imlib_set_pixel_aa(image_t *img, int x, int y, int err, int c) {
 }
 
 // https://gist.github.com/randvoorhies/807ce6e20840ab5314eb7c547899de68#file-bresenham-js-L381
+#ifdef ESP_VISION_IMLIB_NATIVE
+static void xLine(image_t *img, int x1, int x2, int y, int c);
+static void yLine(image_t *img, int x, int y1, int y2, int c);
+#endif
 static void imlib_draw_thin_line(image_t *img, int x0, int y0, int x1, int y1, int c) {
+#ifdef ESP_VISION_IMLIB_NATIVE
+    // Axis-aligned thin lines have full coverage and no antialiasing fringe.
+    if (y0 == y1) {
+        xLine(img, IM_MIN(x0, x1), IM_MAX(x0, x1), y0, c);
+        return;
+    }
+    if (x0 == x1) {
+        yLine(img, x0, IM_MIN(y0, y1), IM_MAX(y0, y1), c);
+        return;
+    }
+#endif
     const int dx = abs(x1 - x0);
     const int sx = x0 < x1 ? 1 : -1;
     const int dy = abs(y1 - y0);
@@ -265,12 +280,49 @@ void imlib_draw_line(image_t *img, int x0, int y0, int x1, int y1, int c, int th
 }
 
 static void xLine(image_t *img, int x1, int x2, int y, int c) {
+#ifdef ESP_VISION_IMLIB_NATIVE
+    x1 = IM_MAX(0, x1);
+    x2 = IM_MIN(img->w - 1, x2);
+    if ((unsigned) y >= (unsigned) img->h || x1 > x2) {
+        return;
+    }
+    if (img->pixfmt == PIXFORMAT_GRAYSCALE) {
+        memset(IMAGE_COMPUTE_GRAYSCALE_PIXEL_ROW_PTR(img, y) + x1, c, x2 - x1 + 1);
+        return;
+    }
+    if (img->pixfmt == PIXFORMAT_RGB565) {
+        uint16_t *row = IMAGE_COMPUTE_RGB565_PIXEL_ROW_PTR(img, y);
+        for (int x = x1; x <= x2; ++x) {
+            IMAGE_PUT_RGB565_PIXEL_FAST(row, x, c);
+        }
+        return;
+    }
+#endif
     while (x1 <= x2) {
         imlib_set_pixel(img, x1++, y, c);
     }
 }
 
 static void yLine(image_t *img, int x, int y1, int y2, int c) {
+#ifdef ESP_VISION_IMLIB_NATIVE
+    if ((unsigned) x >= (unsigned) img->w) {
+        return;
+    }
+    y1 = IM_MAX(0, y1);
+    y2 = IM_MIN(img->h - 1, y2);
+    if (img->pixfmt == PIXFORMAT_GRAYSCALE) {
+        for (int y = y1; y <= y2; ++y) {
+            IMAGE_PUT_GRAYSCALE_PIXEL_FAST(IMAGE_COMPUTE_GRAYSCALE_PIXEL_ROW_PTR(img, y), x, c);
+        }
+        return;
+    }
+    if (img->pixfmt == PIXFORMAT_RGB565) {
+        for (int y = y1; y <= y2; ++y) {
+            IMAGE_PUT_RGB565_PIXEL_FAST(IMAGE_COMPUTE_RGB565_PIXEL_ROW_PTR(img, y), x, c);
+        }
+        return;
+    }
+#endif
     while (y1 <= y2) {
         imlib_set_pixel(img, x, y1++, c);
     }
@@ -572,6 +624,45 @@ void imlib_draw_ellipse(image_t *img, int cx, int cy, int rx, int ry, int rotati
     scratch_draw_rotated_ellipse(img, cx, cy, rx * 2, ry * 2, r, fill, c, thickness);
 }
 
+#ifdef ESP_VISION_IMLIB_NATIVE
+// Preserve the existing spacing and line handling. Rasterize integer-sized
+// glyphs as clipped horizontal runs without rotating individual pixels.
+static void evl_draw_glyph_runs(image_t *img, const glyph_t *g, int x0, int y0, int zoom, int color) {
+    for (int y = 0; y < g->h; ++y) {
+        const int top = IM_MAX(0, y0 + y * zoom);
+        const int bottom = IM_MIN(img->h, y0 + (y + 1) * zoom);
+        unsigned bits = g->data[y];
+        if (!bits || top >= bottom) {
+            continue;
+        }
+        for (int x = 0; x < g->w;) {
+            if (!(bits & (1U << (g->w - 1 - x)))) {
+                ++x;
+                continue;
+            }
+            const int left = IM_MAX(0, x0 + x * zoom);
+            do {
+                ++x;
+            } while (x < g->w && (bits & (1U << (g->w - 1 - x))));
+            const int right = IM_MIN(img->w, x0 + x * zoom);
+            if (left >= right) {
+                continue;
+            }
+            for (int row = top; row < bottom; ++row) {
+                if (img->pixfmt == PIXFORMAT_GRAYSCALE) {
+                    memset(IMAGE_COMPUTE_GRAYSCALE_PIXEL_ROW_PTR(img, row) + left, color, right - left);
+                } else {
+                    uint16_t *out = IMAGE_COMPUTE_RGB565_PIXEL_ROW_PTR(img, row);
+                    for (int i = left; i < right; ++i) {
+                        IMAGE_PUT_RGB565_PIXEL_FAST(out, i, color);
+                    }
+                }
+            }
+        }
+    }
+}
+#endif
+
 // char rotation == 0, 90, 180, 360, etc.
 // string rotation == 0, 90, 180, 360, etc.
 #ifdef ESP_VISION_IMLIB_NATIVE
@@ -684,6 +775,16 @@ void imlib_draw_string(image_t *img,
             }
         }
 
+#ifdef ESP_VISION_IMLIB_NATIVE
+        if (!char_rotation && !string_rotation && !char_hmirror && !char_vflip &&
+            !string_hmirror && !string_vflip && (img->pixfmt == PIXFORMAT_GRAYSCALE || img->pixfmt == PIXFORMAT_RGB565) &&
+            (scale == 1 || scale == 2 || scale == 3 || scale == 4) &&
+            x_off >= INT16_MIN && x_off <= INT16_MAX - g->w * (int) scale &&
+            y_off >= INT16_MIN && y_off <= INT16_MAX - g->h * (int) scale &&
+            org_x_off >= INT16_MIN && org_x_off <= INT16_MAX && org_y_off >= INT16_MIN && org_y_off <= INT16_MAX) {
+            evl_draw_glyph_runs(img, g, x_off, y_off, (int) scale, c);
+        } else
+#endif
         for (int y = 0, yy = fast_floorf(g->h * scale); y < yy; y++) {
             for (int x = 0, xx = fast_floorf(g->w * scale); x < xx; x++) {
                 if (g->data[fast_floorf(y / scale)] & (1 << (g->w - 1 - fast_floorf(x / scale)))) {

@@ -41,7 +41,7 @@ def compare(args, tables):
             print('REVIEW', *(result[k] for k in ('name', 'w', 'offset', 'gain_p50', 'gain_p95')))
         results.append(result)
     tables['comparison'] = results
-    print('Validated 145 cases with matching hashes. Worst P50 and P95 gains (%)',
+    print(f'Validated {len(results)} cases with matching hashes. Worst P50 and P95 gains (%)',
           min(r['gain_p50'] for r in results), min(r['gain_p95'] for r in results))
 
 

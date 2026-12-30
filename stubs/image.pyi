@@ -488,6 +488,7 @@ class Image:
     #: Save the image to a file; the format is inferred from the extension. PNG encoding is not enabled in current firmware.
     #: path: destination path.
     #: roi: optional source rectangle (x, y, w, h).
+    #: Cropping a JPEG decodes and re-encodes it. Full-image JPEG saves preserve the encoded bytes.
     #: quality: JPEG quality from 1 to 100 when saving as JPEG.
     def save(self, path: str, *, roi: RectLike | None = None, quality: int = 50) -> Image: ...
 
@@ -997,7 +998,10 @@ class Image:
     #: x_stride, y_stride: pixel sampling steps.
     #: area_threshold, pixels_threshold: minimum bounding-box area / pixel count.
     #: merge: merge overlapping blobs; margin: extra merge margin.
-    #: threshold_cb / merge_cb: optional Python filter/merge callbacks.
+    #: threshold_cb / merge_cb: optional Python filter/merge callbacks. Supplying either
+    #: allocates one full-frame copy, even with an ROI. Treat the source as read-only.
+    #: Detected changes are rolled back and raise RuntimeError unless the callback raised.
+    #: Draw on the source after find_blobs() returns.
     def find_blobs(
         self,
         thresholds: Thresholds,

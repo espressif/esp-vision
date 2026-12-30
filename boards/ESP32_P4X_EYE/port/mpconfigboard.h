@@ -6,6 +6,12 @@
 #define MICROPY_HW_MCU_NAME "ESP32P4"
 #endif
 
+// Batch aligned thumbnail allocations only when the split heap has headroom.
+#define ESP_VISION_GC_MEDIUM_FRAMES (1)
+#ifndef MICROPY_GC_HOOK_LOOP
+#define ESP_VISION_GC_BULK_TAILS (1)
+#endif
+
 #define MICROPY_HW_USB_MANUFACTURER_STRING "ESP-VISION"
 #define MICROPY_HW_USB_PRODUCT_FS_STRING "ESP-VISION " MICROPY_HW_BOARD_NAME
 #define MICROPY_HW_USB_CDC_DTR_RTS_BOOTLOADER (1)

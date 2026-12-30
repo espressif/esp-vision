@@ -236,6 +236,21 @@ static void gray3_row_c(const uint8_t *top, const uint8_t *center, const uint8_t
     const bool morphology = erode || dilate;
     unsigned left = gray3_column(top, center, bottom, begin ? begin - 1 : begin, morphology);
     unsigned middle = gray3_column(top, center, bottom, begin, morphology);
+    if (filter.op == FILTER_MEAN && !filter.threshold) {
+        // Reuse each vertical sum for three outputs. Leave the last pixel
+        // to the common loop so the right border is replicated exactly once.
+        const unsigned multiplier = 65536 / 9;
+        for (; end - begin > 3; begin += 3) {
+            const unsigned a = gray3_column(top, center, bottom, begin + 1, false);
+            const unsigned b = gray3_column(top, center, bottom, begin + 2, false);
+            const unsigned c = gray3_column(top, center, bottom, begin + 3, false);
+            out[begin] = ((left + middle + a) * multiplier) >> 16;
+            out[begin + 1] = ((middle + a + b) * multiplier) >> 16;
+            out[begin + 2] = ((a + b + c) * multiplier) >> 16;
+            left = b;
+            middle = c;
+        }
+    }
     for (size_t x = begin; x < end; ++x) {
         const unsigned right = gray3_column(top, center, bottom, x + (x + 1 < width), morphology);
         const int sum = left + middle + right;
@@ -405,6 +420,31 @@ static void gray3_masked_row(const uint8_t *top, const uint8_t *center, const ui
         gray3_native_span(top, center, bottom, out, width, begin, end, filter);
         return;
     }
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+    // GRAY8 masks select pixels by their high bit. Scan the row once and
+    // copy excluded pixels directly, including single-pixel gaps.
+    if (!filter.rgb565 && filter.mask->format == ESP_VISION_LIBS_GRAY8) {
+        const uint8_t *mask = (const uint8_t *)filter.mask->data + y * filter.mask->stride_bytes;
+        while (begin < end) {
+            if (mask[begin] < 128) {
+                out[begin] = center[begin];
+                ++begin;
+                continue;
+            }
+            size_t stop = begin + 1;
+            while (stop < end && mask[stop] >= 128) {
+                ++stop;
+            }
+            if (stop - begin < 16) {
+                gray3_row_c(top, center, bottom, out, width, begin, stop, filter);
+            } else {
+                gray3_row(top, center, bottom, out, width, begin, stop, filter);
+            }
+            begin = stop;
+        }
+        return;
+    }
+#endif
     const size_t bytes = filter.rgb565 ? 2 : 1;
     while (begin < end) {
         if (!evl_image_mask_pixel(filter.mask, begin, y)) {
@@ -725,7 +765,20 @@ static void gray3_compound_filter(const esp_vision_libs_image_view_t *source, co
             } else {
                 uint8_t *row = hat ? scratch + 3 * row_bytes : out;
                 gray3_masked_row(top, current, bottom, row, width, x0, x1, y, second);
-                if (hat) {
+                bool generic_hat = hat;
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+                // Keep the common grayscale difference loop free of per-pixel
+                // format checks and generic mask lookups.
+                if (hat && !filter.rgb565 && (!filter.mask || filter.mask->format == ESP_VISION_LIBS_GRAY8)) {
+                    const uint8_t *mask = filter.mask ?
+                                          (const uint8_t *)filter.mask->data + y * filter.mask->stride_bytes : NULL;
+                    for (size_t x = x0; x < x1; ++x) {
+                        out[x] = !mask || mask[x] >= 128 ? channel_difference(input[x], row[x]) : input[x];
+                    }
+                    generic_hat = false;
+                }
+#endif
+                if (generic_hat) {
                     for (size_t x = x0; x < x1; ++x) {
                         const bool selected = !filter.mask || evl_image_mask_pixel(filter.mask, x, y);
                         if (filter.rgb565) {

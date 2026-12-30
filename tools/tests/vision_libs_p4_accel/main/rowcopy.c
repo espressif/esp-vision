@@ -42,11 +42,11 @@ static int compare(const void *a, const void *b)
     return *(const int *)a - *(const int *)b;
 }
 
-static void run(esp_vision_libs_context_t ctx, bool draw, int mode, int offset)
+static void run(esp_vision_libs_context_t ctx, bool draw, int mode, int offset, int dst_offset)
 {
     uint8_t *left = buf[2] + LINE + offset;
     uint8_t *right = buf[3] + LINE + offset;
-    uint8_t *out = buf[4] + LINE + offset;
+    uint8_t *out = buf[4] + LINE + dst_offset;
     uint8_t *input = draw ? right : left;
     const esp_vision_libs_image_view_t src = {input, SIZE, W, H, W * 2, ESP_VISION_LIBS_RGB565_LE};
     esp_vision_libs_image_buffer_t dst = {out, SIZE, W, H, W * 2, ESP_VISION_LIBS_RGB565_LE};
@@ -64,8 +64,8 @@ static void run(esp_vision_libs_context_t ctx, bool draw, int mode, int offset)
         hash = (hash ^ buf[5][i]) * 16777619U;
     }
     for (int i = 2; i < 5; i++) {
-        memset(buf[i] + offset, 0xa7, LINE);
-        memset(buf[i] + LINE + offset + SIZE, 0xa7, LINE);
+        memset(buf[i] + (i == 4 ? dst_offset : offset), 0xa7, LINE);
+        memset(buf[i] + LINE + (i == 4 ? dst_offset : offset) + SIZE, 0xa7, LINE);
     }
     int cold = 0, times[N], hits = -1;
 #if VISION_P4_ROWCOPY_TRACE
@@ -103,7 +103,8 @@ static void run(esp_vision_libs_context_t ctx, bool draw, int mode, int offset)
         }
         for (int j = 0; j < LINE; j++) {
             for (int k = 2; k < 5; k++) {
-                CHECK(buf[k][offset + j] == 0xa7 && buf[k][offset + LINE + SIZE + j] == 0xa7);
+                const int index = (k == 4 ? dst_offset : offset) + j;
+                CHECK(buf[k][index] == 0xa7 && buf[k][index + LINE + SIZE] == 0xa7);
             }
         }
         if (!(i % 16)) {
@@ -112,12 +113,54 @@ static void run(esp_vision_libs_context_t ctx, bool draw, int mode, int offset)
     }
 #if VISION_P4_ROWCOPY_TRACE
     hits = calls;
-    CHECK(hits == (offset ? 0 : H * (N + WARM)));
+    CHECK(hits == (dst_offset || (offset & 1) ? 0 : H * (N + WARM)));
 #endif
     qsort(times, N, sizeof(int), compare);
-    printf("COPY name=%s arm=%s mode=%d offset=%d hash=%08x n=%d warmup=%d cold=%d p50=%d p95=%d hits=%d guard=1 exact=1\n",
-           draw ? "blend.rgb" : "srm.rgb.2", ARM, mode, offset, (unsigned)hash, N, WARM, cold,
+    printf("COPY name=%s arm=%s mode=%d offset=%d dst_offset=%d hash=%08x n=%d warmup=%d cold=%d p50=%d p95=%d hits=%d guard=1 exact=1\n",
+           draw ? "blend.rgb" : "srm.rgb.2", ARM, mode, offset, dst_offset, (unsigned)hash, N, WARM, cold,
            times[(N - 1) / 2], times[(95 * N - 1) / 100], hits);
+}
+
+// Exercise all shifts, the minimum row size and each remainder of the three-vector loop.
+static void verify_spans(esp_vision_libs_context_t ctx)
+{
+    const esp_vision_libs_transform_config_t cfg = {.x_scale = 1, .y_scale = 1, .rgb_channel = -1, .alpha = 255};
+    const esp_vision_libs_point_t origin = {0};
+    const unsigned widths[] = {56, 63, 64, 65, 72, 80, 88, 96, 104, 112, 120, 320};
+    unsigned cases = 0;
+    for (unsigned i = 0; i < sizeof(widths) / sizeof(widths[0]); ++i) {
+        const size_t bytes = widths[i] * 2;
+        for (unsigned off = 0; off < 16; ++off) {
+            for (unsigned layout = 0; layout < 4; ++layout) {
+                const size_t pitch = 672 + (layout == 2 ? 2 : 0);
+                const size_t stride = 672 + (layout == 3 ? 2 : 0);
+                uint8_t *src = buf[2] + LINE + off;
+                uint8_t *out = buf[3] + LINE + (layout == 1 ? 2 : 0);
+                const esp_vision_libs_image_view_t view = {
+                    src, pitch + bytes, widths[i], 2, pitch, ESP_VISION_LIBS_RGB565_LE
+                };
+                const esp_vision_libs_operand_t input = {.kind = ESP_VISION_LIBS_OPERAND_IMAGE, .image = &view};
+                esp_vision_libs_image_buffer_t dst = {
+                    out, stride + bytes, widths[i], 2, stride, ESP_VISION_LIBS_RGB565_LE
+                };
+                memcpy(buf[2], buf[0], 1536);
+                memset(buf[3], 0xa7, 1536);
+                memset(buf[4], 0xa7, 1536);
+                memcpy(buf[4] + (out - buf[3]), src, bytes);
+                memcpy(buf[4] + (out - buf[3]) + stride, src + pitch, bytes);
+#if VISION_P4_ROWCOPY_TRACE
+                calls = 0;
+#endif
+                CHECK(!esp_vision_libs_draw_image(ctx, &dst, &input, origin, NULL, &cfg));
+                CHECK(!memcmp(buf[0], buf[2], 1536) && !memcmp(buf[3], buf[4], 1536));
+#if VISION_P4_ROWCOPY_TRACE
+                CHECK(calls == (!layout && !(off & 1) && bytes >= 128 && !(bytes & 15) ? 2 : 0));
+#endif
+                ++cases;
+            }
+        }
+    }
+    printf("COPY_SPANS cases=%u guard=1 exact=1\n", cases);
 }
 
 void app_main(void)
@@ -141,11 +184,13 @@ void app_main(void)
             buf[j][i] = seed >> 24;
         }
     }
+    verify_spans(ctx);
     for (int draw = 0; draw <= 1; draw++) {
         for (int mode = 0; mode < 3; mode++) {
-            run(ctx, draw, mode, 0);
+            run(ctx, draw, mode, 0, 0);
+            run(ctx, draw, mode, 2, 0);
         }
-        run(ctx, draw, 0, 4);
+        run(ctx, draw, 0, 4, 4);
     }
     CHECK(!esp_vision_libs_context_destroy(&ctx));
     for (int i = 0; i < 6; i++) {

@@ -6,6 +6,10 @@
 #include "native_console.h"
 #include "tensor_metadata.h"
 #include "sdkconfig.h"
+#ifdef CONFIG_NATIVE_S0_BENCHMARK
+#include "s0_benchmark.h"
+#include "s0_test_control.h"
+#endif
 #include "elf_identity.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
@@ -580,6 +584,19 @@ extern "C" void app_main(void)
         printf("ALL_IN_ONE_DONE status=FAIL reason=console_init\n");
         return;
     }
+#ifdef CONFIG_NATIVE_S0_BENCHMARK
+    // The host may flush its receive buffer while completing CDC open after
+    // asserting DTR. Let it finish before emitting the measurement identity.
+    vTaskDelay(pdMS_TO_TICKS(250));
+    if (!s0_test_output_init()) {
+        printf("S0_OUTPUT_INIT_FAILED\n");
+        return;
+    }
+    s0_test_identity();
+    s0_benchmark_run();
+    s0_test_control_wait();
+    return;
+#endif
     char elf_sha256[65];
     native_elf_sha256(elf_sha256);
     printf("NATIVE_ALL_IN_ONE_BEGIN synthetic_rgb565=160x120 rounds=%d frames=%d elf_sha256=%s\n",

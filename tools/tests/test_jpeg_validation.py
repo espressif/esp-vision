@@ -179,9 +179,10 @@ class JpegEncoderOutputTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'encoder.c'
             binary = Path(directory) / 'encoder'
+            (path.parent / 'esp_heap_caps.h').write_text('#pragma once\n')
             path.write_text(source)
             result = subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror',
-                                     '-I', str(ROOT / 'platform'), str(path),
+                                     '-I', str(path.parent), str(path),
                                      '-DCONFIG_ESP_VISION_LIBS_CODEC=1',
                                      '-I', str(ROOT / 'components/esp_vision_libs/include'), '-I', str(ROOT / 'platform'),
                                      str(ROOT / 'platform/jpeg_validate.c'),
@@ -190,6 +191,61 @@ class JpegEncoderOutputTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             result = subprocess.run([str(binary)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_reusable_jpeg_prefers_psram_and_preserves_scratch_on_failure(self):
+        memory = (ROOT / 'platform/ev_memory.c').read_text()
+        jpeg = (ROOT / 'platform/jpeg.c').read_text()
+        harness = r"""
+#include <assert.h>
+#include "ev_memory.h"
+#include "esp_vision_libs/image/codec.h"
+#define CONFIG_SPIRAM 1
+#define CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL 16384
+#define CONFIG_IDF_TARGET_ESP32P4 1
+#define CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP 1
+#define MALLOC_CAP_INTERNAL 1
+#define MALLOC_CAP_SPIRAM 2
+#define MALLOC_CAP_8BIT 4
+static unsigned attempts, available;
+static uint32_t tried[2];
+static unsigned char block[16384];
+static void heap_caps_free(void *p) { assert(p == block); }
+static void *heap_caps_realloc(void *ptr, size_t size, uint32_t caps) {
+    assert((!ptr || ptr == block) && size <= sizeof(block) && attempts < 2);
+    tried[attempts++] = caps;
+    return (caps & available) ? block : NULL;
+}
+"""
+        cases = r"""
+int main(void) {
+    esp_vision_libs_bytes_buffer_t scratch = {0};
+    void *data = NULL;
+    size_t capacity = 0;
+    available = MALLOC_CAP_SPIRAM;
+    assert(reserve_cpu_jpeg(&scratch, 1024, &data, &capacity) == ESP_VISION_LIBS_OK);
+    assert(attempts == 1 && tried[0] == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    block[0] = 42;
+    assert(reserve_cpu_jpeg(&scratch, 512, &data, &capacity) == ESP_VISION_LIBS_OK);
+    assert(attempts == 1 && data == block && capacity == 1024);
+    attempts = available = 0;
+    assert(reserve_cpu_jpeg(&scratch, 15552, &data, &capacity) == ESP_VISION_LIBS_NO_MEMORY);
+    assert(attempts == 2 && scratch.data == block && scratch.capacity_bytes == 1024);
+    attempts = 0;
+    available = MALLOC_CAP_INTERNAL;
+    assert(reserve_cpu_jpeg(&scratch, 15552, &data, &capacity) == ESP_VISION_LIBS_OK);
+    assert(attempts == 2 && tried[0] == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) &&
+           tried[1] == (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    assert(data == block && block[0] == 42 && capacity == 15552);
+    attempts = 0;
+    assert(esp_vision_memory_realloc(block, 1024, MALLOC_CAP_8BIT) == block);
+    assert(attempts == 1 && tried[0] == (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    assert(!esp_vision_memory_realloc(block, 0, MALLOC_CAP_8BIT) && attempts == 1);
+}
+"""
+        self.compile_run('\n'.join((harness, function(memory, 'static size_t esp_vision_memory_get_caps_order('),
+                                    function(memory, 'void *esp_vision_memory_realloc_preferred('),
+                                    function(memory, 'void *esp_vision_memory_realloc('),
+                                    function(jpeg, 'static esp_vision_libs_status_t reserve_cpu_jpeg('), cases)))
 
     def test_encoder_success_is_validated_before_any_image_route_can_send(self):
         source = (ROOT / 'platform/jpeg.c').read_text()

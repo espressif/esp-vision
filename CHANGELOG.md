@@ -6,6 +6,26 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Added
 
+- Add a reproducible full P4X-EYE Runtime resource benchmark preset with 64-bit CPU accounting, matched cache settings and paired-run instructions.
+
+- Provide a P4 mixed-load benchmark for half-size RGB565 copies, garbage collection and hardware H.264 encoding.
+
+- Add a standalone ESP32-P4X-EYE Libs validation application with eleven image contracts and two pinned TFLite fixtures.
+
+- Add an opt-in S0 measurement mode to the all-in-one Runtime example and a host checker for paired resource captures, input ownership and stop overlap. Flag missing samples and inconsistent overlap counts even when both runs have the same gaps.
+
+- Restore display lifecycle and segment benchmarks. Pair synchronous and asynchronous transfers with supported ESP-DL modes and verify output checksums before comparing timings.
+
+- Add async LCD submissions, wait and flush, worker core selection and media diagnostics to the Python display service. Preserve synchronous writes and the last successful capture, and retain DMA buffers until the driver confirms completion.
+
+- Check SPI LCD board configurations for the ESP-IDF bus-lock wakeup fix before building the Python display worker. Accept fixed backports by source and skip non-SPI panels.
+
+- Expose ESP-DL execution mode discovery and per-model selection to Python. Keep single-core execution as the default and protect active pose jobs.
+
+- Add `espdl.Model.recognize_ctc()` for prepared RGB565 lines and use it in the PP-OCRv6 example. Preserve the raw `predict()` path for older firmware.
+
+- Add `YOLO11nPose.detect_while(image, service)` on dual-core P4 builds with external task stacks. Run detection on a reusable snapshot while Python services callbacks.
+
 - Prefer hardware JPEG decoding on ESP32-P4 and ESP32-S31 for compatible baseline images in Libs and MicroPython. ESP32-S3 continues to use software. Convert JPEG YCbCr to RGB565 at full range in the same DMA transfer to preserve shadows and highlights. Stage output in the existing workspace and retry in software when hardware cannot complete the decode.
 
 - Add `ESP32_S3_DEVKITC_UVC` for ESP32-S3-DevKitC-1 N16R8 with USB Host UVC camera, ST7789 SPI LCD and UART EV-MUX. Include it in the v5.5.6 firmware matrix and launchpad packaging job. Show the ST7789 and UVC breadboard wiring with labeled pins and standard USB wire colors in the docs and website hardware matrix.
@@ -88,6 +108,26 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Changed
 
+- Speed up P4 H.264 RGB565 input packing with read-only byte contribution tables while retaining BT.601 video-range rounding and 2×2 chroma averaging.
+
+- Use aligned GC-managed storage for P4X-EYE half-scale RGB565 copies in the 32–64 KiB range. Allow a bounded split under allocation pressure, reject out-of-heap words before scanning individual heap areas and sweep groups of tail blocks together.
+
+- Check the existing unavailable line-segment API on S31 Mosaico and Chatbot while retaining positive AprilTag and enabled-board segment assertions.
+
+- Enable all five CP3 image options on S3 DevKitC UVC. Check both S3 board identities in firmware reports. Keep standalone S3 Libs defaults unchanged.
+
+- Cross-check published benchmark rows against diagnostic logs, distinguish tight S3 bitmap rows from padded input, and preserve reset faults and watchdog replay markers across retries.
+
+- Check nearest-neighbor bounds once per row and use aligned RGB565 palette stores. Add native and firmware comparisons for image operators, feature detection, memory use and query latency.
+
+- Batch grayscale counting, equalization and 3×3 means. Skip subthreshold Canny gradients and draw untransformed text, solid spans and grayscale masks in groups.
+
+- Use S3 CP3 for eligible YUYV and YVYU luma conversion. Improve S31 scalar conversion, contiguous copies and masked grayscale filters. Enable PIE rectangle fills and grayscale alpha blending by default on dual-core S31 for tasks pinned to CPU1.
+
+- Build reusable JPEG encoder support by default on eligible P4 and S31 codec builds. Hardware encoding still requires a handle. Add S31 and update S3 vector example profiles.
+
+- Use PIE for P4 RGB565 copies with pixel-aligned sources, reduce scalar fill overhead and enable PIE rectangle fills on P4X-EYE.
+
 - Share Python model arena capacity across loaded ESP-DL and TFLite models and NanoTrack graphs. Check both total and contiguous internal DMA headroom for P4X-EYE image workspace fallback. Document the per-call ceiling on the temporary NanoTrack template arena.
 
 - Keep Python model weight buffers, Libs model workspaces and the TFLite arena in PSRAM. Raise `MemoryError` when the required PSRAM is unavailable.
@@ -119,6 +159,28 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 - Composite eligible GRAY8 images with color and alpha palettes directly into RGB565 rows in native Libs, eliminating the staging workspace for nearest-neighbor draws.
 
 ### Fixed
+
+- Keep the async LCD ticket and driver result available to `wait()` or `flush()` when a host captures the screen. Document the full-frame copy and read-only source contract for blob callbacks, and correct the ESP-DL execution mode stub description.
+
+- Recognize the ESP-IDF 6.1 SPI bus-lock implementation that wakes the device selected by the scheduler directly. Restore S31 Chatbot, Mosaico and Mosaico Iris firmware builds while still checking the wakeup order.
+
+- Prepare queued S0 inputs before backend entry so image generation does not consume the stop observation window. Keep actual queue admissions and overlap validation in the measured scenario.
+
+- Restore OpenMV QR metadata, overlapping image draws, blob callback input protection and ESP-DL model load errors. Detach the image safely if a callback resizes its backing buffer. Cover Python image, VFS and inference contracts on device.
+
+- Keep explicit TFLite deinit errors observable while allowing GC to defer busy model cleanup to the owner registry. Exercise low-arena failures and recovery.
+
+- Reject per-axis or malformed TFLite input and output quantization in Python instead of silently substituting unit scale and zero offset.
+
+- Reduce scalar bitmap latency and repeated collections during `to_rgb565(copy=True)` on S3 DevKitC UVC. Use a 32 KiB instruction cache, a 112 KiB initial heap with PSRAM, bounded small-frame growth and grouped collection of allocation tails.
+
+- Skip the temporary threshold list when packing a single ordered grayscale range in Python.
+
+- Allow a short wait for the EV-MUX transmit lock before dropping a preview. Check transfer completion and frame release across UVC stream restarts and final reset.
+
+- Honor JPEG save regions in Python and preserve the original bytes when saving a complete JPEG. Prefer PSRAM for reusable software output on P4 builds with RTC memory in the heap.
+
+- Keep the hardware JPEG callback wrapper linked when a P4 or S31 application only uses PPA.
 
 - Decode small valid baseline JPEGs with optimized Huffman tables and allow full-size JPEG conversion into reusable grayscale or RGB565 images via `out=`.
 

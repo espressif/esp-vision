@@ -105,14 +105,17 @@ int main(void) {
 
     def test_lcd_submission_drains_borrowed_dma_even_after_draw_error(self):
         source = (ROOT / 'platform/display.c').read_text()
-        source = source[source.index('static esp_err_t esp_vision_display_submit_frame(void)'):
-                        source.index('\nvoid esp_vision_display_init0(void)')]
+        source = source[source.index('static bool esp_vision_display_needs_spi_drain('):
+                        source.index('\nstatic esp_vision_libs_status_t esp_vision_display_present(')]
         self.compile_run(r'''
 #include <assert.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
 typedef int esp_err_t;
+#define ESP_ERR_INVALID_STATE 13
+#define ESP_ERR_NOT_SUPPORTED 14
+#define ESP_VISION_DISPLAY_DRAW_SYNC_COPY_ON_RETURN 1
 #define ESP_OK 0
 #define ESP_VISION_USE_BOARD_MANAGER 1
 static bool s_board_display_uses_spi=true;
@@ -129,22 +132,30 @@ static int esp_lcd_panel_io_tx_param(void *io,int command,const void *p,size_t n
     pending=0; drains++; return drain_error;
 }
 ''' + source + r'''
+static int submit(void) {
+    bool quiescent;
+    s_display.frame_valid=false;
+    int result=esp_vision_display_submit_frame(pixels,&quiescent);
+    assert(quiescent == (!s_board_display_uses_spi || !drain_error));
+    s_display.frame_valid=result==0;
+    return result;
+}
 int main(void) {
     s_display.panel_handle=pixels; s_display.io_handle=pixels;
     s_display.width=3;s_display.height=2;s_display.framebuffer=pixels;
-    assert(esp_vision_display_submit_frame()==0 && !pending && drains==1);
+    assert(submit()==0 && !pending && drains==1);
     assert(s_display.frame_valid);
     draw_error=7;
-    assert(esp_vision_display_submit_frame()==7 && !pending && drains==2);
+    assert(submit()==7 && !pending && drains==2);
     assert(!s_display.frame_valid);
     draw_error=0;drain_error=8;
-    assert(esp_vision_display_submit_frame()==8 && !pending && drains==3);
+    assert(submit()==8 && !pending && drains==3);
     assert(!s_display.frame_valid);
-    s_display.io_handle=NULL;
-    assert(esp_vision_display_submit_frame()==0 && drains==3);
+    s_display.io_handle=NULL; s_board_display_uses_spi=false;
+    assert(submit()==0 && drains==3);
     assert(s_display.frame_valid);
     pending=0;s_display.io_handle=pixels;s_board_display_uses_spi=false;
-    assert(esp_vision_display_submit_frame()==0 && drains==3);
+    assert(submit()==0 && drains==3);
     return 0;
 }
 ''')

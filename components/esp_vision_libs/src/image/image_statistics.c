@@ -22,7 +22,16 @@ void evl_image_gray8_counts(const esp_vision_libs_image_view_t *image, const esp
                 ++counts[delta < 0 ? -delta : delta];
             }
         } else {
-            for (size_t x = x0; x < x1; ++x) {
+            size_t x = x0;
+            for (; x1 - x >= 4; x += 4) {
+                // Fetch the four indices together but keep dependent bin increments ordered.
+                const unsigned a = row[x], b = row[x + 1], c = row[x + 2], d = row[x + 3];
+                ++counts[a];
+                ++counts[b];
+                ++counts[c];
+                ++counts[d];
+            }
+            for (; x < x1; ++x) {
                 ++counts[row[x]];
             }
         }

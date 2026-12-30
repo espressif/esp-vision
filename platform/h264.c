@@ -145,26 +145,39 @@ esp_err_t esp_vision_h264_open(int width, int height, int fps, int gop,
     return ESP_OK;
 }
 
-typedef struct {
-    int r;
-    int g;
-    int b;
-} h264_rgb_t;
+// Split RGB565 at the byte boundary. Green's upper three bits also supply
+// its two replicated low bits. Each table entry contributes to three lanes
+// in one unsigned sum, with the video-range offsets and rounding added once
+// per pixel. Negative coefficients wrap modulo 2^64 and cancel on addition.
+//
+// Bits 0..17 hold the sum of four Y values in Q8. Bits 22..39 and 40..57
+// hold the U and V sums in Q8. Each biased numerator is in [0, 65535],
+// so adding four pixels cannot carry into another lane. Shifting U/V by
+// ten divides by both the fixed-point scale and the 2x2 sample count.
+#define H264_YUV(y, u, v) ((uint64_t)(y) + ((uint64_t)(u) << 22) + ((uint64_t)(v) << 40))
+#define H264_RED    H264_YUV(66, -38, 112)
+#define H264_GREEN  H264_YUV(129, -74, -94)
+#define H264_BLUE   H264_YUV(25, 112, -18)
+#define H264_BIAS   H264_YUV(16 * 256 + 128, 128 * 256 + 128, 128 * 256 + 128)
+#define H264_EXPAND5(n) (((n) << 3) | ((n) >> 2))
+#define H264_LO(n) (H264_BLUE * H264_EXPAND5((n) & 31) + H264_GREEN * (((n) >> 5) << 2))
+#define H264_HI(n) (H264_BIAS + H264_RED * H264_EXPAND5((n) >> 3) + \
+                    H264_GREEN * ((((n) & 7) << 5) | (((n) & 7) >> 1)))
+#define H264_ROW(f, i) \
+    f(i), f(i + 1), f(i + 2), f(i + 3), f(i + 4), f(i + 5), f(i + 6), f(i + 7), \
+    f(i + 8), f(i + 9), f(i + 10), f(i + 11), f(i + 12), f(i + 13), f(i + 14), f(i + 15)
+#define H264_TABLE(f) { \
+    H264_ROW(f, 0), H264_ROW(f, 16), H264_ROW(f, 32), H264_ROW(f, 48), \
+    H264_ROW(f, 64), H264_ROW(f, 80), H264_ROW(f, 96), H264_ROW(f, 112), \
+    H264_ROW(f, 128), H264_ROW(f, 144), H264_ROW(f, 160), H264_ROW(f, 176), \
+    H264_ROW(f, 192), H264_ROW(f, 208), H264_ROW(f, 224), H264_ROW(f, 240) }
 
-static inline h264_rgb_t h264_read_rgb565(const uint8_t *source)
-{
-    unsigned pixel = source[0] | ((unsigned)source[1] << 8);
-    unsigned r = pixel >> 11;
-    unsigned g = (pixel >> 5) & 63;
-    unsigned b = pixel & 31;
-    return (h264_rgb_t) {
-        (r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)
-    };
-}
+static const uint64_t h264_low[256] = H264_TABLE(H264_LO);
+static const uint64_t h264_high[256] = H264_TABLE(H264_HI);
 
-static inline uint8_t h264_video_luma(h264_rgb_t pixel)
+static inline uint64_t h264_pixel(const uint8_t *source)
 {
-    return 16 + ((66 * pixel.r + 129 * pixel.g + 25 * pixel.b + 128) >> 8);
+    return h264_low[source[0]] + h264_high[source[1]];
 }
 
 static void h264_pack_yuv420(uint8_t *out, const uint8_t *source, size_t width, size_t height)
@@ -177,20 +190,17 @@ static void h264_pack_yuv420(uint8_t *out, const uint8_t *source, size_t width, 
         uint8_t *u_row = out;
         uint8_t *v_row = out + output_stride;
         for (size_t x = 0; x < width; x += 2) {
-            h264_rgb_t a = h264_read_rgb565(top);
-            h264_rgb_t b = h264_read_rgb565(top + 2);
-            h264_rgb_t c = h264_read_rgb565(bottom);
-            h264_rgb_t d = h264_read_rgb565(bottom + 2);
-            int r = a.r + b.r + c.r + d.r;
-            int g = a.g + b.g + c.g + d.g;
-            int blue = a.b + b.b + c.b + d.b;
-            // BT.601 video range with chroma averaged over each 2x2 block.
-            *u_row++ = (uint8_t)(((128 << 10) - 38 * r - 74 * g + 112 * blue + 512) >> 10);
-            *u_row++ = h264_video_luma(a);
-            *u_row++ = h264_video_luma(b);
-            *v_row++ = (uint8_t)(((128 << 10) + 112 * r - 94 * g - 18 * blue + 512) >> 10);
-            *v_row++ = h264_video_luma(c);
-            *v_row++ = h264_video_luma(d);
+            uint64_t a = h264_pixel(top);
+            uint64_t b = h264_pixel(top + 2);
+            uint64_t c = h264_pixel(bottom);
+            uint64_t d = h264_pixel(bottom + 2);
+            uint64_t block = a + b + c + d;
+            *u_row++ = (uint8_t)(block >> 32);
+            *u_row++ = (uint8_t)(a >> 8);
+            *u_row++ = (uint8_t)(b >> 8);
+            *v_row++ = (uint8_t)(block >> 50);
+            *v_row++ = (uint8_t)(c >> 8);
+            *v_row++ = (uint8_t)(d >> 8);
             top += 4;
             bottom += 4;
         }

@@ -96,6 +96,7 @@ esp_vision_libs_status_t py_libs_owner_close(py_libs_owner_t **address)
         entry = &(*entry)->next;
     }
     *entry = owner->next;
+    free(owner->pose_storage);
     free(owner);
     *address = NULL;
     return ESP_VISION_LIBS_OK;
@@ -172,6 +173,9 @@ void py_libs_owner_load(py_libs_owner_t *owner, esp_vision_libs_backend_t backen
     esp_vision_libs_status_t status = esp_vision_libs_model_load(owner->context, &config, &owner->model);
     if (status == ESP_VISION_LIBS_NO_MEMORY) {
         mp_raise_msg(&mp_type_MemoryError, MP_ERROR_TEXT("Libs could not allocate model resources"));
+    }
+    if (backend == ESP_VISION_LIBS_ESPDL && status == ESP_VISION_LIBS_MODEL_ERROR) {
+        mp_raise_ValueError(MP_ERROR_TEXT("Invalid ESP-DL model"));
     }
     py_libs_check(status);
     py_libs_model_check_psram();

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
 # SPDX-License-Identifier: Apache-2.0
-"""Verify ESP32-S3-EYE CLI receipts, CP3 counts, scalar reference pixels and timings."""
+"""Verify S3-EYE and S3 DevKitC UVC CLI receipts, CP3 counts, scalar reference pixels and timings."""
 
 import argparse
 import csv
@@ -53,14 +53,14 @@ def receipt(root, tag):
     runtime = identity['result']['runtime']
     check(identity['ok'] and runtime['state'] == 'ready' and not runtime['scriptRunning'], tag + ' runtime')
     info = identity['result']['identity']
-    check(info['board'] == 'ESP32_S3_EYE' and info['deviceId'], tag + ' board')
+    check(info['board'] in ('ESP32_S3_EYE', 'ESP32_S3_DEVKITC_UVC') and info['deviceId'], tag + ' board')
     received = json.loads((folder / (tag + '.json')).read_text())
     check(received['ok'] and received['result']['ok'] and not received['result']['outputTruncated'], tag + ' receipt')
     with (folder / (tag + '.ndjson')).open() as stream:
         output = ''.join(e['data'] for e in map(json.loads, stream) if e['event'] == 'python.output')
     lines = output.splitlines()
     check(lines == (folder / (tag + '.out')).read_text().splitlines(), tag + ' transcript')
-    return info['deviceId'], lines
+    return (info['board'], info['deviceId']), lines
 
 
 def payload(line, prefix):
@@ -198,7 +198,7 @@ def main():
             serial, result = stress(args.root, args.tag)
         else:
             serial, result = measurements(args.root, args.tag, args.n, args.only, args.invert)
-        print(args.tag, serial, len(result), 'verified')
+        print(args.tag, serial[1], len(result), 'verified')
         return
     if args.invert or args.only or args.n < 30:
         parser.error('the four-round report needs the full default feature set and at least 30 samples')

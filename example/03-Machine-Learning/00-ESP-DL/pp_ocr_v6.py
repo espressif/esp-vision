@@ -359,10 +359,12 @@ class PPOCRRecognizer:
                 hint=image.BILINEAR,
             )
 
-    # REC preprocessing crops/resizes one detected box, then Model.predict()
-    # applies the configured normalization before inference. CTC decoding follows.
+    # Both inference paths receive the same oriented and padded RGB565 line. CTC decoding follows.
     def recognize_box(self, img, box):
         self._prepare_input(img, box)
+        if hasattr(self.model, "recognize_ctc"):
+            return self.model.recognize_ctc(self.input_image, self.charset)
+        # Keep the example usable on firmware exposing only the raw tensor API.
         outputs = self.model.predict(self.input_image)
         try:
             return decode_recognition(outputs, self.charset)

@@ -81,7 +81,9 @@ def expected_cases():
             aligned(op + suffix, erode | dilate, {'top_hat': dilate, 'black_hat': erode}.get(op, 0))
     aligned('edges.simple', erode)
     aligned('median', 1 << 17)
-    for name in ('yuyv.gray yvyu.gray yuyv.rgb yvyu.rgb invert.gray invert.rgb binary.gray binary.gray.invert '
+    for name in ('yuyv.gray', 'yvyu.gray'):
+        aligned(name, 1 << 19)
+    for name in ('yuyv.rgb yvyu.rgb invert.gray invert.rgb binary.gray binary.gray.invert '
                  'pack.multi median25 erode.rgb dilate.rgb open.rgb close.rgb top_hat.rgb black_hat.rgb '
                  'edges.canny gaussian gray.area').split():
         add(name)
@@ -111,7 +113,7 @@ def counters(row, aligned_only=False):
     if mask < 4096:
         size = 2 if '.rgb' in row['name'] or row['name'] == 'soak.add' else 1
         calls, blocks = 1, w * h * size // 16
-    elif mask in (4096, 8192):
+    elif mask in (4096, 8192, 1 << 19):
         calls, blocks = h, h * (w // 16)
     elif mask == 16384:
         calls, blocks = pack_counts(w, h, w + pad, offset, aligned_only)
@@ -125,7 +127,8 @@ def counters(row, aligned_only=False):
 
 def validate_cases(lines, diagnostic, tables, run, aligned_only=False):
     end, = rows(lines, 'S3_OP_END', 1)
-    check(end, count=145, failed=0, heap_ok=1)
+    expected = expected_cases()
+    check(end, count=len(expected), failed=0, heap_ok=1)
     jpeg, = rows(lines, 'S3_JPEG', 1)
     check(jpeg, n=30, unsupported=1)
     tables.setdefault('jpeg', []).append(dict(run=run, **jpeg))
@@ -134,7 +137,7 @@ def validate_cases(lines, diagnostic, tables, run, aligned_only=False):
         check(row, n=30, ok=1, offset=2 * (idx // arms), arm=idx % arms)
         require(int(row['convert_rows']) in ((0, 1440) if diagnostic and idx == 1 else (0,)), row)
         tables.setdefault('decode', []).append(dict(run=run, **row))
-    cases = rows(lines, 'S3_OP', arms * 145)
+    cases = rows(lines, 'S3_OP', arms * len(expected))
     for index, row in enumerate(cases):
         mask, hits, blocks = counters(row, aligned_only)
         check(row, arm=index % arms, n=30, status=0, exact=1, guard=1, dispatch=1, complete=1,
@@ -143,7 +146,6 @@ def validate_cases(lines, diagnostic, tables, run, aligned_only=False):
         require(0 < int(row['p50']) <= int(row['p95']) and int(row['stack_free']) > 0, row)
         tables.setdefault('measurements', []).append(dict(run=run, **row))
     keys = {tuple(row[k] for k in KEY) for row in cases}
-    expected = expected_cases()
     require(keys == expected, (run, keys ^ expected))
     end['min_stack_free'] = min(int(r['stack_free']) for r in cases)
     for field in ('wi', 'wp', 'peak_i', 'peak_p'):
@@ -375,7 +377,10 @@ def main():
         for row in tables.get(tag, []):
             if any(int(row['b' + q]) > 1.05 * int(row['a' + q]) for q in ('50', '95')):
                 print('CPU_TIMING', tag, row['name'], *(row[k] for k in ('a50', 'b50', 'a95', 'b95')))
-    print('Validated 145 cases, 55 CP3 hits, 90 CPU paths, 57 SW, 14 HELP, both cores, 14 kernel and 6 DMA measurements.')
+    expected = expected_cases()
+    hits = sum(row[-1] != '0' for row in expected)
+    print(f'Validated {len(expected)} cases, {hits} CP3 hits, {len(expected) - hits} CPU paths, '
+          '57 SW, 14 HELP, both cores, 14 kernel and 6 DMA measurements.')
 
 
 if __name__ == '__main__':

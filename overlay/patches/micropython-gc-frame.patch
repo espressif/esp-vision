@@ -8,7 +8,55 @@
  #include "py/runtime.h"
 
  #if MICROPY_DEBUG_VALGRIND
-@@ -844,7 +845,8 @@
+@@ -504,4 +505,14 @@
+ #endif
+ {
++    #if MICROPY_GC_SPLIT_HEAP && defined(ESP_VISION_GC_MEDIUM_FRAMES) && ESP_VISION_GC_MEDIUM_FRAMES
++    // Aligned pixel words can otherwise cause a walk of every split area.
++    // The area list is stable while marking. Only reject values outside
++    // the envelope; pointers in gaps still need the exact area check.
++    uintptr_t pool_lo = UINTPTR_MAX, pool_hi = 0;
++    for (mp_state_mem_area_t *part = &MP_STATE_MEM(area); part; part = NEXT_AREA(part)) {
++        pool_lo = MIN(pool_lo, (uintptr_t)part->gc_pool_start);
++        pool_hi = MAX(pool_hi, (uintptr_t)part->gc_pool_end);
++    }
++    #endif
+     // Start with the block passed in the argument.
+     size_t sp = 0;
+@@ -528,4 +539,9 @@
+             // it's children to the stack.
+             #if MICROPY_GC_SPLIT_HEAP
++            #if defined(ESP_VISION_GC_MEDIUM_FRAMES) && ESP_VISION_GC_MEDIUM_FRAMES
++            if ((uintptr_t)ptr - pool_lo >= pool_hi - pool_lo) {
++                continue;
++            }
++            #endif
+             mp_state_mem_area_t *ptr_area = gc_get_ptr_area(ptr);
+             if (!ptr_area) {
+@@ -693,6 +709,22 @@
+
+         for (size_t block = 0; block <= area->gc_last_used_block; block++) {
+             MICROPY_GC_HOOK_LOOP(block);
++            #if defined(ESP_VISION_GC_BULK_TAILS) && ESP_VISION_GC_BULK_TAILS && !CLEAR_ON_SWEEP
++            // All four tails belong to the preceding head. A byte containing
++            // any free block, head or mark still takes the normal path.
++            if (block % BLOCKS_PER_ATB == 0) {
++                byte *entry = &area->gc_alloc_table_start[block / BLOCKS_PER_ATB];
++                if (*entry == AT_TAIL * 0x55) {
++                    block += BLOCKS_PER_ATB - 1;
++                    if (free_tail) {
++                        *entry = 0;
++                    } else {
++                        last_used_block = block;
++                    }
++                    continue;
++                }
++            }
++            #endif
+             switch (ATB_GET_KIND(area, block)) {
+                 case AT_HEAD:
+                     free_tail = 1;
+@@ -844,7 +876,8 @@
  }
  #endif
 
@@ -18,7 +66,7 @@
      bool has_finaliser = alloc_flags & GC_ALLOC_FLAG_HAS_FINALISER;
      size_t n_blocks = ((n_bytes + BYTES_PER_BLOCK - 1) & (~(BYTES_PER_BLOCK - 1))) / BYTES_PER_BLOCK;
      DEBUG_printf("gc_alloc(" UINT_FMT " bytes -> " UINT_FMT " blocks)\n", n_bytes, n_blocks);
-@@ -869,6 +871,15 @@
+@@ -869,6 +902,15 @@
      int collected = !MP_STATE_MEM(gc_auto_collect_enabled);
      #if MICROPY_GC_SPLIT_HEAP_AUTO
      bool added = false;
@@ -34,7 +82,7 @@
      #endif
 
      #if MICROPY_GC_ALLOC_THRESHOLD
-@@ -887,6 +898,12 @@
+@@ -887,6 +929,12 @@
          #else
          area = &MP_STATE_MEM(area);
          #endif
@@ -47,7 +95,7 @@
 
          // look for a run of n_blocks available blocks
          for (; area != NULL; area = NEXT_AREA(area), i = 0) {
-@@ -895,10 +912,16 @@
+@@ -895,10 +943,16 @@
                  MICROPY_GC_HOOK_LOOP(i);
                  byte a = area->gc_alloc_table_start[i];
                  // *FORMAT-OFF*
@@ -68,7 +116,7 @@
                  // *FORMAT-ON*
              }
 
-@@ -906,17 +929,39 @@
+@@ -906,17 +960,49 @@
              // filled, so we won't try to find free space here again until
              // space is freed.
              #if MICROPY_GC_SPLIT_HEAP
@@ -79,14 +127,24 @@
              #endif
          }
 
-+        // A frame can grow by one exact-size split before collection if
-+        // the live workload has allocated at most roughly one frame since
-+        // its last sweep and the native heap can spare another frame.
++        // A fragmented heap may fit only one thumbnail. On opt-in boards
++        // let two consecutive frames share a bounded split before collecting.
 +        #if MICROPY_GC_SPLIT_HEAP_AUTO && MICROPY_GC_ALLOC_THRESHOLD
-+        if (frame && !collected && !tried_frame_growth && n_bytes >= 32 * 1024
-+            && MP_STATE_MEM(gc_alloc_amount) < n_blocks) {
++        size_t batch = 0;
++        #if defined(ESP_VISION_GC_SMALL_FRAMES) && ESP_VISION_GC_SMALL_FRAMES
++        if (n_bytes >= 8 * 1024 && n_bytes < 32 * 1024 && padding <= 64) {
++            batch = 64 * 1024;
++        }
++        #endif
++        #if defined(ESP_VISION_GC_MEDIUM_FRAMES) && ESP_VISION_GC_MEDIUM_FRAMES
++        if (n_bytes >= 32 * 1024 && n_bytes < 64 * 1024 && padding <= 64) {
++            batch = 128 * 1024;
++        }
++        #endif
++        if (frame && !collected && !tried_frame_growth && (batch || n_bytes >= 32 * 1024)
++            && MP_STATE_MEM(gc_alloc_amount) < (batch ? 2 * n_blocks : n_blocks)) {
 +            tried_frame_growth = true;
-+            const size_t payload = n_bytes + padding;
++            const size_t payload = batch ? batch : n_bytes + padding;
 +            const size_t metadata = MAX(2048, payload / 512 * 13);
 +            if (payload <= SIZE_MAX - metadata) {
 +                const size_t needed = payload + metadata;
@@ -110,7 +168,7 @@
                  added = true;
                  continue;
              }
-@@ -940,7 +985,7 @@
+@@ -940,7 +1026,7 @@
      // for a single free block, which guarantees that there are no free blocks
      // before this one.  Also, whenever we free or shink a block we must check
      // if this index needs adjusting (see gc_realloc and gc_free).
@@ -119,7 +177,7 @@
          #if MICROPY_GC_SPLIT_HEAP
          MP_STATE_MEM(gc_last_free_area) = area;
          #endif
-@@ -1001,6 +1046,17 @@
+@@ -1001,6 +1087,17 @@
      return ret_ptr;
  }
 

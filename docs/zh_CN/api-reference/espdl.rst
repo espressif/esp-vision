@@ -9,6 +9,11 @@ Python 绑定在 PSRAM 中加载模型资产并预留 Libs 模型工作区。PSR
 
 Python VM 中已加载的 ESP-DL、NanoTrack 和 TFLite 模型共享 16 MiB 张量 arena 预算。NanoTrack 创建临时 template arena 时也检查当时可用的余额。加载模型时检查 PSRAM 至少保留 64 KiB，后端负责自己的分配要求。释放模型会归还其占用的 arena 预算。P4X-EYE 的 DMA 余量检查保护回退到内部 RAM 的显式图像工作区预留。
 
+执行模式
+-------------------
+
+每个模型默认使用 ``"single_core"``。``Model``、``ESPDet``、``PedestrianDetect``、``YOLO11``、``YOLO11nPose`` 和 ``ImageNetCls`` 支持用 ``get_execution_mode()`` 查询及用 ``set_execution_mode(mode)`` 设置模式。请先通过 ``espdl.supports_execution_mode("auto")`` 查询支持情况。只有双核 ESP32-P4 和 ESP32-S3 构建允许 ESP-DL 自动选择并行算子。在 ESP32-S31 上设置 ``"auto"`` 会抛出 ``NotImplementedError``。在 ``detect_while()`` 返回之前，姿态回调不能读取或修改当前模型的执行模式。
+
 按键确认单目标追踪
 ------------------
 
@@ -46,6 +51,10 @@ Python VM 中已加载的 ESP-DL、NanoTrack 和 TFLite 模型共享 16 MiB 张�
        model.deinit()
 
 当内置任务封装不匹配模型输出布局时，可使用 :py:class:`Model`\ 。ESP-DL 仍负责图像预处理和推理；``predict()`` 返回原始输出 tensor，Python 代码再执行模型相关解码。``inputs()`` 和 ``outputs()`` 返回 ``TensorInfo`` 元组 ``(name, shape, dtype, exponent)``。``predict()`` 返回按输出 tensor 名称索引的 ``RawTensor`` 元组 ``(name, shape, dtype, exponent, bytes)``。应根据 ``dtype`` 解包原始字节，应用 ESP-DL 的二次幂 ``exponent`` 量化比例，再执行 sigmoid、框解码、NMS、softmax 或 top-k 选择等逻辑。若启用 ``letterbox=True``，将坐标映射回源图像前需要先去除模型输入中的 padding。
+
+使用 PP-OCRv6 识别文字时，``model.recognize_ctc(line, charset)`` 在 Libs 中完成推理和贪心 CTC 解码。请先将 RGB565 文本行转正、缩放并填充到模型输入尺寸，归一化和通道顺序与 ``predict()`` 保持一致。模型应只有一个有符号 INT8 输出，使用 2 的幂量化，末维为类别数。``charset`` 中每类占四字节。第零条表示空白，后续每条为一个 UTF-8 字符，末尾用零补齐。
+
+返回值为 ``(文本, 平均置信度)``，没有字符时返回 ``("", 0.0)``。该方法省去向 Python 复制输出张量的开销。需要原始张量或自定义解码时继续使用 ``predict()``。兼容旧固件时可先检查 ``hasattr(model, "recognize_ctc")``。
 
 目标检测
 --------
@@ -121,6 +130,10 @@ PedestrianDetect
        pose.deinit()
 
 每个姿态结果包含 17 个 COCO 关键点。置信度低于 0.5 的关键点会返回为 ``(0, 0)``，绘图或计算关节几何关系前应将其跳过。
+
+启用外部 RAM 任务栈的双核 ESP32-P4 固件支持 ``pose.detect_while(img, service)``，返回值与 ``detect(img)`` 相同。固件先复制输入，再把原生推理交给另一核。等待期间虚拟机会调用无参函数 ``service()``。回调应尽快返回，可以复用原图缓冲区。固件忽略回调返回值，调用次数不固定。320×240 RGB565 快照需要 153,600 字节，另需结果存储空间。模型复用这块 PSRAM，直到调用 ``deinit()``。共享工作任务保留 16 KiB 栈供后续调用。
+
+请在虚拟机主任务中调用，同一时间只能运行一次带回调的检测。对正在检测的对象调用 ``detect()``、``set_thresholds()`` 或 ``deinit()`` 会抛出 ``RuntimeError``。回调异常或中断会在原生任务结束后重新抛出。快照分配失败会在首次回调前抛出 ``MemoryError``。跨平台代码可用 ``hasattr(pose, "detect_while")`` 检查支持情况，其他平台继续调用 ``pose.detect(img)``。
 
 运行时调整阈值
 --------------

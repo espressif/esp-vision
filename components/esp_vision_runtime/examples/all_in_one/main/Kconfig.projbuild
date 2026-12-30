@@ -1,4 +1,57 @@
 menu "Native runtime all-in-one"
+config NATIVE_S0_BENCHMARK
+    bool "Run finite S0 resource and stop-latency measurements"
+    default n
+    select FREERTOS_GENERATE_RUN_TIME_STATS
+    select FREERTOS_VTASKLIST_INCLUDE_COREID
+    help
+        Observe the existing runtime using real model operations. Measurements
+        include instrumentation overhead and do not establish acceptance budgets.
+if NATIVE_S0_BENCHMARK
+config NATIVE_S0_SUPPLEMENTAL_ONLY
+    bool "Run supplemental scenarios instead of the original lifecycle matrix"
+    default n
+config NATIVE_S0_FIXED_RATE_FRAMES
+    int "Fixed-rate arrival samples per model"
+    range 1 1000
+    default 40
+config NATIVE_S0_FIXED_RATE_HZ
+    int "Fixed arrival frequency in Hz"
+    range 1 100
+    default 5
+config NATIVE_S0_SWITCH_ROUNDS
+    int "Resident model switch repetitions per pair"
+    range 1 1000
+    default 100
+config NATIVE_S0_CALLBACK_SAMPLES
+    int "Bounded source and release callback samples"
+    range 1 1000
+    default 100
+config NATIVE_S0_HEAP_TRACE
+    bool "Diagnose retained allocations (separate from performance baselines)"
+    default n
+    depends on HEAP_TRACING_STANDALONE && ESP_SYSTEM_USE_FRAME_POINTER
+    help
+        Configure HEAP_TRACING_STACK_DEPTH to at least 6. The static trace
+        buffer changes the memory budget and tracing affects execution time.
+        Use a separate short diagnostic run, not performance acceptance.
+config NATIVE_S0_WARMUP
+    int "Warmup frames per model"
+    range 1 1000
+    default 20
+config NATIVE_S0_SAMPLES
+    int "Measured frames per model"
+    range 1 10000
+    default 200
+config NATIVE_S0_CYCLES
+    int "Complete lifecycle repetitions per model"
+    range 1 1000
+    default 100
+config NATIVE_S0_STOP_SAMPLES
+    int "Stop attempts per scenario and model"
+    range 1 1000
+    default 100
+endif
 config NATIVE_USB_OTG_CONSOLE
     bool "Use USB-OTG CDC for application output"
     default n

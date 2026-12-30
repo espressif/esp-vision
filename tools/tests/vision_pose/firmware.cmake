@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+# SPDX-License-Identifier: Apache-2.0
+if(NOT CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    return()
+endif()
+include_guard(GLOBAL)
+include("${CMAKE_CURRENT_LIST_DIR}/trace.cmake")
+function(trace_firmware)
+    if(TARGET usermod_esp_vision_platform AND CONFIG_ESP_VISION_LIBS_ESPDL)
+        trace_source(__idf_esp_vision_libs SOURCES pose.cpp)
+        trace_source(usermod_esp_vision_platform INTERFACE_SOURCES pose_worker.cpp)
+        trace_source(usermod_esp_vision_platform INTERFACE_SOURCES py_espdl.cpp)
+    endif()
+endfunction()
+cmake_language(DEFER CALL trace_firmware)

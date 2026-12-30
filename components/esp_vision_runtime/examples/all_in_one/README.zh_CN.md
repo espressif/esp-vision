@@ -88,3 +88,19 @@ flowchart LR
 轮询使用 `vTaskDelay(1)`，至少让出一个 FreeRTOS tick；默认 100 Hz 下为 10 ms。这里只说明轮询节奏，不据此宣称 CPU 利用率。
 
 示例预留四个 128 KiB result block，以便直接选择 raw ESP-DL 输出 case；此开销另外计入模型 arena 和输入缓冲区。产品应按真实 plan 缩小 completion/result/state 配额。
+
+## ESP32-P4 资源测量
+
+在示例中开启 `CONFIG_NATIVE_S0_BENCHMARK` 可运行有固定结束条件的插桩测试。默认关闭，保留原有冒烟测试。使用默认嵌入的四个模型，测量固定频率输入、双模型驻留与切换、停止时延及输入归还。请从 `S0_IDENTITY` 记录到 `S0_DONE`。未证实与模型执行重叠的样本不能证明执行中的停止时延。堆跟踪应单独运行。
+
+沿用 P4X-EYE 固件的引导程序、只刷写应用时，需匹配 256 KiB L2 缓存和 128 字节缓存行。排队停止场景在首次推理前准备三份合成输入。后端开始执行后再提交两个 FIFO 请求和一帧最新输入。只有停止请求落在同一次后端调用区间内，样本才有效。
+
+在两个版本的示例目录中分别按上文设置工作目录，使用各自全新的构建目录和 sdkconfig 运行以下命令。P4X-EYE 完整配置启用 64 位微秒计数器，预热 20 次、稳态采样 200 次、生命周期循环 100 次，每种停止场景尝试 100 次。另以 5 Hz 输入 40 帧、切换 100 轮，每种回调场景采样 100 次。请在对比报告中核实实际重叠样本数。
+
+```sh
+idf.py -B "$ESP_VISION_WORK_DIR/s0-full" -DIDF_TARGET=esp32p4 \
+    -DSDKCONFIG="$ESP_VISION_WORK_DIR/s0-full/sdkconfig" \
+    -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.s0-full" build
+```
+
+在源码仓库使用 `python tools/ci/compare_runtime_resources.py baseline.json candidate.json --output comparison.json`。清单字段见脚本说明，配对记录须来自同一设备。缩小采样量可用于排障，不能用于确认资源对比结果。比较规则只适用于这套基准。

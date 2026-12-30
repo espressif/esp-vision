@@ -30,6 +30,10 @@ Drawing and Color-Blob Tracking
 
 An RGB565 threshold contains six LAB limits: ``(L_min, L_max, A_min, A_max, B_min, B_max)``. ``pixels_threshold`` rejects regions containing too few matching pixels, while ``area_threshold`` rejects regions whose bounding box is too small. Blob coordinates are returned in source-image pixels and can be passed directly to drawing methods.
 
+When you supply ``threshold_cb`` or ``merge_cb``, ``find_blobs()`` allocates one temporary copy of the entire source image, even if you specify a smaller ROI. Treat the source image and its backing buffer as read-only inside either callback. Draw on the image after ``find_blobs()`` returns, as in the example above.
+
+Some operations, including ``set_pixel()`` on the source, raise ``RuntimeError`` immediately. If the callback changes the source through another method or a buffer alias, ``find_blobs()`` restores the image when it detects the change and raises ``RuntimeError``. If the callback raised its own exception, that exception takes precedence. If an external buffer moved or became too short, the image keeps the saved copy instead of resizing the external buffer.
+
 Filtering and Binary Segmentation
 ---------------------------------
 
@@ -132,6 +136,8 @@ The main VM task stages the encoded bytes separately from preview. It can retain
 JPEG quality trades encoded size for detail, and 4:2:0 chroma subsampling usually produces the smallest color image. Saving requires the destination filesystem to be mounted and writable.
 
 ``Image(path)`` can load baseline and progressive JPEGs as compressed images. Loading preserves the encoded bytes. Operations that need decoded pixels require a JPEG mode supported by the firmware decoder. ``Image.save(path)`` accepts binary, grayscale, RGB565, Bayer and YUV422 images when saving to JPEG.
+
+When saving to JPEG, ``roi=(x, y, w, h)`` selects the region to encode. A full-image JPEG save copies the original bytes. Cropping an existing JPEG requires decoding and re-encoding it at the requested quality. If decoding fails, the destination file is left untouched.
 
 ESP32-S3 uses software decoding. ESP32-P4 and ESP32-S31 prefer hardware decoding for compatible baseline JPEGs, including grayscale to grayscale and common color inputs to RGB565. Incompatible inputs, color-to-grayscale conversion and driver failures use software. Pixel values can differ between decoders. Disable ``CONFIG_ESP_VISION_LIBS_HW_JPEG_DECODER`` at build time for reproducible software output.
 

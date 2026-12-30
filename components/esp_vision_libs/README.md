@@ -33,9 +33,10 @@ Image processing is enabled by default. Enable optional backends in menuconfig:
 | Option | Capability |
 | --- | --- |
 | `ESP_VISION_LIBS_IMAGE` | Pixels, transforms, filters, drawing and statistics |
+| `ESP_VISION_LIBS_DRAW_FILL_PIE`, `ESP_VISION_LIBS_DRAW_COMPOSITE_PIE` | On dual-core S31, PIE rectangle fills and grayscale alpha blending are enabled by default for tasks pinned to CPU1. Other tasks and incompatible layouts use C. |
 | `ESP_VISION_LIBS_FEATURES` | Traditional features including blobs, lines, QR codes and AprilTags |
 | `ESP_VISION_LIBS_CODEC` | In-memory image probing, decoding and encoding |
-| `ESP_VISION_LIBS_P4_JPEG_ENCODER` | Optional reusable hardware JPEG encoder on P4 and S31 with `ESP_VISION_LIBS_CODEC`. Pass a handle to `esp_vision_libs_jpeg_encoder_encode_into()`. A null handle selects software encoding. |
+| `ESP_VISION_LIBS_P4_JPEG_ENCODER` | Built by default on P4 and S31 with `ESP_VISION_LIBS_CODEC` and PSRAM enabled and flash encryption disabled. Pass a handle to `esp_vision_libs_jpeg_encoder_encode_into()`. A null handle selects software encoding. |
 | `ESP_VISION_LIBS_HW_JPEG_DECODER` | On P4 and S31 with PSRAM enabled and flash encryption disabled, the codec prefers hardware for compatible baseline JPEGs. Software handles other inputs and hardware failures. Disable for software pixel values. S3 always uses software. |
 | `ESP_VISION_LIBS_LEGACY_YUV422_CHROMA` | Restore the previous reversed chroma interpretation. The default uses Y0 Cb Y1 Cr for YUYV and Y0 Cr Y1 Cb for YVYU. |
 | `ESP_VISION_LIBS_BARCODE` | Code128 and EAN/UPC reading |
@@ -126,7 +127,7 @@ The orange line marks the C reference (1×). Dark blue shows the measured speedu
 | P4X-EYE | 320×320 GRAY8 overlay on a 480×480 RGB565 canvas | 51.753–51.825 | 14.366–14.511 | 3.57–3.60× | Direct C palette and alpha blending |
 | P4X-EYE | RGB565 center crop, 640×640 to 480×480 | 5.278–5.394 | 3.886–3.960 | 1.36× | Pixel Processing Accelerator (PPA) |
 | P4X-EYE | YUYV to RGB565, 320×240 | 7.920 | 2.958 | 2.68× | PIE vector instructions |
-| S3-EYE | GRAY8 threshold to 1-bit bitmap, 319×48 | 1.070 | 0.244 | 4.39× | Xtensa CP3 vector instructions |
+| S3-EYE | GRAY8 threshold to a separate 1-bit bitmap, 319×48, 319-byte input stride | 1.070 | 0.244 | 4.39× | Xtensa CP3 vector instructions |
 | S31-MOSAICO | YUYV to RGB565, 320×240 | 9.857 | 4.752 | 2.07× | PIE vector instructions |
 
 **How to interpret the results**
@@ -136,4 +137,4 @@ The orange line marks the C reference (1×). Dark blue shows the measured speedu
 - **Vector operations** used the scalar C path as the baseline. The YUYV tests used standard chroma order and packed rows. The S3 test used a single threshold range and separate output. Expect different results for small regions, different strides or misaligned buffers.
 - **Test conditions** were 400 MHz on P4, 240 MHz on S3 and 320 MHz on S31. Each path ran 30 timed calls, or 100 for S3. JPEG, drawing and cropping used ESP-IDF 6.2-dev, P4 conversion and S3 used 5.5.6, and S31 used 6.1.1. These measurements exclude camera capture, model inference, display and USB transfer. They cannot predict application frame rate.
 
-For a native build, enable `ESP_VISION_LIBS_P4_JPEG_ENCODER` with PSRAM and the codec backend, `ESP_VISION_LIBS_PPA_SRM` for eligible crops, `ESP_VISION_LIBS_CONVERSION_PIE` for P4/S31 conversions or `ESP_VISION_LIBS_S3_PIXEL_PIE` for S3 thresholding. The image example includes [P4](examples/image_processing/sdkconfig.p4-vector) and [S3](examples/image_processing/sdkconfig.s3-vector) vector profiles. A hardware JPEG handle needs complete blocks in 16-byte-aligned, DMA-capable PSRAM. Ineligible inputs and failed hardware encodes fall back to software. The caller's JPEG output buffer needs no DMA alignment.
+On P4/S31 builds with the codec backend and PSRAM enabled and flash encryption disabled, the reusable JPEG encoder is built by default. Create an encoder with `esp_vision_libs_jpeg_encoder_create()` and reuse it with `esp_vision_libs_jpeg_encoder_encode_into()`. The original `esp_vision_libs_jpeg_encode_into()` stays allocation-free and software-only. Enable `ESP_VISION_LIBS_PPA_SRM` for eligible crops, `ESP_VISION_LIBS_CONVERSION_PIE` for P4/S31 conversions or `ESP_VISION_LIBS_S3_PIXEL_PIE` for S3 thresholding. The image example includes [P4](examples/image_processing/sdkconfig.p4-vector), [S3](examples/image_processing/sdkconfig.s3-vector) and [S31](examples/image_processing/sdkconfig.s31-vector) vector profiles. A hardware JPEG handle needs complete blocks in 16-byte-aligned, DMA-capable PSRAM. Ineligible inputs and failed hardware encodes fall back to software. The caller's JPEG output buffer needs no DMA alignment.

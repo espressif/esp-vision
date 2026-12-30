@@ -99,15 +99,18 @@ evl_pie_rgb565_difference:
     .size evl_pie_rgb565_difference, . - evl_pie_rgb565_difference
 
 #if CONFIG_IDF_TARGET_ESP32P4
-/* Disjoint 16-byte aligned RGB565 rows. a2 is a multiple of 16, at least 128.
- * Copy four vectors at a time, with no speculative load past the row. */
+/* Disjoint RGB565 rows. a1 is 16-byte aligned, a0 is pixel aligned.
+ * a2 is a multiple of 16, at least 128.
+ * Copy four vectors at a time for aligned sources, with no speculative load past the row. */
     .section .text.evl_pie_copy_row, "ax", @progbits
     .balign 4
     .global evl_pie_copy_row
     .type evl_pie_copy_row, @function
 evl_pie_copy_row:
-    andi t0, a2, 63
-    sub a2, a2, t0
+    andi a4, a0, 15
+    bnez a4, .Lcopy_shifted
+    andi a3, a2, 63
+    sub a2, a2, a3
 1:
     esp.vld.128.ip q0, a0, 16
     esp.vld.128.ip q1, a0, 16
@@ -119,13 +122,56 @@ evl_pie_copy_row:
     esp.vst.128.ip q3, a1, 16
     addi a2, a2, -64
     bnez a2, 1b
-    beqz t0, 3f
+    beqz a3, 3f
 2:
     esp.vld.128.ip q0, a0, 16
     esp.vst.128.ip q0, a1, 16
-    addi t0, t0, -16
-    bnez t0, 2b
+    addi a3, a3, -16
+    bnez a3, 2b
 3:
+    ret
+
+.Lcopy_shifted:
+    /* Copy both edges as halfwords. The first aligned load starts at
+     * src + 16 - shift and the last ends before src + bytes. */
+    add t2, a0, a2
+    add t3, a1, a2
+    .set .Ledge, 0
+    .rept 8
+    lhu t4, .Ledge(a0)
+    lhu t5, .Ledge-16(t2)
+    sh t4, .Ledge(a1)
+    sh t5, .Ledge-16(t3)
+    .set .Ledge, .Ledge+2
+    .endr
+    esp.movx.r.sar.bytes a3
+    esp.movx.w.sar.bytes a4
+    sub a0, a0, a4
+    addi a0, a0, 16
+    addi a1, a1, 16
+    addi a2, a2, -32
+    esp.vld.128.ip q0, a0, 16
+.Lcopy_pair:
+    esp.vld.128.ip q1, a0, 16
+    esp.vld.128.ip q2, a0, 16
+    esp.src.q q3, q0, q1
+    esp.src.q q4, q1, q2
+    esp.vst.128.ip q3, a1, 16
+    esp.vst.128.ip q4, a1, 16
+    addi a2, a2, -32
+    beqz a2, .Lcopy_done
+    esp.vld.128.ip q0, a0, 16
+    esp.src.q q3, q2, q0
+    esp.vst.128.ip q3, a1, 16
+    addi a2, a2, -16
+    li a4, 16
+    bgt a2, a4, .Lcopy_pair
+    beqz a2, .Lcopy_done
+    esp.vld.128.ip q1, a0, 16
+    esp.src.q q3, q0, q1
+    esp.vst.128.ip q3, a1, 16
+.Lcopy_done:
+    esp.movx.w.sar.bytes a3
     ret
     .size evl_pie_copy_row, . - evl_pie_copy_row
 #endif

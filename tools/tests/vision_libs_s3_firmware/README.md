@@ -47,3 +47,19 @@ The operator script restores inputs outside each timer, alternates paired execut
 The soak checks 1,000 repetitions each of six operations. Camera runs compare an aligned and offset RGB565 addition before, during and after each QQVGA stream. Review `S3SOAK` and `S3STOP` heap snapshots for persistent changes across checkpoints. The camera CSV rows repeat the post-shutdown heap snapshot for each phase of the same cycle. The sum of per-heap low-water marks is a lower bound because the minima can occur at different times.
 
 JPEG checks use one synthetic QVGA RGB565 source, quality 40 and 4:2:0 sampling. Encoding and 40×30 grayscale decoding exercise both copy modes. Full-size decode must reject in-place expansion beyond the JPEG buffer. The host compares encoded and decoded hashes across arms. This measures repeatability and allocation costs, without evaluating visual quality. Compare default GC with explicit collection every 16 calls on full-size decode. `call` measures just the API, `path` includes input restoration, image construction and scheduled collection, and `observed_drain` includes the entire checked loop and final collection. A positive free-memory jump is a correlation signal. It does not establish the cause of a stall. Keep the raw per-call traces and heap snapshots for investigation.
+
+## Watchdog replay
+
+Add `--uart` to the diagnostic instrumentation step with the ESP32-S3 default UART console enabled. Capture UART0 separately from EV-MUX using an independent receive-only connection. Append `run(markers=True, budget_ms=230000)` to device.py. Preserve the full EV-MUX and UART logs and matching firmware ELF. Use `python replay.py firmware.elf uart.log` to inspect the last marker and reset evidence. Expect 138 cases and 414 consecutive markers. Each triple brackets collection and measurement, serialization and output. The last marker alone cannot identify a reset cause. Check the corresponding S3AB rows, S3END failure count and any panic trace separately.
+
+## Fixed-address tail checks
+
+Append `run(n=300, fixed=True, budget_ms=230000)` on uninstrumented firmware. The two 7×1 and two RGB565 +2-byte cases share an arena. Run `python fixed_report.py A1.log B1.log B2.log A2.log` to verify addresses, clock, sample counts and reference bytes. Each row gives case, ELF digest, source and operand addresses, cold time, P50 and P95 in microseconds. Verify build provenance separately and keep the full diagnostic run for backend counts.
+
+## S3 DevKitC UVC
+
+Use `ESP32_S3_DEVKITC_UVC` in the build command. Keep the 32 KiB instruction cache and the 112 KiB initial heap with PSRAM in A, B and D. Report measurements of the previous board defaults separately to isolate cache and allocation effects from CP3 acceleration.
+
+Use the board's UART0 link for EV-MUX. The native USB pins are in host mode for the camera. Skip the dedicated UART marker build on this setup. Keep the build identity, effective configuration and board name with each result. Only run the LCD workload when the ST7789 is connected.
+
+Run `allocation.py` by itself on both uninstrumented builds. It checks the scalar 7×1 bitmap case, then compares a reusable RGB565 destination with independent copies of a 160×48 grayscale source. Each S3ALLOC row contains the operation, automatic GC flag, sample count, P50, P95 and maximum time in microseconds. Each short batch starts with a collection followed by 12 calls. The final `rgb.continuous` case runs 600 copies with automatic GC enabled and no explicit collection during the stream. The script restores the original GC setting. Keep the full 138-case run too. Isolated batches change allocation order and can hide repeated collections.

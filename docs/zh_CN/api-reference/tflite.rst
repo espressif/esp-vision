@@ -25,6 +25,8 @@ TFLite 与 Python VM 中已加载的 ESP-DL、NanoTrack 模型共享 16 MiB 张�
    finally:
        model.deinit()
 
+每个输入或输出张量只提供一组缩放因子和零点。加载逐轴量化或量化参数无效的输入输出时会抛出 ``ValueError``。模型内部权重仍可使用逐轴量化。
+
 ``predict()`` 会以 ulab ndarray 返回原始输出 tensor。量化输出不会自动解码；模型需要时，应使用 ``output_scale`` 和 ``output_zero_point`` 自行换算。
 
 Callable 输入

@@ -138,6 +138,10 @@ Control, session, REPL, log and preview use distinct TX classes. Ordinary small-
 
 Preview retains only the newest pending frame, replacing older unsent images. Already-transmitted bytes cannot be withdrawn or combine two JPEG tails. Preview and large debug responses share at most three demand-allocated 256 KiB buffers; this neither holds three arbitrary images nor permits 256 KiB host commands.
 
+The firmware checks the active EV-MUX preview route before JPEG encoding and again before queueing the frame. Each check can wait briefly for the TX worker to release the queue lock (2 ms converted to FreeRTOS ticks). If the lock remains busy or the link is in congestion cooldown, the firmware skips that route for this frame. The timeout applies to each lock attempt. It does not bound the total duration of ``img.flush()``.
+
+To diagnose gaps, number the source frames, read continuously and compare the received sequence with the change in ``drops.txDrop`` in ``transport.stats`` over the same interval. USB Serial/JTAG can skip frames at its rate limit before the queue check without incrementing this counter. Other traffic also contributes to the global counter, so use sequence gaps to count missing previews.
+
 .. blockdiag::
 
    blockdiag {

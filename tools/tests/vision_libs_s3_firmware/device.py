@@ -88,12 +88,22 @@ def seed(size, rhs=False, sparse=False):
     return (block * ((size + 255) // 256))[:size]
 
 
+FOCUS = ('gray.b_or.tiny.7x1', 'gray.binary.tail.7x1',
+         'rgb.b_and.offset.160x48', 'rgb.rsub.offset.160x48')
+
+
 class Frame:
-    def __init__(self, fmt, w, h, data, offset=0):
+    def __init__(self, fmt, w, h, data, offset=0, arena=None, slot=0):
         self.fmt = image.GRAYSCALE if fmt == 'gray' else image.RGB565
         n = len(data)
-        self.owner = bytearray(n + 64)
-        start = 16 + ((-uctypes.addressof(self.owner)) & 15) + offset
+        if arena is None:
+            self.owner = bytearray(n + 64)
+            start = 16 + ((-uctypes.addressof(self.owner)) & 15) + offset
+        else:
+            self.owner = arena
+            start = ((-uctypes.addressof(arena)) & 32767) + 16 + 16640 * slot + offset
+            if n > 16352 or start + n + 16 > len(arena):
+                raise ValueError('arena bounds')
         view = memoryview(self.owner)
         self.lo = view[start - 16:start]
         self.buf = view[start:start + n]
@@ -134,11 +144,11 @@ def _stats(values):
     return [ordered[(n - 1) // 2], ordered[(95 * n - 1) // 100], ordered[-1]]
 
 
-def _benchmark(case, n, ab, start, budget, invert):
+def _benchmark(case, n, ab, start, budget, invert, arena=None):
     fmt, op, variant, w, h, expected = case
     size = w * h * (1 if fmt == 'gray' else 2)
     initial = b'\x31' * size if variant == 'canny_flat' else seed(size, sparse=variant == 'sparse')
-    src = Frame(fmt, w, h, initial, 2 if variant == 'offset' else 0)
+    src = Frame(fmt, w, h, initial, 2 if variant == 'offset' else 0, arena)
     rhs = out = mask = None
     if variant == 'mask':
         mask = Frame('gray', w, h, b'\0\xff' * (w * h // 2))
@@ -188,7 +198,7 @@ def _benchmark(case, n, ab, start, budget, invert):
         scalar = 81 if fmt == 'gray' else 0x4210
         call = lambda im: getattr(im, op)(scalar)
     else:
-        rhs = Frame(fmt, w, h, seed(size, True))
+        rhs = Frame(fmt, w, h, seed(size, True), arena=arena, slot=1)
         if mask:
             call = lambda im: getattr(im, op)(rhs.im, mask=mask.im)
         else:
@@ -247,26 +257,38 @@ def _benchmark(case, n, ab, start, budget, invert):
             if mask:
                 mask.check(True)
             result = arg = data = None
-    return dict(name=label(case), expected=expected, us=times, first=first, stats=[_stats(t) for t in times],
+    return dict(src=uctypes.addressof(src.buf), rhs=uctypes.addressof(rhs.buf) if rhs else 0,
+                name=label(case), expected=expected, us=times, first=first, stats=[_stats(t) for t in times],
                 hits=hits if ab else None, masks=masks if ab else None, dispatch=dispatch if ab else None,
                 sha=_digest(reference), length=len(reference), exact=True, guard=True, inputs=True, free=free)
 
 
-def run(n=30, only='', invert=False, budget_ms=110000, with_invert=False):
+def run(n=30, only='', invert=False, budget_ms=110000, with_invert=False, markers=False, fixed=False):
     if n < 1:
         raise ValueError('positive repeats required')
     ab = getattr(image, '_ab', None)
+    if fixed and (only or invert or with_invert or markers):
+        raise ValueError('fixed layout uses its own case list')
+    arena = bytearray(32768 + 2 * 16640) if fixed else None
     start = time.ticks_ms()
     print('S3BEGIN', _elf(), machine.freq(), n, int(ab is not None), int(invert))
+    if markers:
+        if not ab or only or invert or with_invert:
+            raise ValueError('UART replay requires the full diagnostic suite')
+        ab(4, -1)
     done = failed = 0
     for case in cases(invert):
+        if fixed and label(case) not in FOCUS:
+            continue
+        if markers:
+            ab(4, done * 3)
         if with_invert and case[1] in ('invert', 'negate'):
             case = case[:-1] + (1,)
         if only and only not in label(case):
             continue
         gc.collect()
         try:
-            row = _benchmark(case, n, ab, start, budget_ms, invert)
+            row = _benchmark(case, n, ab, start, budget_ms, invert, arena)
             if ab and not row['dispatch']:
                 failed += 1
         except Exception as exc:
@@ -275,7 +297,11 @@ def run(n=30, only='', invert=False, budget_ms=110000, with_invert=False):
         finally:
             if ab:
                 ab(1)
+        if markers:
+            ab(4, done * 3 + 1)
         print('S3AB', json.dumps(row))
+        if markers:
+            ab(4, done * 3 + 2)
         done += 1
         row = None
         if time.ticks_diff(time.ticks_ms(), start) >= budget_ms:

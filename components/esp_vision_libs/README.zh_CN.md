@@ -33,9 +33,10 @@ C11 和 C++17 应用可以直接集成独立的 ESP-IDF 组件 `esp_vision_libs`
 | 配置 | 能力 |
 | --- | --- |
 | `ESP_VISION_LIBS_IMAGE` | 像素、变换、滤波、绘图及统计 |
+| `ESP_VISION_LIBS_DRAW_FILL_PIE`, `ESP_VISION_LIBS_DRAW_COMPOSITE_PIE` | 双核 S31 默认开启 PIE 矩形填充和灰度透明合成，仅供固定在 CPU1 的任务使用。其他任务和不符合条件的缓冲布局使用 C 实现。 |
 | `ESP_VISION_LIBS_FEATURES` | Blob、线段、二维码、AprilTag 等传统特征 |
 | `ESP_VISION_LIBS_CODEC` | 内存图像探测、解码和编码 |
-| `ESP_VISION_LIBS_P4_JPEG_ENCODER` | P4 和 S31 可选的可复用硬件 JPEG 编码器，依赖 `ESP_VISION_LIBS_CODEC`。向 `esp_vision_libs_jpeg_encoder_encode_into()` 传入编码器句柄，空句柄使用软件编码。 |
+| `ESP_VISION_LIBS_P4_JPEG_ENCODER` | 在启用 `ESP_VISION_LIBS_CODEC`、PSRAM 且未开启 Flash 加密的 P4 和 S31 上默认编译可复用硬件 JPEG 编码器。向 `esp_vision_libs_jpeg_encoder_encode_into()` 传入编码器句柄，空句柄使用软件编码。 |
 | `ESP_VISION_LIBS_HW_JPEG_DECODER` | 在启用 PSRAM 且未开启 Flash 加密的 P4 和 S31 上，兼容的基线 JPEG 默认优先硬解。其他输入或硬解失败时使用软件。需要复现软件像素值时可关闭该选项。S3 始终使用软件解码。 |
 | `ESP_VISION_LIBS_LEGACY_YUV422_CHROMA` | 恢复旧版反向色度解释。默认 YUYV 为 Y0 Cb Y1 Cr，YVYU 为 Y0 Cr Y1 Cb。 |
 | `ESP_VISION_LIBS_BARCODE` | Code128、EAN/UPC 条码读取 |
@@ -124,7 +125,7 @@ xychart-beta horizontal
 | P4X-EYE | 320×320 GRAY8 索引图合成到 480×480 RGB565 | 51.753–51.825 | 14.366–14.511 | 3.57–3.60× | C 直接查色与透明度混合 |
 | P4X-EYE | RGB565 居中裁剪，640×640 到 480×480 | 5.278–5.394 | 3.886–3.960 | 1.36× | 像素处理加速器（PPA） |
 | P4X-EYE | YUYV 转 RGB565，320×240 | 7.920 | 2.958 | 2.68× | PIE 向量指令 |
-| S3-EYE | GRAY8 阈值压成 1 位位图，319×48 | 1.070 | 0.244 | 4.39× | Xtensa CP3 向量指令 |
+| S3-EYE | GRAY8 阈值压成独立 1 位位图，319×48，输入行跨度 319 字节 | 1.070 | 0.244 | 4.39× | Xtensa CP3 向量指令 |
 | S31-MOSAICO | YUYV 转 RGB565，320×240 | 9.857 | 4.752 | 2.07× | PIE 向量指令 |
 
 **如何理解这些数据**
@@ -134,4 +135,4 @@ xychart-beta horizontal
 - **向量算子** 以纯 C 标量路径为基线。YUYV 使用标准色度顺序、行间无填充。S3 使用单个阈值区间和独立输出缓冲区。小区域、行跨度和地址对齐情况都会影响收益。
 - **测试条件** 为 P4 400 MHz、S3 240 MHz、S31 320 MHz。各路径计时 30 次，S3 为 100 次。JPEG、合成和裁剪使用 ESP-IDF 6.2-dev，P4 色彩转换和 S3 使用 5.5.6，S31 使用 6.1.1。测试未计入相机采集、模型推理、显示和 USB 传输，无法据此推算整机帧率。
 
-原生应用启用硬件 JPEG 编码时需配置 PSRAM、编解码后端和 `ESP_VISION_LIBS_P4_JPEG_ENCODER`。裁剪、P4/S31 色彩转换、S3 阈值处理分别对应 `ESP_VISION_LIBS_PPA_SRM`、`ESP_VISION_LIBS_CONVERSION_PIE`、`ESP_VISION_LIBS_S3_PIXEL_PIE`。图像示例提供 [P4](examples/image_processing/sdkconfig.p4-vector) 和 [S3](examples/image_processing/sdkconfig.s3-vector) 向量配置。硬件 JPEG 输入需位于支持 DMA 的 PSRAM 中，首地址按 16 字节对齐，图像尺寸满足完整编码块要求。输入不符合条件或硬件编码失败时回退软件，调用方的 JPEG 输出缓冲区无需 DMA 对齐。
+在已启用编解码后端和 PSRAM 且未启用 Flash 加密的 P4/S31 构建中，默认编入可复用的硬件 JPEG 编码器。调用 `esp_vision_libs_jpeg_encoder_create()` 创建句柄，再用 `esp_vision_libs_jpeg_encoder_encode_into()` 重复编码。原有 `esp_vision_libs_jpeg_encode_into()` 保留无分配的软件实现。裁剪、P4/S31 色彩转换、S3 阈值处理分别对应 `ESP_VISION_LIBS_PPA_SRM`、`ESP_VISION_LIBS_CONVERSION_PIE`、`ESP_VISION_LIBS_S3_PIXEL_PIE`。图像示例提供 [P4](examples/image_processing/sdkconfig.p4-vector)、[S3](examples/image_processing/sdkconfig.s3-vector) 和 [S31](examples/image_processing/sdkconfig.s31-vector) 向量配置。硬件 JPEG 输入需位于支持 DMA 的 PSRAM 中，首地址按 16 字节对齐，图像尺寸满足完整编码块要求。输入不符合条件或硬件编码失败时回退软件，调用方的 JPEG 输出缓冲区无需 DMA 对齐。

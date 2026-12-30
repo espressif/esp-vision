@@ -22,6 +22,7 @@
  *   m.ram   # tensor arena size in bytes
  */
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include "py_libs_model.h"
@@ -104,9 +105,16 @@ static void tflite_tensor_meta(py_tflite_model_obj_t *self, esp_vision_libs_tens
         }
         float scale = 1;
         int32_t zero = 0;
-        if (tensor.quantization.kind == ESP_VISION_LIBS_QUANT_AFFINE && tensor.quantization.count == 1) {
-            scale = tensor.quantization.scales[0];
-            zero = tensor.quantization.zero_points[0];
+        const auto &q = tensor.quantization;
+        if (q.kind == ESP_VISION_LIBS_QUANT_AFFINE) {
+            if (q.count != 1 || q.axis != -1 || !q.scales || !q.zero_points ||
+                    !std::isfinite(q.scales[0]) || q.scales[0] <= 0) {
+                mp_raise_ValueError(MP_ERROR_TEXT("Expected scalar tensor quantization"));
+            }
+            scale = q.scales[0];
+            zero = q.zero_points[0];
+        } else if (q.kind != ESP_VISION_LIBS_QUANT_NONE || q.count != 0) {
+            mp_raise_ValueError(MP_ERROR_TEXT("Unsupported tensor quantization"));
         }
         (*shapes)->items[i] = MP_OBJ_FROM_PTR(shape);
         (*scales)->items[i] = mp_obj_new_float(scale);
@@ -268,6 +276,16 @@ static mp_obj_t py_tflite_model_deinit(mp_obj_t self_in)
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(py_tflite_model_deinit_obj, py_tflite_model_deinit);
 
+// GC cannot report BUSY to a caller. The owner registry keeps borrowed
+// model bytes alive until reset can retry the release.
+static mp_obj_t py_tflite_model_finalize(mp_obj_t self_in)
+{
+    py_tflite_model_obj_t *self = (py_tflite_model_obj_t *)MP_OBJ_TO_PTR(self_in);
+    (void)py_libs_owner_close(&self->owner);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(py_tflite_model_finalize_obj, py_tflite_model_finalize);
+
 static mp_obj_t py_tflite_model_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw,
                                          const mp_obj_t *all_args)
 {
@@ -325,7 +343,7 @@ static void py_tflite_model_attr(mp_obj_t self_in, qstr attr, mp_obj_t *dest)
 }
 
 static const mp_rom_map_elem_t py_tflite_model_locals_dict_table[] = {
-    { MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&py_tflite_model_deinit_obj) },
+    { MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&py_tflite_model_finalize_obj) },
     { MP_ROM_QSTR(MP_QSTR_deinit),  MP_ROM_PTR(&py_tflite_model_deinit_obj) },
     { MP_ROM_QSTR(MP_QSTR_predict), MP_ROM_PTR(&py_tflite_model_predict_obj) },
 };

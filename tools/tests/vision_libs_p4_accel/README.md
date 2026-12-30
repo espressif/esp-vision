@@ -2,6 +2,8 @@
 
 This standalone ESP-IDF test uses synthetic PSRAM images. It needs an ESP32-P4 with PSRAM, flash encryption disabled and USB Serial/JTAG. It does not use a camera, display or application frame loop.
 
+On a normal MicroPython firmware build, execute `python_save.py` and call `run_save("crop-test.jpg")` with an unused filename on a writable volume. It checks grayscale, RGB565 and JPEG crops, edge clipping, source integrity and full JPEG passthrough. Expect `SAVE_ROI_PASS`. The test removes its own output.
+
 From the repository root with ESP-IDF active, select an external build directory and build only the test application.
 
 ```sh
@@ -50,7 +52,7 @@ Use a single foreground task. Arm A suppresses candidate dispatch and arm B perm
 
 For the Python image, concatenate `python_ab.py`, `python_sw.py` and `python_extra.py` in that order, then append one invocation per run. Run through a connected EV-MUX session. Use `run('all', 30)`, then repeat with `sw`, `extra`, `orient` and `edges`. Use `run('file', 30, path='/unique.jpg')` and `run('io', 30, path='/unique.bmp')` with fresh paths for JPG, BMP, PGM and PPM. The host must release the test filesystem first. Existing files are refused. The flush case requires preview capacity and checks encoding only. This profile expects disabled built-in palettes and PNG encoding.
 
-Check every `PYEND` and individual `PYAB` record. Compare digests, guards, hit masks, median and P95. JPEG `review` requires checking decoded dimensions, sampling, size and quality. PSNR samples 512 pixels. Python heap deltas exclude native allocations. Results describe this configuration only. Separate default builds are required to evaluate changes to shipping settings.
+Check every `PYEND` and individual `PYAB` record. Compare digests, guards, hit masks, median and P95. JPEG `review` requires checking decoded dimensions, sampling, size and quality. Use the same software decoder for both encoders and sample 512 pixels for PSNR. Saving RGB565 to BMP or PPM can count PIE rows during the intermediate render. The file codec itself runs on the CPU. Python heap deltas exclude native allocations. Results describe this configuration only. Separate default builds are required to evaluate changes to shipping settings.
 
 Run `soak()` separately to check 1,000 threshold and 1,000 grayscale encoding calls. The flush test waits 130 ms outside each timed invocation to let preview slots drain.
 
@@ -67,9 +69,9 @@ On the diagnostic firmware append `python_ppa.py` to `python_ab.py` and call `ru
 Use separate build directories and sdkconfig files for each variant. Start from this test's defaults with both `CONFIG_ESP_VISION_LIBS_PPA_SRM` and `CONFIG_ESP_VISION_LIBS_RGB565_PIE` disabled for A. Choose one of these builds at a time.
 
 - `-D VISION_P4_RESOURCE=1` measures 13 transforms. Enable only PPA_SRM for B. Add `-D VISION_P4_RESOURCE_TRACE=1` to a third B build to count successful driver calls. Each worker gets a fresh stack. Compare the first call, steady loop, context destruction and camera handoff. The driver client is shared and remains outside context accounting.
-- `-D VISION_P4_ROWCOPY=1` measures RGB565 vertical flip and opaque drawing. Enable only RGB565_PIE for B. Add `-D VISION_P4_ROWCOPY_TRACE=1` to a third B build for completed PIE rows. Mode 0 rewrites both inputs and the output, mode 1 writes the active input and output, and mode 2 reuses the pair with a one-byte output perturbation. Offset 4 tests fallback.
+- `-D VISION_P4_ROWCOPY=1` measures RGB565 vertical flip and opaque drawing. Enable only RGB565_PIE for B. Add `-D VISION_P4_ROWCOPY_TRACE=1` to a third B build for completed PIE rows. Mode 0 rewrites both inputs and the output, mode 1 writes the active input and output, and mode 2 reuses the pair with a one-byte output perturbation. A 2-byte source offset exercises shifted loads. A 4-byte offset on both buffers tests fallback. The trace build also checks 768 combinations of widths, offsets and strides against a byte copy and guards.
 
-For firmware, concatenate `python_ab.py` and `python_ppa.py`. Append `run_production()` on an uninstrumented image or `run_production(diagnostic=True)` on the diagnostic image. Run `run_soak()` separately for 1,000 checks per 480×480 operation. Compare default P4X-EYE A with B enabling DRAW_FILL_PIE, PPA_FILL, PPA_BLEND and PPA_SRM together. RGB565_PIE is already on in A. Run A1, B1, B2, A2 on one board with a restart between rounds. Keep each build's sdkconfig, esp-vision.bin and esp-vision.elf in pyA or pyB under the results directory.
+For firmware, concatenate `python_ab.py` and `python_ppa.py`. Append `run_production()` on an uninstrumented image or `run_production(diagnostic=True)` on the diagnostic image. Run `run_soak()` separately for 1,000 checks per 480×480 operation. Compare default P4X-EYE A with B enabling PPA_FILL, PPA_BLEND and PPA_SRM together. RGB565_PIE and DRAW_FILL_PIE are already on in A. Run A1, B1, B2, A2 on one board with a restart between rounds. Keep each build's sdkconfig, esp-vision.bin and esp-vision.elf in pyA or pyB under the results directory.
 
 Save the CLI inspect JSON as TAG-id.json, the Python completion receipt as TAG.json and the machine event stream as TAG.ndjson for each round and the diagnostic run (TAG D-bench). Run `python production_report.py RESULTS_DIR > comparison.csv`. The tool checks the running ELF against the two production binaries, option differences, expected cases, independent pixel checks, guards, input integrity and diagnostic masks. Only the diagnostic run counts dispatch. It reports the median and nearest-rank P95 in microseconds from pooled raw production samples. Positive reduction means faster. Compare same-arm drift before interpreting small changes.
 

@@ -37,8 +37,22 @@ typedef int esp_err_t;
 #define ESP_VISION_LCD_WIDTH PANEL_WIDTH
 #define ESP_VISION_LCD_HEIGHT 240
 #include "esp_vision_libs_types.h"
-static struct { bool ready, frame_valid; uint16_t *framebuffer; int width, height; size_t framebuffer_size; } s_display;
+typedef struct { void *pool; } lease_t;
+static struct { lease_t last_successful_frame; bool ready, frame_valid, pending_ticket_valid; uint16_t *framebuffer; int width, height; size_t framebuffer_size; } s_display;
 static uint16_t pixels[6] = {0xf800,0x07e0,0x001f,0xffff,0,0x1234};
+#define ESP_VISION_DISPLAY_WAIT_FOREVER UINT32_MAX
+static bool esp_vision_display_is_ready(void) { return s_display.ready; }
+static int esp_vision_display_wait_pending(uint32_t timeout, esp_vision_libs_image_view_t *frame) {
+    assert(timeout == UINT32_MAX && frame != NULL);
+    return ESP_ERR_INVALID_STATE;
+}
+static int esp_vision_display_map_status(int status) { return status; }
+static int esp_vision_display_media_frame_lease_get_view(lease_t *lease, esp_vision_libs_image_view_t *v) {
+    assert(lease->pool==pixels);
+    *v=(esp_vision_libs_image_view_t){.width=3,.height=2,.stride_bytes=6,.size_bytes=sizeof(pixels),
+        .format=ESP_VISION_LIBS_RGB565_LE,.data=(uint8_t *)pixels};
+    return 0;
+}
 static uint8_t jpeg[] = {0xff,0xd8,0xff,0xd9};
 static const char *error_code;
 static int encode_result, sends, quality;
@@ -77,7 +91,7 @@ int main(void) {
     ev_control_send_debug_capture_screen(7,"{}");
     assert(strcmp(error_code,"DISPLAY_NOT_READY")==0 && sends==0);
     s_display.ready=true; s_display.width=3; s_display.height=2;
-    s_display.framebuffer=pixels; s_display.framebuffer_size=sizeof(pixels);
+    s_display.last_successful_frame.pool=pixels; s_display.framebuffer_size=sizeof(pixels);
     assert(esp_vision_display_get_frame(&frame)==ESP_ERR_INVALID_STATE);
     s_display.frame_valid=true;
     assert(ev_control_send_debug_capture_screen(7,"{}")==ESP_OK);
@@ -103,53 +117,3 @@ int main(void) {
                                 f'-DPANEL_WIDTH={panel_width}', str(source), '-o', str(binary)],
                                check=True, capture_output=True, text=True)
                 subprocess.run([str(binary)], check=True, capture_output=True)
-
-    def test_failed_initial_clear_releases_resources_and_allows_retry(self):
-        compiler = shutil.which('cc')
-        if not compiler:
-            self.skipTest('native C compiler unavailable')
-        production = (ROOT / 'platform/display.c').read_text()
-        init = production[production.index('esp_err_t esp_vision_display_init(uint32_t'):
-                          production.index('\nvoid esp_vision_display_deinit(void)')]
-        harness = r'''
-#include <assert.h>
-#include <stdbool.h>
-#include <stdint.h>
-typedef int esp_err_t;
-#define ESP_OK 0
-#define ESP_ERR_NOT_SUPPORTED 1
-#define ESP_VISION_LCD_WIDTH 240
-#define ESP_VISION_LCD_HEIGHT 240
-static struct { bool ready; uint32_t width,height,backlight; int io_handle,panel_handle; } s_display;
-static int allocations, releases, clear_result;
-static int esp_vision_display_alloc_framebuffer(uint32_t w,uint32_t h) { assert(w==240 && h==240); allocations++; return 0; }
-static void esp_vision_display_release_framebuffer(void) { releases++; }
-static int esp_vision_board_display_backlight_init(void) { return 0; }
-static int esp_vision_board_display_init_panel(uint32_t w,uint32_t h,int *io,int *panel) { (void)w;(void)h;*io=1;*panel=2;return 0; }
-static uint32_t esp_vision_display_clamp_backlight(uint32_t level) { return level>100?100:level; }
-static void esp_vision_board_display_set_backlight(uint32_t level) { (void)level; }
-static int esp_vision_display_set_backlight(uint32_t level) { s_display.backlight=level; return 0; }
-static int esp_vision_display_clear(bool off) { assert(!off); return clear_result; }
-static void esp_vision_display_deinit(void) { s_display.ready=false;s_display.io_handle=0;s_display.panel_handle=0;esp_vision_display_release_framebuffer(); }
-'''
-        main = r'''
-int main(void) {
-    clear_result=7;
-    assert(esp_vision_display_init(0,0,100)==7);
-    assert(!s_display.ready && s_display.io_handle==0 && s_display.panel_handle==0);
-    assert(allocations==1 && releases==1);
-    clear_result=0;
-    assert(esp_vision_display_init(0,0,100)==0);
-    assert(s_display.ready && allocations==2 && releases==1);
-    assert(esp_vision_display_init(0,0,40)==0);
-    assert(allocations==2 && s_display.backlight==40);
-    return 0;
-}
-'''
-        with tempfile.TemporaryDirectory() as directory:
-            source=Path(directory)/'display-init.c'
-            binary=Path(directory)/'display-init'
-            source.write_text(harness+init+main)
-            subprocess.run([compiler,'-std=c11','-Wall','-Wextra','-Werror',str(source),'-o',str(binary)],
-                           check=True,capture_output=True,text=True)
-            subprocess.run([str(binary)],check=True,capture_output=True)

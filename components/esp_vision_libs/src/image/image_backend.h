@@ -94,7 +94,9 @@ void evl_pie_copy_row(const uint8_t *src, uint8_t *dst, size_t bytes);
 static inline bool evl_pie_copy_allowed(const void *src, const void *dst, size_t src_stride,
                                         size_t dst_stride, size_t bytes)
 {
-    return bytes >= 128 && !(((uintptr_t)src | (uintptr_t)dst | src_stride | dst_stride | bytes) & 15U) &&
+    // A shifted source needs two scalar edge vectors and an aligned destination.
+    return bytes >= 128 && !((uintptr_t)src & 1U) &&
+           !(((uintptr_t)dst | src_stride | dst_stride | bytes) & 15U) &&
            evl_pie_task_allowed();
 }
 #endif
@@ -117,6 +119,7 @@ void evl_s3_threshold_gray1_blocks(const uint8_t *source, uint8_t *out, size_t p
 /* Aligned disjoint packed source/destination and positive multiple of 16 pixels. */
 void evl_s3_gray_rgb565_blocks(const uint8_t *source, uint8_t *out, uint32_t pixels);
 void evl_s3_rgb565_gray_blocks(const uint8_t *source, uint8_t *out, uint32_t pixels);
+void evl_s3_yuv422_gray_blocks(const uint8_t *source, uint8_t *out, uint32_t pixels);
 bool evl_pie_gaussian_gray3(const esp_vision_libs_image_view_t *source, uint8_t *scratch,
                             esp_vision_libs_image_buffer_t *destination);
 /* Portable backend for the validated pointwise operand layout. */

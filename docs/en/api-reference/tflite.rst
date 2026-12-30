@@ -25,6 +25,8 @@ Basic Usage
    finally:
        model.deinit()
 
+Input and output metadata expose a single scale and zero point per tensor. Loading a model with per-axis or invalid I/O quantization raises ``ValueError``. Internal weights may still use per-axis quantization.
+
 ``predict()`` returns raw output tensors as ulab ndarrays. Quantized outputs are not automatically decoded; use ``output_scale`` and ``output_zero_point`` to convert values when the model requires it.
 
 Callable Inputs

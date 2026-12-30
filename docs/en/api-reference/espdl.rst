@@ -9,6 +9,11 @@ The Python binding loads model assets and reserves its Libs model workspace in P
 
 Loaded ESP-DL, NanoTrack and TFLite models share a 16 MiB tensor arena budget within the Python VM. NanoTrack also checks the currently available budget when creating its temporary template arena. Model admission checks that at least 64 KiB of PSRAM remains and relies on the backend for its own allocation requirements. Releasing a model returns its arena capacity to the shared budget. The P4X-EYE DMA headroom check guards explicit image workspace reservations that fall back to internal RAM.
 
+Execution mode
+-------------------
+
+Each model defaults to ``"single_core"``. For ``Model``, ``ESPDet``, ``PedestrianDetect``, ``YOLO11``, ``YOLO11nPose`` and ``ImageNetCls``, read the current setting with ``get_execution_mode()`` and change it with ``set_execution_mode(mode)``. Check ``espdl.supports_execution_mode("auto")`` first. Only dual-core ESP32-P4 and ESP32-S3 builds allow ESP-DL to select parallel kernels. Requesting ``"auto"`` on ESP32-S31 raises ``NotImplementedError``. A pose callback cannot read or change the active model’s mode until ``detect_while()`` returns.
+
 Button-Confirmed Single-Object Tracking
 ---------------------------------------
 
@@ -46,6 +51,10 @@ Raw Output Tensors
        model.deinit()
 
 Use :py:class:`Model` when the built-in task wrappers do not match a model's output layout. ESP-DL still performs image preprocessing and inference; ``predict()`` returns the raw output tensors so Python code can run the model-specific decode. ``inputs()`` and ``outputs()`` return ``TensorInfo`` tuples ``(name, shape, dtype, exponent)``. ``predict()`` returns ``RawTensor`` tuples ``(name, shape, dtype, exponent, bytes)`` keyed by output tensor name. Decode the raw bytes according to ``dtype``, apply the ESP-DL power-of-two ``exponent`` scale, and run logic such as sigmoid, box decode, NMS, softmax, or top-k selection. When ``letterbox=True``, remove the model-input padding before mapping coordinates back to the source image.
+
+For PP-OCRv6 recognition, ``model.recognize_ctc(line, charset)`` runs inference and greedy CTC decoding in Libs. Pass an RGB565 text line already oriented, resized and padded to the model dimensions. Use the same normalization and channel order as for ``predict()``. The model must have a single signed INT8 output with power-of-two quantization and the class count in its last dimension. Each class occupies a four-byte record in ``charset``. Record zero is blank. Each subsequent record contains one UTF-8 character padded with zero bytes.
+
+The result is ``(text, mean_confidence)``, or ``("", 0.0)`` when no character is emitted. The native path avoids copying logits into Python. Use ``predict()`` for raw tensors or a custom decoder. On earlier firmware check ``hasattr(model, "recognize_ctc")`` before calling the method.
 
 Object Detection
 ----------------
@@ -121,6 +130,10 @@ Pose Estimation
        pose.deinit()
 
 Each pose result contains 17 COCO keypoints. A point with confidence below 0.5 is returned as ``(0, 0)`` and should be skipped before drawing or computing joint geometry.
+
+On dual-core ESP32-P4 builds with external task stacks enabled, ``pose.detect_while(img, service)`` returns the same results as ``detect(img)``. It copies the input before starting native inference on the other core. The VM calls ``service()`` with no arguments while it waits. Keep the callback short. Its return value is ignored and the number of calls is not guaranteed. The callback may reuse the original image buffer. A 320×240 RGB565 snapshot takes 153,600 bytes plus result storage. The model reuses this PSRAM until ``deinit()``. The shared worker retains its 16 KiB stack for later calls.
+
+Call from the main VM task. Only one serviced detection can run at a time. Calling ``detect()``, ``set_thresholds()`` or ``deinit()`` on the active detector raises ``RuntimeError``. A callback exception or interrupt propagates after the native job finishes. If snapshot allocation fails, ``MemoryError`` is raised before any callback. Use ``hasattr(pose, "detect_while")`` to check availability and call ``pose.detect(img)`` on other targets.
 
 Adjust Thresholds at Runtime
 ----------------------------

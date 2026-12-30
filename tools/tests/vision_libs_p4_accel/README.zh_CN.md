@@ -2,6 +2,8 @@
 
 该独立 ESP-IDF 测试使用 PSRAM 中的合成图像，需要带 PSRAM 的 ESP32-P4、关闭 Flash 加密并使用 USB Serial/JTAG。测试不依赖摄像头、显示屏或应用帧循环。
 
+在无插桩的 MicroPython 固件上执行 `python_save.py`，在可写卷上选用不存在的文件名调用 `run_save("crop-test.jpg")`。测试覆盖灰度、RGB565 和 JPEG 裁剪、越界截取、源图不变及整图 JPEG 透传。成功时输出 `SAVE_ROI_PASS`，测试会清理自己创建的文件。
+
 激活 ESP-IDF 环境后，在仓库根目录指定外部构建目录，仅构建测试应用。
 
 ```sh
@@ -50,7 +52,7 @@ idf.py -C tools/tests/vision_libs_p4_accel -B "$ESP_VISION_WORK_DIR/s31-accel" \
 
 固件实测时依次拼接 `python_ab.py`、`python_sw.py`、`python_extra.py`，每次在末尾追加一个调用，通过已连接的 EV-MUX 会话执行。先执行 `run('all', 30)`，再分别执行 `sw`、`extra`、`orient` 和 `edges` 组。主机释放测试文件系统后，使用 `run('file', 30, path='/unique.jpg')` 和 `run('io', 30, path='/unique.bmp')` 测 JPG、BMP、PGM、PPM，逐次更换后缀。脚本拒绝覆盖已有文件。flush 用例要求预览队列可用，只检查编码。此配置预期内置调色板和 PNG 新编码不可用。
 
-逐项核查 `PYEND` 和 `PYAB`，对照摘要、保护字节、命中掩码、中位数与 P95。JPEG 标记 `review` 时另查解码尺寸、采样、字节数和质量。PSNR 抽取 512 点。Python 堆差值不含原生分配。结果仅代表当前配置，变更发布默认值前须另测默认构建。
+逐项核查 `PYEND` 和 `PYAB`，对照摘要、保护字节、命中掩码、中位数与 P95。JPEG 标记 `review` 时另查解码尺寸、采样、字节数和质量。两组编码结果均使用软件解码，抽取 512 点计算 PSNR。保存 RGB565 到 BMP 或 PPM 时，中间渲染步骤可命中 PIE 行拷贝，文件编码本身使用 CPU。Python 堆差值不含原生分配。结果仅代表当前配置，变更发布默认值前须另测默认构建。
 
 单独执行 `soak()` 可检查 1,000 次阈值和 1,000 次灰度编码。flush 测试在每次计时前等待 130 ms，给预览队列留出传输时间。
 
@@ -67,9 +69,9 @@ idf.py -C tools/tests/vision_libs_p4_accel -B "$ESP_VISION_WORK_DIR/s31-accel" \
 每个变体使用单独的构建目录和 sdkconfig。以本测试的默认配置为起点，在 A 中关闭 `CONFIG_ESP_VISION_LIBS_PPA_SRM` 和 `CONFIG_ESP_VISION_LIBS_RGB565_PIE`。每次只选一组。
 
 - `-D VISION_P4_RESOURCE=1` 测 13 个变换。B 只打开 PPA_SRM。另建第三个 B，加 `-D VISION_P4_RESOURCE_TRACE=1` 统计驱动成功次数。各任务使用独立的新栈，分别检查首次、稳态循环、销毁上下文和相机接管后的用量。共享驱动客户端仍在上下文统计范围之外。
-- `-D VISION_P4_ROWCOPY=1` 测 RGB565 垂直翻转与不透明覆盖。B 只打开 RGB565_PIE。另建第三个 B，加 `-D VISION_P4_ROWCOPY_TRACE=1` 统计 PIE 完成行数。模式 0 重写两份输入和输出，模式 1 只重写有效输入和输出，模式 2 复用缓冲区并扰动一个输出字节。偏移 4 字节用来检查回退。
+- `-D VISION_P4_ROWCOPY=1` 测 RGB565 垂直翻转与不透明覆盖。B 只打开 RGB565_PIE。另建第三个 B，加 `-D VISION_P4_ROWCOPY_TRACE=1` 统计 PIE 完成行数。模式 0 重写两份输入和输出，模式 1 只重写有效输入和输出，模式 2 复用缓冲区并扰动一个输出字节。源偏移 2 字节检查移位加载，两侧均偏移 4 字节检查回退。插桩版还对照逐字节拷贝和保护区检查 768 组宽度、偏移与步幅组合。
 
-固件将 `python_ppa.py` 接在 `python_ab.py` 后。无插桩版追加 `run_production()`，诊断版追加 `run_production(diagnostic=True)`。另跑 `run_soak()`，每项 480×480 操作检查 1000 次。A 使用 P4X-EYE 默认配置，B 同时启用 DRAW_FILL_PIE、PPA_FILL、PPA_BLEND、PPA_SRM。A 已开启 RGB565_PIE。在同一块板上依次运行 A1、B1、B2、A2，轮次间重启。将两个构建的 sdkconfig、esp-vision.bin 和 esp-vision.elf 分别放在结果目录的 pyA 和 pyB 中。
+固件将 `python_ppa.py` 接在 `python_ab.py` 后。无插桩版追加 `run_production()`，诊断版追加 `run_production(diagnostic=True)`。另跑 `run_soak()`，每项 480×480 操作检查 1000 次。A 使用 P4X-EYE 默认配置，B 同时启用 PPA_FILL、PPA_BLEND、PPA_SRM。A 已开启 RGB565_PIE 和 DRAW_FILL_PIE。在同一块板上依次运行 A1、B1、B2、A2，轮次间重启。将两个构建的 sdkconfig、esp-vision.bin 和 esp-vision.elf 分别放在结果目录的 pyA 和 pyB 中。
 
 每轮以及诊断轮（TAG 为 D-bench）的 CLI inspect JSON 保存为 TAG-id.json，执行回执为 TAG.json，机器事件流为 TAG.ndjson。运行 `python production_report.py RESULTS_DIR > comparison.csv`。脚本检查运行中的 ELF 与两个生产镜像、开关差异、预期用例、独立像素校验、哨兵、输入完整性与诊断掩码。只有诊断轮统计派发。生产数据合并各臂原始样本，报告中位数及最近秩 P95，单位为微秒。降幅为正代表耗时下降，解释小幅变化时先看同臂漂移。
 
