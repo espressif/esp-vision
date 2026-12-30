@@ -126,10 +126,21 @@ def has_required_spi_bus_lock_fix(source: str) -> bool:
         return False
     lock_body = body[lock_open + 1:lock_close]
 
-    schedules_waiter = re.search(r"\bschedule_core\s*\(\s*lock\s*,\s*status\s*,\s*&\s*\w+\s*\)", lock_body)
-    resumes_waiter = re.search(r"\bresume_dev_in_isr\s*\(\s*lock\s*->\s*acquiring_dev\s*,\s*do_yield\s*\)", lock_body)
-    exits_successfully = re.search(r"\bret\s*=\s*true\s*;", lock_body)
-    return schedules_waiter is not None and resumes_waiter is not None and exits_successfully is not None
+    # ESP-IDF may wake the owner through the lock or directly through the
+    # output of schedule_core(). The earlier acquiring_dev snapshot can be
+    # stale, so accepting an arbitrary local pointer here would be unsafe.
+    selected = re.search(r"\bschedule_core\s*\(\s*lock\s*,\s*status\s*,\s*&\s*(\w+)\s*\)", lock_body)
+    if selected is None:
+        return False
+    waiter = re.escape(selected.group(1))
+    after_selection = lock_body[selected.end():]
+    wake = re.search(
+        rf"\bresume_dev_in_isr\s*\(\s*(?:lock\s*->\s*acquiring_dev|{waiter})\s*,\s*do_yield\s*\)",
+        after_selection,
+    )
+    if wake is None:
+        return False
+    return re.search(r"\bret\s*=\s*true\s*;", after_selection[wake.end():]) is not None
 
 
 def require_spi_bus_lock_fix(idf_path: Path) -> Path:

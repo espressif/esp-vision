@@ -63,6 +63,24 @@ class SpiBusLockAdmissionTests(unittest.TestCase):
         self.assertTrue(admission.has_required_spi_bus_lock_fix(FIXED_BG_EXIT_CORE))
         self.assertFalse(admission.has_required_spi_bus_lock_fix(UNFIXED_BG_EXIT_CORE))
 
+    def test_direct_wakeup_must_use_the_scheduled_device(self):
+        direct = FIXED_BG_EXIT_CORE.replace(
+            "resume_dev_in_isr(lock->acquiring_dev,", "resume_dev_in_isr(desired_dev,"
+        )
+        self.assertTrue(admission.has_required_spi_bus_lock_fix(direct))
+        self.assertTrue(admission.has_required_spi_bus_lock_fix(direct.replace("desired_dev", "next_dev")))
+        for other in ("acquiring_dev", "other_dev", "desired_dev_backup"):
+            with self.subTest(other=other):
+                wrong = direct.replace("resume_dev_in_isr(desired_dev,", f"resume_dev_in_isr({other},")
+                self.assertFalse(admission.has_required_spi_bus_lock_fix(wrong))
+
+    def test_selection_must_precede_wakeup_and_success(self):
+        wake = "resume_dev_in_isr(lock->acquiring_dev, do_yield);"
+        for before, after in ((wake, ""), ("ret = true;", wake)):
+            reordered = FIXED_BG_EXIT_CORE.replace(wake + "\n            ret = true;", after)
+            reordered = reordered.replace("bool bg_yield =", before + "\n            bool bg_yield =")
+            self.assertFalse(admission.has_required_spi_bus_lock_fix(reordered))
+
     def test_comment_tokens_do_not_satisfy_the_gate(self):
         source = UNFIXED_BG_EXIT_CORE.replace(
             "ret = !(status & BG_MASK);",
