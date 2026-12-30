@@ -30,6 +30,10 @@ Drawing and Color-Blob Tracking
 
 An RGB565 threshold contains six LAB limits: ``(L_min, L_max, A_min, A_max, B_min, B_max)``. ``pixels_threshold`` rejects regions containing too few matching pixels, while ``area_threshold`` rejects regions whose bounding box is too small. Blob coordinates are returned in source-image pixels and can be passed directly to drawing methods.
 
+When you supply ``threshold_cb`` or ``merge_cb``, ``find_blobs()`` allocates one temporary copy of the entire source image, even if you specify a smaller ROI. Treat the source image and its backing buffer as read-only inside either callback. Draw on the image after ``find_blobs()`` returns, as in the example above.
+
+Some operations, including ``set_pixel()`` on the source, raise ``RuntimeError`` immediately. If the callback changes the source through another method or a buffer alias, ``find_blobs()`` restores the image when it detects the change and raises ``RuntimeError``. If the callback raised its own exception, that exception takes precedence. If an external buffer moved or became too short, the image keeps the saved copy instead of resizing the external buffer.
+
 Filtering and Binary Segmentation
 ---------------------------------
 

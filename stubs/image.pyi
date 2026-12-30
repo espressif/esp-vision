@@ -998,7 +998,10 @@ class Image:
     #: x_stride, y_stride: pixel sampling steps.
     #: area_threshold, pixels_threshold: minimum bounding-box area / pixel count.
     #: merge: merge overlapping blobs; margin: extra merge margin.
-    #: threshold_cb / merge_cb: optional Python filter/merge callbacks.
+    #: threshold_cb / merge_cb: optional Python filter/merge callbacks. Supplying either
+    #: allocates one full-frame copy, even with an ROI. Treat the source as read-only.
+    #: Detected changes are rolled back and raise RuntimeError unless the callback raised.
+    #: Draw on the source after find_blobs() returns.
     def find_blobs(
         self,
         thresholds: Thresholds,

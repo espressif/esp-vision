@@ -535,7 +535,7 @@ static esp_err_t esp_vision_display_ack_present(esp_vision_libs_status_t present
     return reported_error != ESP_OK ? reported_error : esp_vision_display_map_status(present_status);
 }
 
-static esp_err_t esp_vision_display_wait_pending(uint32_t timeout_ms)
+static esp_err_t esp_vision_display_wait_pending(uint32_t timeout_ms, esp_vision_libs_image_view_t *capture)
 {
     if (!s_display.pending_ticket_valid) {
         return ESP_OK;
@@ -555,6 +555,16 @@ static esp_err_t esp_vision_display_wait_pending(uint32_t timeout_ms)
         return ESP_ERR_TIMEOUT;
     }
     if (status != ESP_VISION_LIBS_OK) {
+        return esp_vision_display_map_status(status);
+    }
+    if (capture != NULL) {
+        // A VM debug hook can capture between write_async() and wait(). Leave
+        // acknowledgement, driver errors and DMA recovery to the ticket owner.
+        if (present_status != ESP_VISION_LIBS_OK) {
+            esp_err_t error = (esp_err_t)atomic_load(&s_display.present_error);
+            return error != ESP_OK ? error : esp_vision_display_map_status(present_status);
+        }
+        status = esp_vision_display_media_executor_get_view(s_display.executor, s_display.media_ticket, capture);
         return esp_vision_display_map_status(status);
     }
     s_display.present_status = present_status;
@@ -646,7 +656,7 @@ esp_err_t esp_vision_display_wait(esp_vision_display_ticket_t ticket, uint32_t t
     if (ticket == 0 || !s_display.pending_ticket_valid || ticket != s_display.public_ticket) {
         return ESP_ERR_INVALID_ARG;
     }
-    return esp_vision_display_wait_pending(timeout_ms);
+    return esp_vision_display_wait_pending(timeout_ms, NULL);
 }
 
 esp_err_t esp_vision_display_flush(uint32_t timeout_ms)
@@ -659,7 +669,7 @@ esp_err_t esp_vision_display_flush(uint32_t timeout_ms)
     if (s_display.pending_quarantined) {
         ret = esp_vision_display_recover_pending(timeout_ms);
     } else {
-        ret = esp_vision_display_wait_pending(timeout_ms);
+        ret = esp_vision_display_wait_pending(timeout_ms, NULL);
         if (!s_display.pending_ticket_valid || ret == ESP_ERR_TIMEOUT || !s_display.pending_quarantined) {
             return ret;
         }
@@ -982,9 +992,8 @@ esp_err_t esp_vision_display_get_frame(esp_vision_libs_image_view_t *frame)
     if (!esp_vision_display_is_ready()) {
         return ESP_ERR_INVALID_STATE;
     }
-    esp_err_t ret = esp_vision_display_flush(ESP_VISION_DISPLAY_WAIT_FOREVER);
-    if (ret != ESP_OK) {
-        return ret;
+    if (s_display.pending_ticket_valid) {
+        return esp_vision_display_wait_pending(ESP_VISION_DISPLAY_WAIT_FOREVER, frame);
     }
     if (!s_display.frame_valid || s_display.last_successful_frame.pool == NULL) {
         return ESP_ERR_INVALID_STATE;

@@ -48,9 +48,11 @@ class NanoTrack:
 def load_model(path: str, *, profile: bool = False) -> bool: ...
 
 
-#: Generic ESP-DL model runner for examples that implement model-specific decoding in Python.
+#: Return whether this firmware supports the requested ESP-DL execution mode.
 def supports_execution_mode(mode: str) -> bool: ...
 
+
+#: Generic ESP-DL model runner for examples that implement model-specific decoding in Python.
 class Model:
     #: Create a raw model runner from an .espdl model.
     #: path: model path.

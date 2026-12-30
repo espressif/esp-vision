@@ -991,6 +991,26 @@ esp_vision_libs_status_t esp_vision_display_media_executor_wait(
     }
 }
 
+esp_vision_libs_status_t esp_vision_display_media_executor_get_view(
+    esp_vision_display_media_executor_t executor,
+    esp_vision_display_media_ticket_t ticket,
+    esp_vision_libs_image_view_t *out)
+{
+    if (!executor || !ticket || !out) {
+        return ESP_VISION_LIBS_INVALID_ARGUMENT;
+    }
+    if (!media_executor_lock(executor)) {
+        return ESP_VISION_LIBS_BACKEND_ERROR;
+    }
+    esp_vision_libs_status_t status = ESP_VISION_LIBS_INVALID_ARGUMENT;
+    if (executor->ticket == ticket && executor->job_state == DISPLAY_MEDIA_JOB_COMPLETE &&
+            executor->present_status == ESP_VISION_LIBS_OK && executor->present_quiescent) {
+        status = esp_vision_display_media_frame_lease_get_view(&executor->lease, out);
+    }
+    media_executor_unlock(executor);
+    return status;
+}
+
 esp_vision_libs_status_t esp_vision_display_media_executor_recover(
     esp_vision_display_media_executor_t executor,
     esp_vision_display_media_ticket_t ticket,

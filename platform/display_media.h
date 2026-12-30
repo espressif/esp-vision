@@ -175,6 +175,12 @@ esp_vision_libs_status_t esp_vision_display_media_executor_wait(
     uint32_t timeout_ms,
     esp_vision_libs_status_t *result_status,
     bool *quiescent);
+/* Borrow a successful, quiescent frame until its owner acknowledges the
+ * ticket. The owner must serialize use of this view with acknowledgement. */
+esp_vision_libs_status_t esp_vision_display_media_executor_get_view(
+    esp_vision_display_media_executor_t executor,
+    esp_vision_display_media_ticket_t ticket,
+    esp_vision_libs_image_view_t *out);
 /* Recovery is an explicit one-shot request. A wait timeout never repeats it;
  * after a non-quiescent recovery result the caller may request another attempt. */
 esp_vision_libs_status_t esp_vision_display_media_executor_recover(

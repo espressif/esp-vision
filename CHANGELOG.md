@@ -160,6 +160,8 @@ All notable changes to ESP-VISION are recorded here. The format follows [Keep a 
 
 ### Fixed
 
+- Keep the async LCD ticket and driver result available to `wait()` or `flush()` when a host captures the screen. Document the full-frame copy and read-only source contract for blob callbacks, and correct the ESP-DL execution mode stub description.
+
 - Recognize the ESP-IDF 6.1 SPI bus-lock implementation that wakes the device selected by the scheduler directly. Restore S31 Chatbot, Mosaico and Mosaico Iris firmware builds while still checking the wakeup order.
 
 - Prepare queued S0 inputs before backend entry so image generation does not consume the stop observation window. Keep actual queue admissions and overlap validation in the measured scenario.

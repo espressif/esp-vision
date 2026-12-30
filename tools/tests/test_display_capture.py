@@ -38,11 +38,14 @@ typedef int esp_err_t;
 #define ESP_VISION_LCD_HEIGHT 240
 #include "esp_vision_libs_types.h"
 typedef struct { void *pool; } lease_t;
-static struct { lease_t last_successful_frame; bool ready, frame_valid; uint16_t *framebuffer; int width, height; size_t framebuffer_size; } s_display;
+static struct { lease_t last_successful_frame; bool ready, frame_valid, pending_ticket_valid; uint16_t *framebuffer; int width, height; size_t framebuffer_size; } s_display;
 static uint16_t pixels[6] = {0xf800,0x07e0,0x001f,0xffff,0,0x1234};
 #define ESP_VISION_DISPLAY_WAIT_FOREVER UINT32_MAX
 static bool esp_vision_display_is_ready(void) { return s_display.ready; }
-static int esp_vision_display_flush(uint32_t timeout) { assert(timeout==UINT32_MAX);return 0; }
+static int esp_vision_display_wait_pending(uint32_t timeout, esp_vision_libs_image_view_t *frame) {
+    assert(timeout == UINT32_MAX && frame != NULL);
+    return ESP_ERR_INVALID_STATE;
+}
 static int esp_vision_display_map_status(int status) { return status; }
 static int esp_vision_display_media_frame_lease_get_view(lease_t *lease, esp_vision_libs_image_view_t *v) {
     assert(lease->pool==pixels);

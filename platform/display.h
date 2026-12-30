@@ -67,8 +67,9 @@ esp_err_t esp_vision_display_wait(esp_vision_display_ticket_t ticket, uint32_t t
 esp_err_t esp_vision_display_flush(uint32_t timeout_ms);
 esp_err_t esp_vision_display_set_worker_core(int32_t core_id);
 esp_err_t esp_vision_display_get_media_info(esp_vision_display_media_info_t *info);
-// Borrow the last successful RGB565 frame. Call on the VM task; this flushes
-// first and the view expires on the next accepted write, clear, or deinit.
+// Borrow the last successful RGB565 frame on the VM task. Wait for an active
+// transfer without consuming its ticket or result. The view expires on the
+// next accepted write, clear, or deinit.
 // No panel readback is performed.
 esp_err_t esp_vision_display_get_frame(esp_vision_libs_image_view_t *frame);
 

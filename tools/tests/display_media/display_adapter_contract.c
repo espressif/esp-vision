@@ -289,6 +289,39 @@ static int test_init_failure_and_retry(void)
     return 0;
 }
 
+static int test_capture_preserves_pending_ticket(void)
+{
+    uint8_t pixels[TEST_BYTES];
+    memset(pixels, 0x37, sizeof(pixels));
+    esp_vision_image_source_t source = make_source(pixels);
+    esp_vision_display_ticket_t ticket = 0;
+    esp_vision_libs_image_view_t frame = {0};
+
+    REQUIRE(esp_vision_display_write_async(&source, NULL, &ticket) == ESP_OK);
+    REQUIRE(esp_vision_display_get_frame(&frame) == ESP_OK);
+    REQUIRE(frame.size_bytes == TEST_BYTES && memcmp(frame.data, pixels, TEST_BYTES) == 0);
+    REQUIRE(esp_vision_display_get_frame(&frame) == ESP_OK);
+    esp_vision_display_ticket_t other = 0;
+    REQUIRE(esp_vision_display_write_async(&source, NULL, &other) == ESP_ERR_INVALID_STATE);
+    REQUIRE(esp_vision_display_wait(ticket, 0) == ESP_OK);
+    REQUIRE(esp_vision_display_wait(ticket, 0) == ESP_ERR_INVALID_ARG);
+
+    pthread_mutex_lock(&state.lock);
+    state.draw_status = ESP_FAIL;
+    pthread_mutex_unlock(&state.lock);
+    memset(pixels, 0x91, sizeof(pixels));
+    REQUIRE(esp_vision_display_write_async(&source, NULL, &ticket) == ESP_OK);
+    REQUIRE(esp_vision_display_get_frame(&frame) == ESP_FAIL);
+    REQUIRE(esp_vision_display_flush(0) == ESP_FAIL);
+    REQUIRE(esp_vision_display_flush(0) == ESP_OK);
+    REQUIRE(esp_vision_display_get_frame(&frame) == ESP_OK);
+    REQUIRE(((const uint8_t *)frame.data)[0] == 0x37);
+    pthread_mutex_lock(&state.lock);
+    state.draw_status = ESP_OK;
+    pthread_mutex_unlock(&state.lock);
+    return 0;
+}
+
 static int test_last_success_survives_error_and_closing_reinit(void)
 {
     uint8_t original[TEST_BYTES];
@@ -315,6 +348,8 @@ static int test_last_success_survives_error_and_closing_reinit(void)
 
     source = make_source(replacement);
     REQUIRE(esp_vision_display_write_async(&source, NULL, &ticket) == ESP_OK);
+    esp_vision_libs_image_view_t last = {0};
+    REQUIRE(esp_vision_display_get_frame(&last) == ESP_FAIL);
     REQUIRE(esp_vision_display_wait(ticket, 1000) == ESP_FAIL);
     pthread_mutex_lock(&state.lock);
     REQUIRE(state.draw_calls == draw_before_error + 1);
@@ -335,7 +370,6 @@ static int test_last_success_survives_error_and_closing_reinit(void)
     pthread_cond_broadcast(&state.changed);
     pthread_mutex_unlock(&state.lock);
     REQUIRE(esp_vision_display_flush(1000) == ESP_FAIL);
-    esp_vision_libs_image_view_t last = {0};
     REQUIRE(esp_vision_display_get_frame(&last) == ESP_OK);
     REQUIRE(last.data != NULL && last.size_bytes == TEST_BYTES);
     /* The first frame was captured before the caller changed its source. */
@@ -408,6 +442,7 @@ int main(void)
 {
     media_test_runtime_reset();
     if (test_init_failure_and_retry() ||
+            test_capture_preserves_pending_ticket() ||
             test_last_success_survives_error_and_closing_reinit() ||
             test_total_deinit_deadline_and_soft_reset_preservation()) {
         return 1;
